@@ -39,6 +39,7 @@ API = "/api/core/executions"
 EVIDENCE = "/api/core/evidence"
 OPTIONS = "/api/core/record-options"
 STOCK = "/api/core/inventory"
+LOTS = f"{OPTIONS}/lots"
 CHOOSE = "Choose one of your sites."
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
 
@@ -189,7 +190,7 @@ def test_a_batch_elsewhere_is_as_if_it_did_not_exist(floor, db, flask_app, switc
         "download": (404, [staff.get(f"{EVIDENCE}/{e}/download") for e in (evidence, loose, uuid4())]),
         "delete": (404, [staff.delete(f"{EVIDENCE}/{e}") for e in (evidence, loose, uuid4())]),
         "just recorded": (200, [staff.get(f"{OPTIONS}?recorded={b}") for b, _ in batches]),
-        "lots for it": (200, [staff.get(f"{STOCK}?for_batch={b}") for b, _ in batches]),
+        "lots for it": (200, [staff.get(f"{LOTS}?for_batch={b}") for b, _ in batches]),
     }
     for what, (status, answers) in asked.items():
         assert {r.status_code for r in answers} == {status}, what
@@ -304,7 +305,7 @@ def test_the_picker_offers_lots_where_the_batch_is_made(floor, db, flask_app, sw
     staff, _, _ = _staff(flask_app, floor.admin, floor.shed, floor.bond)
 
     def offered(query):
-        return {line["id"] for line in staff.get(f"{STOCK}?{query}").get_json()["inventory_items"]}
+        return {line["id"] for line in staff.get(f"{LOTS}?{query}").get_json()["inventory_items"]}
 
     assert offered(f"for_batch={floor.here}") == {str(floor.mine)}
     assert offered(f"for_batch={floor.there}") == {str(floor.theirs)}
@@ -327,7 +328,7 @@ def test_the_picker_says_what_is_past_its_date_or_not_ready(floor, db, flask_app
     )
     db.commit()
     staff, _, _ = _staff(flask_app, floor.admin, floor.shed)
-    lines = {line["id"]: line for line in staff.get(f"{STOCK}?for_batch=new").get_json()["inventory_items"]}
+    lines = {line["id"]: line for line in staff.get(f"{LOTS}?for_batch=new").get_json()["inventory_items"]}
     assert {i for i, line in lines.items() if line["expired"]} == {str(old.id)}
     warned = {
         i: [f["check_id"] for f in line["system_findings"]] for i, line in lines.items() if line["system_findings"]
@@ -349,7 +350,7 @@ def test_the_picker_says_which_goods_belong_to_a_customer(floor, flask_app, swit
 
     monkeypatch.setattr(site_stock, "refused_goods", refused)
     staff, _, _ = _staff(flask_app, floor.admin, floor.shed)
-    (line,) = staff.get(f"{STOCK}?for_batch={floor.here}").get_json()["inventory_items"]
+    (line,) = staff.get(f"{LOTS}?for_batch={floor.here}").get_json()["inventory_items"]
     assert line["input_block_reason"] == "Theirs alone"
     assert asked == [(floor.org_id, [floor.mine], UUID(floor.here))]
 
@@ -485,6 +486,28 @@ def test_a_site_lost_while_a_file_uploads_keeps_the_file_out(floor, db, flask_ap
 
 
 # ---- roles, the switch and everyone else -----------------------------------------------------------------------
+
+
+def test_recording_works_for_a_role_that_cannot_open_inventory(floor, db, flask_app, switched_on):
+    staff, _, _ = _staff(flask_app, floor.admin, floor.shed, permissions=["production.view", "production.record"])
+    for path in ("/core", "/core/dashboard", "/core/inventory/view"):
+        assert staff.get(path, headers=PAGE).location == "/core/record", path
+    assert staff.get("/core/record", headers=PAGE).status_code == 200
+    lots = staff.get(f"{LOTS}?for_batch={floor.here}")
+    assert [line["id"] for line in lots.get_json()["inventory_items"]] == [str(floor.mine)]
+    recorded = _record(staff, floor.here, _ids(db, floor.here)[0], [_used(floor)], [_made()])
+    assert recorded.status_code == 200, recorded.get_json()
+    # The list that shows everything about stock still needs the permission to see stock.
+    assert staff.get(STOCK).status_code == 403
+
+
+def test_the_lot_list_opens_nothing_for_anyone_else(floor, flask_app, switched_on):
+    """Someone at every site keeps the inventory list, and the permission it needs."""
+    assert floor.admin.get(LOTS).status_code == 403
+    looking, _, _ = _staff(flask_app, floor.admin, floor.shed, permissions=["inventory.view", "production.view"])
+    assert looking.get(LOTS).status_code == 403
+    staff, _, _ = _staff(flask_app, floor.admin, floor.shed)
+    assert staff.get(f"{LOTS}?for_batch=x").status_code == staff.get(f"{LOTS}?site_id=x").status_code == 400
 
 
 def test_a_role_that_only_looks_records_nothing(floor, db, flask_app, switched_on):

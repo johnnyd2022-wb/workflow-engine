@@ -150,7 +150,8 @@
             })
           : Promise.resolve(null);
       var results = await Promise.all([
-        CoreAPI.getInventory(null, null, { signal: signal, forBatch: executionId || 'new', siteId: options.siteId }),
+        limited ? CoreAPI.getSiteLots(executionId || 'new', options.siteId, { signal: signal })
+          : CoreAPI.getInventory(null, null, { signal: signal, forBatch: executionId || 'new' }),
         limited ? {} : CoreAPI.getExpiredMaterials({ signal: signal }).catch(function (e) {
           if (e && e.name === 'AbortError') throw e;
           return { expired_raw_materials: [], impacted_items: [] };

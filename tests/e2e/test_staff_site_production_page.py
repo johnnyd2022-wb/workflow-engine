@@ -154,9 +154,9 @@ def test_they_start_a_batch_and_carry_it_on(limited, gin, sales_page, org, db, s
     assert refused == [] and errors == []
 
 
-@pytest.mark.parametrize("size", SIZES)
-def test_with_two_sites_the_form_waits_for_which(limited, gin, sales_page, org, db, size):  # noqa: F811
-    """And changing the site changes the lots. One there is past its date and says so."""
+@pytest.fixture()
+def second(gin, org, db):  # noqa: F811
+    """A second site they work at, whose lot is past its date."""
     second = Site(org_id=org.id, name="Second store")
     db.add(second)
     db.flush()
@@ -167,7 +167,12 @@ def test_with_two_sites_the_form_waits_for_which(limited, gin, sales_page, org, 
     with allow_inventory_quantity_write(InventoryQuantityWriteReason.OPENING_BALANCE):
         db.add(InventoryItem(org_id=org.id, site_id=second.id, inventory_type="raw_material", **old))
         db.commit()
-    second_id = str(second.id)
+    return str(second.id)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_with_two_sites_the_form_waits_for_which(limited, gin, second, sales_page, org, db, size):  # noqa: F811
+    """And changing the site changes the lots. One there is past its date and says so."""
     page = sales_page
     refused, errors = _watch(page)
     width, height = SIZES[size]
@@ -180,7 +185,7 @@ def test_with_two_sites_the_form_waits_for_which(limited, gin, sales_page, org, 
     expect(page.locator("#batch-start-record-btn")).to_be_hidden()
     page.wait_for_load_state("networkidle")
     _shot(page, f"which-{size}")
-    picker.select_option(value=second_id)
+    picker.select_option(value=second)
     expect(page.locator(".exec-picker-card")).to_have_count(1)
     expect(page.locator(".exec-picker-card")).to_contain_text("Second lot")
     expect(page.locator(".exec-picker-card")).to_contain_text("Expired")
@@ -189,7 +194,7 @@ def test_with_two_sites_the_form_waits_for_which(limited, gin, sales_page, org, 
     picker.select_option(label=limited["name"])
     expect(page.locator(".exec-picker-card")).not_to_contain_text("Second lot")
     expect(page.locator(".exec-picker-card")).to_have_count(1)
-    picker.select_option(value=second_id)
+    picker.select_option(value=second)
     expect(page.locator(".exec-picker-card")).to_contain_text("Second lot")
     page.locator(".exec-picker-card").click()
     page.get_by_role("button", name="Confirm input", exact=True).click()
@@ -198,7 +203,7 @@ def test_with_two_sites_the_form_waits_for_which(limited, gin, sales_page, org, 
     page.wait_for_url(re.compile(r"/core/record\?recorded="))
     db.expire_all()
     made = db.query(InventoryItem).filter(InventoryItem.org_id == org.id, InventoryItem.name == "Gin after Steep").one()
-    assert str(made.site_id) == second_id
+    assert str(made.site_id) == second
     assert refused == [] and errors == []
 
 
@@ -222,3 +227,70 @@ def test_nothing_there_to_use_says_so_without_a_way_out_they_lack(limited, gin, 
     page.get_by_text("Nothing at this site matches this input.").scroll_into_view_if_needed()
     _shot(page, f"nothing-{size}")
     assert str(here) in page.url and refused == [] and errors == []
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_changing_site_asks_and_never_starts_two(limited, gin, second, sales_page, org, db, size):  # noqa: F811
+    process_id, _batches = gin
+    page = sales_page
+    width, height = SIZES[size]
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(f"{BASE}/core/record")
+    page.locator(".rs-workflow").click()
+    picker, sheet = page.locator("[data-site-select]"), page.get_by_role("dialog", name="Change where it’s made?")
+    picker.select_option(label=limited["name"])
+    expect(page.locator(".exec-picker-card")).to_have_count(1)
+    when, amount = page.get_by_label("When did this step happen?"), page.locator(".execute-output-quantity-input").first
+    page.wait_for_load_state("networkidle")
+    when.fill("2026-01-02T03:04")
+    amount.fill("3.5")
+
+    picker.select_option(value=second)
+    expect(sheet).to_be_visible()
+    page.wait_for_timeout(400)  # the sheet rises
+    _shot(page, f"ask-{size}")
+    page.get_by_role("button", name="Keep this site").click()
+    expect(picker).to_have_value(str(limited["id"]))
+    expect(amount).to_have_value("3.5")
+
+    picker.select_option(value=second)
+    page.get_by_role("button", name="Change site").click()
+    expect(page.locator(".exec-picker-card")).to_contain_text("Second lot")
+    expect(amount).not_to_have_value("3.5")
+    expect(when).to_have_value("2026-01-02T03:04")
+    # Nothing entered since that would be lost: no need to ask.
+    page.wait_for_load_state("networkidle")
+    picker.select_option(label=limited["name"])
+    expect(page.locator(".exec-picker-card")).not_to_contain_text("Second lot")
+    expect(sheet).to_have_count(0)
+
+    # The batch is created, then recording on it is refused: its site is settled, and the next try is the same batch.
+    page.locator(".exec-picker-card").click()
+    page.get_by_role("button", name="Confirm input", exact=True).click()
+    refusal = {"status": 400, "content_type": "application/json", "body": '{"error": "Not this time"}'}
+    page.route("**/complete", lambda route: route.fulfill(**refusal), times=1)
+    for _attempt in range(2):
+        page.locator("#batch-start-record-btn").click()
+        page.locator("#batch-record-confirm-ok").click()
+        if _attempt == 0:
+            expect(page.get_by_text("Not this time").first).to_be_visible()
+            expect(picker).to_be_disabled()
+    page.wait_for_url(re.compile(r"/core/record\?recorded="))
+    db.expire_all()
+    sites = db.query(Execution.site_id).filter(Execution.org_id == org.id, Execution.process_id == process_id).all()
+    assert len(sites) == 3 and sites.count((UUID(limited["id"]),)) == 2  # two from the start, and one more
+
+
+def test_a_role_without_inventory_lands_on_recording(limited, gin, sales_page, org, db):  # noqa: F811
+    role = db.query(OrgRole).filter(OrgRole.org_id == org.id, OrgRole.site_access_mode == "selected").one()
+    role.permissions = ["production.view", "production.record"]
+    db.commit()
+    page = sales_page
+    refused, errors = _watch(page)
+    page.goto(f"{BASE}/core/record")
+    page.wait_for_load_state("networkidle")
+    _shot(page, "norole-desktop")
+    page.locator(".rs-batch").click()
+    expect(page.locator(".exec-picker-card")).to_contain_text("Orris")
+    page.wait_for_load_state("networkidle")
+    assert refused == [] and errors == []

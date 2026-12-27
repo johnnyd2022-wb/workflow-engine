@@ -332,6 +332,25 @@
     return modal.dataset.siteId || (window.BizeSite ? window.BizeSite.current() : null);
   }
 
+  // A batch never changes site, so "Made at" (batch-start-fragment.html) is held from the moment the batch is
+  // created. If recording then fails, trying again records on that batch instead of starting another.
+  function holdSite(held) {
+    var select = document.querySelector('[data-batch-site] select');
+    if (select) select.disabled = held;
+  }
+
+  async function createBatch(modal, processId) {
+    if (modal.dataset.executionId) return modal.dataset.executionId;
+    holdSite(true);
+    try {
+      var made = await CoreAPI.createExecution(processId, batchSite(modal));
+      modal.dataset.executionId = String(made.id || made.execution_id || (made.execution && made.execution.id) || '');
+      return modal.dataset.executionId;
+    } finally {
+      holdSite(!!modal.dataset.executionId);
+    }
+  }
+
   async function submitExecution(ctx) {
     var SessionAPI = ctx.SessionAPI;
     var convertUnit = ctx.convertUnit;
@@ -359,8 +378,7 @@
 
     if (draftProcessId) {
       try {
-        var createResult = await CoreAPI.createExecution(draftProcessId, batchSite(modal));
-        executionId = createResult.id || createResult.execution_id || (createResult.execution && createResult.execution.id);
+        executionId = await createBatch(modal, draftProcessId);
         if (!executionId) {
           showNotification('error', 'Error', 'Could not create execution.');
           return;
@@ -416,8 +434,7 @@
       if (anyPending) {
         // Ensure we have a real execution (draft).
         if (draftProcessId && (!executionId || !executionStepId)) {
-          var createResult = await CoreAPI.createExecution(draftProcessId, batchSite(modal));
-          executionId = createResult.id || createResult.execution_id || (createResult.execution && createResult.execution.id);
+          executionId = await createBatch(modal, draftProcessId);
           if (!executionId) throw new Error('Could not create execution for evidence upload.');
           var executionData2 = await CoreAPI.getExecution(executionId);
           var steps2 = executionData2.execution_steps || [];

@@ -28,22 +28,55 @@
     }
   }
 
+  // Ask before clearing what was typed. Resolves true to go ahead.
+  function askToClear() {
+    return new Promise(function (resolve) {
+      var dialog = document.createElement('dialog');
+      dialog.className = 'batch-start-ask';
+      dialog.setAttribute('aria-labelledby', 'site-change-title');
+      dialog.innerHTML = '<form method="dialog" hx-boost="false"><h2 class="batch-record-confirm__title" id="site-change-title">Change where it’s made?</h2>' +
+        '<p class="batch-record-confirm__text">The amounts, notes and files you’ve added will be cleared.</p>' +
+        '<div class="batch-record-confirm__actions"><button value="" class="btn btn-secondary">Keep this site</button>' +
+        '<button value="change" class="btn btn-primary">Change site</button></div></form>';
+      (qs('page-content') || document.body).append(dialog);
+      dialog.addEventListener('close', function () { dialog.remove(); resolve(dialog.returnValue === 'change'); });
+      dialog.showModal();
+    });
+  }
+
   // Someone limited to some sites starts a batch at one of them: the form opens once it's chosen,
   // and opens again when they change it, as what was picked is at the other site.
   async function openAtSite(host, stepDefinition, processId, isStale) {
     var form = qs('execute-step-modal');
     var recordBar = document.querySelector('.batch-start-record-bar');
+    var at = '';
+    var entered = false;
+    ['input', 'change', 'drop'].forEach(function (kind) {
+      if (form) form.addEventListener(kind, function (event) {
+        if (event.target.id !== 'execute-step-occurred-at') entered = true;  // the date stays when the form opens again
+      });
+    });
     async function open(siteId) {
+      at = siteId || '';
       var chosen = !!siteId;
       if (form) form.hidden = !chosen;
       if (recordBar) recordBar.hidden = !chosen;
       if (!chosen) return;
       await window.openExecutionModal(null, null, stepDefinition, { processId: processId, renderMode: 'page', siteId: siteId });
+      entered = false;
+    }
+    async function change(siteId) {
+      if (entered && !(await askToClear())) {
+        host.querySelector('select').value = at;
+        window.BizeSite.remember(at);
+        return;
+      }
+      await open(siteId);
     }
     var pick = window.BizeSite.mount(host, {
       label: 'Made at',
       onChange: function (id) {
-        open(id).catch(function (e) {
+        change(id).catch(function (e) {
           if (window.showNotification) window.showNotification('error', 'Failed to load', (e && e.message) || 'Please try again.');
         });
       },

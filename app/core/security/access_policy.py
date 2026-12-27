@@ -401,6 +401,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("core.flows_batches_start", None, "production.record"),
     ("record_step.record_page", None, "production.record"),
     ("record_step.get_record_options", None, "production.record"),
+    ("record_step.get_site_lots", None, "production.record"),  # only for a role limited to some sites
     ("core.evidence_upload", None, "production.record"),
     ("core.evidence_delete", None, "production.record"),
     ("core.record_wastage", None, "production.record"),

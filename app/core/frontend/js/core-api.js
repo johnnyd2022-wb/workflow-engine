@@ -248,12 +248,18 @@ window.CoreAPI = window.CoreAPI || {
         if (options.compact) params.append('view', 'compact');
         // The batch the lots are for ('new' before it's saved): adds each lot's input_block_reason.
         if (options.forBatch) params.append('for_batch', options.forBatch);
-        if (options.siteId) params.append('site_id', options.siteId);
         const query = params.toString() ? `?${params.toString()}` : '';
         const signal = options.signal;
         return this.request(`/inventory${query}`, signal ? { signal } : {});
     },
     
+    /** Lots to pick for a batch, for someone limited to some sites: those at one of them. */
+    async getSiteLots(forBatch, siteId, options = {}) {
+        const params = new URLSearchParams({ for_batch: forBatch });
+        if (siteId) params.append('site_id', siteId);
+        return this.request(`/record-options/lots?${params}`, options.signal ? { signal: options.signal } : {});
+    },
+
     async getOutOfStockRawMaterials() {
         return this.request('/inventory/out-of-stock');
     },

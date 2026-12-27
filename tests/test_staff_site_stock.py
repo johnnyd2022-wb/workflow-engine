@@ -245,6 +245,7 @@ def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sit
                 "core.process_docs_download": f"/api/core/process-docs/{uuid4()}/download",
                 "core.process_docs_list": f"/api/core/process-docs/{uuid4()}",
                 "record_step.get_record_options": "/api/core/record-options",
+                "record_step.get_site_lots": "/api/core/record-options/lots",
                 "record_step.record_page": "/core/record",
                 "serve_ui_shared": "/ui/shared/page-init.js",
                 "site_transfers.detail": f"/api/core/site-transfers/{uuid4()}",

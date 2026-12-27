@@ -20055,6 +20055,39 @@
         }
       }
     },
+    "/api/core/record-options/lots": {
+      "get": {
+        "description": "Recording production is enough to read them. The inventory list needs ``inventory.view``, and still does for\neveryone; someone who works at every site is refused here.",
+        "operationId": "record_step_get_site_lots",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request succeeded. The response body is not described yet."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List the lots to pick from, for a role limited to some sites",
+        "tags": [
+          "production"
+        ],
+        "x-bize": {
+          "domain": "production",
+          "mcp": false,
+          "permission": "production.record",
+          "schema_status": "skeleton"
+        }
+      }
+    },
     "/api/core/reset-demo-db": {
       "post": {
         "description": "Replaces the demo organisation's data with a fresh demo set. It does nothing for any other organisation, and it is only available in the local and test environments.",

@@ -25,6 +25,7 @@ from app.core.db.models.process import Process
 from app.core.db.models.step import Step
 from app.core.security.permissions import requires_auth
 from app.core.security.staff_site_scope import StaffSiteScope, selected_scope
+from app.features.inventory.site_stock import site_stock
 from app.features.traceability.dagtraversal import split_trace_prompts
 
 WAITING_SECONDS = 2 * 24 * 3600  # the Batches page's "waiting" threshold
@@ -207,3 +208,25 @@ def get_record_options():
         db_session, UUID(str(g.org_id)), recorded=request.args.get("recorded"), scope=selected_scope()
     )
     return jsonify(options), 200
+
+
+@record_step_bp.route("/api/core/record-options/lots", methods=["GET"])
+@requires_auth
+def get_site_lots():
+    """Lots someone limited to some sites can pick for a batch: those at their sites, with what each can't be used for.
+
+    Recording production is enough to read them. The inventory list needs ``inventory.view``, and still does for
+    everyone; someone who works at every site is refused here.
+    """
+    scope = selected_scope()
+    if scope is None:
+        return jsonify({"error": "This list is for a role limited to some sites."}), 403
+    ids = {}
+    for name in ("site_id", "for_batch"):
+        sent = request.args.get(name)
+        try:
+            ids[name] = UUID(sent) if sent and (name, sent) != ("for_batch", "new") else None
+        except ValueError:
+            return jsonify({"error": f"Invalid {name} parameter"}), 400
+    lots = site_stock(db_session, scope, site_id=ids["site_id"], for_batch=True, execution_id=ids["for_batch"])
+    return jsonify(lots), 200

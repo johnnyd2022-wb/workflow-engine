@@ -37,8 +37,8 @@ requires an explicit audit entry. Being listed as blocked is not an operational 
 
 ## First step built: looking at the stock at their own sites
 
-With the gate switched on, a selected-site role can see the stock at its sites, and look after its own sign-in
-(next section). The gate
+With the gate switched on, a selected-site role can see the stock at its sites, look after its own sign-in (next
+section), and do what each later step below opened. The gate
 is still off, so nobody can be given such a role yet; Johnny decides when.
 
 | Endpoint | What it answers |
@@ -50,8 +50,8 @@ is still off, so nobody can be given such a role yet; Johnny decides when.
 | `serve_ui_shared` | The app's own scripts and styles, no organisation's data. |
 
 `permissions_for` narrows such a person to `SELECTED_PERMISSIONS` (`inventory.view`, `inventory.adjust` from the third step, and `production.view` and `production.record` from the fifth), whatever else the role
-grants, so every page hides what they can't use. Opening any other page goes to the Inventory page, or to their account
-page if the role can't see stock; every other request answers 403. `tests/test_staff_site_roles.py` names every open endpoint, so opening one more is a reviewed
+grants, so every page hides what they can't use. Opening any other page goes to the Inventory page. A role that can't
+see stock goes to Record a production step if it records production, else to the account page; every other request answers 403. `tests/test_staff_site_roles.py` names every open endpoint, so opening one more is a reviewed
 change.
 
 ## Second step built: their own sign-in
@@ -110,7 +110,7 @@ receive but not send.
 
 ## Fifth step built: recording production
 
-A role that grants `production.view`, `production.record` and `inventory.view` can start a batch at one of its sites
+A role that grants `production.view` and `production.record` can start a batch at one of its sites
 and record the steps of any batch there (`app/features/execution/site_production.py`). A batch's stored site never
 changes, so it answers for the batch, its steps and its files. A batch at another site, or at none, gets the answer
 an unknown id gets (`tests/test_staff_site_production.py`).
@@ -124,7 +124,7 @@ an unknown id gets (`tests/test_staff_site_production.py`).
 | `core.complete_step` | A step of their batch, from lots at the batch's site. Untracked lots to reconcile, a lot named under another key, and evidence ids are refused. |
 | `core.get_process`, `core.process_docs_list`, `core.process_docs_download`, `compliant.compliant_api.capture_context` | The steps, instructions and compliance prompts of a workflow. These belong to the business, not to a site. |
 | `core.evidence_*` | The files on their batches, added, read and removed. |
-| `core.list_inventory` with `for_batch` | Lots at the batch's site, with what is past its date, not ready or a customer's own. |
+| `record_step.get_site_lots` | The lots to pick from: those at the batch's site, with what is past its date, not ready or a customer's own. It needs `production.record`, not `inventory.view`, so recording works for a role that can't open Inventory. Someone at every site is refused, and `core.list_inventory` still needs `inventory.view` from everyone. |
 
 Starting a batch and changing its files read the person's sites again under the organisation's SHARE lock.
 Completing a step must lock the step first, so it checks before, and again once `complete_step` holds the

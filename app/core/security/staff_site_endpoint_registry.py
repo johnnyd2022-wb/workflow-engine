@@ -485,6 +485,7 @@ ENDPOINT_COVERAGE = {
     ("lot_holds.release_lot_hold", "POST"): "blocked",
     ("getting_started.getting_started_page", "GET"): "blocked",
     ("record_step.get_record_options", "GET"): "scoped",
+    ("record_step.get_site_lots", "GET"): "scoped",
     ("record_step.record_page", "GET"): "scoped",
     ("go_live.set_go_live_date", "PUT"): "blocked",
     ("csp_report", "POST"): "blocked",

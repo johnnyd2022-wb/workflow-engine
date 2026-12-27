@@ -347,3 +347,5 @@ operations:
     summary: List starter packs
   record_step_get_record_options:
     summary: Get record options
+  record_step_get_site_lots:
+    summary: List the lots to pick from, for a role limited to some sites
