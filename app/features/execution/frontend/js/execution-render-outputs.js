@@ -196,7 +196,8 @@
     let matchingUntrackedPerOutput = [];
     var matchingUntrackedFetchFailed = false;
     const currentExecutionId = modal.dataset.executionId;
-    if (CoreAPI && variableOutputs.length > 0 && currentExecutionId && typeof CoreAPI.getMatchingUntracked === 'function') {
+    var limited = !!(root.ExecutionStepPageContext && root.ExecutionStepPageContext.limitedToSites);
+    if (CoreAPI && !limited && variableOutputs.length > 0 && currentExecutionId && typeof CoreAPI.getMatchingUntracked === 'function') {
       try {
         const results = await Promise.all(
           variableOutputs.map(function({ output: o }) {

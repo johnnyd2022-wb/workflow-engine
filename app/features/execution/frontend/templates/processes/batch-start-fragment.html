@@ -21,6 +21,11 @@
     </p>
   {% endcall %}
 
+  {% if limited_to_sites and draft %}
+  {# Limited to some sites: which of them this batch is made at. The stock to pick from follows it. #}
+  <div class="batch-start-site" data-batch-site hidden></div>
+  {% endif %}
+
   {# Inline execution UI (no bordered container) #}
   {% include "shared/execution-modal.html" %}
 

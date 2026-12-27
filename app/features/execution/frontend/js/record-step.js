@@ -155,10 +155,9 @@
       node.replaceChildren();
       node.hidden = !(total > shown);
       if (node.hidden) return;
-      node.append(
-        document.createTextNode('Showing ' + which + ' ' + shown + ' of ' + total + ' ' + what + '. '),
-        el('a', { href: href, text: linkText })
-      );
+      node.append(document.createTextNode('Showing ' + which + ' ' + shown + ' of ' + total + ' ' + what + '. '));
+      // Someone limited to some sites can't open the full lists.
+      if (root.getAttribute('data-limited') !== '1') node.append(el('a', { href: href, text: linkText }));
     }
 
     $('[data-rs-search]').addEventListener('input', function () { if (data) renderBatches(); });

@@ -1,7 +1,7 @@
 """Recording stock for someone whose role is limited to some sites (S2S-SITES-STAFF, docs/staff-site-role-foundations.md).
 
 They can add a delivery at one of their sites and correct the count of a lot there. The site always comes from
-the role and the stored lot, never from the request alone. Both functions leave the organisation locked for the
+the role and the stored lot, never from the request alone. These functions leave the organisation locked for the
 rest of the transaction, so a role change either waits for the write or is seen by it.
 """
 
@@ -34,20 +34,15 @@ _DELIVERY_FIELDS = frozenset(
 )
 
 
-def _current_scope(session, scope: StaffSiteScope) -> StaffSiteScope:
+def current_scope(session, scope: StaffSiteScope) -> StaffSiteScope:
     """The person's sites now, held steady: role and site grants change under a lock this one waits for."""
     session.query(Organisation.id).filter(Organisation.id == scope.org_id).with_for_update(read=True).one()
     return load_staff_site_scope(session, scope.org_id, scope.user_id)
 
 
-def delivery_site(session, scope: StaffSiteScope, payload) -> UUID:
-    """The site a new delivery goes to. ``ValueError`` with words for the person when it can't be recorded."""
-    sent = {name: getattr(payload, name) for name in payload.model_fields_set}
-    asked = {name for name, value in sent.items() if value is not None and value is not False and value != ""}
-    if asked - _DELIVERY_FIELDS or payload.inventory_type != InventoryType.RAW_MATERIAL:
-        raise ValueError("Your role can only add deliveries of raw materials.")
-    now = _current_scope(session, scope)
-    site_id = payload.site_id
+def chosen_site(session, scope: StaffSiteScope, site_id: UUID | None) -> UUID:
+    """The one of their sites a new record goes to. ``ValueError`` when it must be chosen, or isn't theirs."""
+    now = current_scope(session, scope)
     if site_id is None and len(now.site_ids) == 1:
         (site_id,) = now.site_ids
     # Another site and one that doesn't exist get the same answer.
@@ -56,9 +51,18 @@ def delivery_site(session, scope: StaffSiteScope, payload) -> UUID:
     return resolve_site(session, scope.org_id, site_id)
 
 
+def delivery_site(session, scope: StaffSiteScope, payload) -> UUID:
+    """The site a new delivery goes to. ``ValueError`` with words for the person when it can't be recorded."""
+    sent = {name: getattr(payload, name) for name in payload.model_fields_set}
+    asked = {name for name, value in sent.items() if value is not None and value is not False and value != ""}
+    if asked - _DELIVERY_FIELDS or payload.inventory_type != InventoryType.RAW_MATERIAL:
+        raise ValueError("Your role can only add deliveries of raw materials.")
+    return chosen_site(session, scope, payload.site_id)
+
+
 def own_lot(session, scope: StaffSiteScope, item_id: UUID) -> InventoryItem | None:
     """The lot, locked, when it is at one of the person's sites. None for any other, as if it didn't exist."""
-    now = _current_scope(session, scope)
+    now = current_scope(session, scope)
     item = InventoryRepository(session).get_inventory_item_by_id_for_update(item_id, scope.org_id)
     if item is None or not now.permits(item.site_id):
         return None

@@ -49,7 +49,7 @@ is still off, so nobody can be given such a role yet; Johnny decides when.
 | `auth.get_current_user` | The person's own account. |
 | `serve_ui_shared` | The app's own scripts and styles, no organisation's data. |
 
-`permissions_for` narrows such a person to `SELECTED_PERMISSIONS` (`inventory.view`, and `inventory.adjust` from the third step), whatever else the role
+`permissions_for` narrows such a person to `SELECTED_PERMISSIONS` (`inventory.view`, `inventory.adjust` from the third step, and `production.view` and `production.record` from the fifth), whatever else the role
 grants, so every page hides what they can't use. Opening any other page goes to the Inventory page, or to their account
 page if the role can't see stock; every other request answers 403. `tests/test_staff_site_roles.py` names every open endpoint, so opening one more is a reviewed
 change.
@@ -87,7 +87,7 @@ before the site and lot locks, so a role change and a write take turns (`tests/t
 | `core.adjust_inventory_item_quantity` | The quantity of a lot whose stored site is theirs. Any other lot is the 404 an unknown one gets. |
 
 Editing the rest of a lot, deleting, moving, holding, CSV and barcode scanning, disposals and FIFO consumption stay
-blocked. Production and stocktakes are the next steps.
+blocked. Stocktakes and moves within one site are still to do.
 
 ## Fourth step built: moving stock between sites
 
@@ -108,9 +108,35 @@ They don't see the other end's lot id, area, address, reason for a loss, or the 
 With the NZ alcohol module on, sending needs `compliance.manage`, which only administrators hold, so they can
 receive but not send.
 
+## Fifth step built: recording production
+
+A role that grants `production.view`, `production.record` and `inventory.view` can start a batch at one of its sites
+and record the steps of any batch there (`app/features/execution/site_production.py`). A batch's stored site never
+changes, so it answers for the batch, its steps and its files. A batch at another site, or at none, gets the answer
+an unknown id gets (`tests/test_staff_site_production.py`).
+
+| Endpoint | What it does |
+| --- | --- |
+| `record_step.record_page`, `record_step.get_record_options` | Batches at their sites, with every count and date over those alone. Every finished workflow, as a workflow has no site. |
+| `core.flows_batches_start` | The recording screen. A new batch asks which of their sites it is made at; the stock to pick from follows it. |
+| `core.create_execution` | A batch at one of their sites. A site left out means their only site, never the business's default. |
+| `core.get_execution`, `core.get_execution_with_process` | Which step is next. Not what earlier steps used, made or said, nor who recorded them. |
+| `core.complete_step` | A step of their batch, from lots at the batch's site. Untracked lots to reconcile, a lot named under another key, and evidence ids are refused. |
+| `core.get_process`, `core.process_docs_list`, `core.process_docs_download`, `compliant.compliant_api.capture_context` | The steps, instructions and compliance prompts of a workflow. These belong to the business, not to a site. |
+| `core.evidence_*` | The files on their batches, added, read and removed. |
+| `core.list_inventory` with `for_batch` | Lots at the batch's site, with what is past its date, not ready or a customer's own. |
+
+Starting a batch and changing its files read the person's sites again under the organisation's SHARE lock.
+Completing a step must lock the step first, so it checks before, and again once `complete_step` holds the
+organisation; losing the site in between rolls the step back. The picker can't say "made with expired ingredients",
+as that comes from tracing across the business; the lot's own expiry date is still flagged.
+
+The batches list and page, corrections to a recorded step, untracked stock, wastage, planning and workflow editing
+stay blocked.
+
 ## Next activation audit
 
-The Inventory list, adding a delivery, correcting a count and moving stock between sites are done as above. All of the following remain blocked for selected staff until their reviewed integration.
+The Inventory list, adding a delivery, correcting a count, moving stock between sites and recording production are done as above. All of the following remain blocked for selected staff until their reviewed integration.
 Every server mutation must authorize trusted persisted subjects, rather than client tags.
 An explicit selected/default site may narrow scope, never broaden it; an ungranted default
 or unknown/null historical site fails closed. Customer ownership and staff sites intersect.
@@ -119,10 +145,10 @@ or unknown/null historical site fails closed. Customer ownership and staff sites
 | --- | --- |
 | Inventory CRUD, adjust, FIFO/manual sales | `app/core/backend/backend.py`, `inventory_repo.py`: explicit granted shipping site; all consumed/deposited lots checked before writes; selected queries filtered and aggregates recomputed. Carve routes first rather than expand the legacy file. |
 | Barcode/CSV | `inventory_upload_routes.py`: barcode matches and CSV preview/commit only resolve authorized sites/lots; no preview or error leaking remote matches. |
-| Production | `ExecutionRepo`, core completion hook: Step → Execution → Order → Org/Site → sorted Inventory. Persisted execution site, all actual/reconciliation inputs and inherited outputs require grants. No partial debit before preflight. |
+| Production beyond recording | The batches list and page, `execution_record_routes.py` corrections, and reconciliation: persisted execution site, and every lot an earlier step names, require grants. Lock order Step → Execution → Order → Org/Site → sorted Inventory. |
 | Locations and legacy moves | `stock_locations.py`: site grants checked against persisted location and every source/destination lot, preserving existing physical/owner guards. |
 | Moves within a site | `stock_locations.move_stock`: a move between areas of one site can take stock out of the licensed area. Still blocked, `site_transfers.dispatch` refuses a transfer that starts and ends at one site, and the Move form leaves those choices out. |
-| Evidence and lineage | `core/backend/evidence`, workflow traces and reconciliation: authorize parent execution before file bytes, children, embedded JSON or historic graph traversal. Filtering only the current lot site is insufficient. |
+| Lineage | Workflow traces and reconciliation: authorize parent execution before file bytes, children, embedded JSON or historic graph traversal. Filtering only the current lot site is insufficient. |
 | Stocktakes and wastage | `stocktake.py`, wastage routes: scope every counted/resolved/debited lot before writes. Existing org-wide stocktake headers cannot be presumed single-site; unproved headers remain blocked. |
 | Planning | `features/planning`: batches/board/start plus material snapshots and dependent executions. Current demand headers are org-wide; narrowing batch rows alone does not secure their aggregates or cancellations. |
 | Dashboard, activity and feeds | dashboard/activity routes and `changes_feed.py`: raw SQL, cursors, ETags, counts and JSON payloads require scoped sources. Deleted/legacy events lacking trusted site proof cannot be guessed to the default site. |

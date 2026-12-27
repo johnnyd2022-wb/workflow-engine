@@ -31,6 +31,7 @@ from app.core.domain.inventory_quantity_guard import (
     allow_inventory_quantity_write,
 )
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_scope import selected_scope
 from app.core.services.lot_holds import LotOnHoldError
 from app.core.utils.internal_counters import inc_counter
 from app.core.utils.log_action import log_action
@@ -49,12 +50,24 @@ from app.features.execution.evidence.evidence_service import (
     list_evidence_for_executions_batch,
 )
 from app.features.execution.execution_data import EXECUTION_DATA_TRACE_KEYS, split_execution_data
+from app.features.execution.site_production import (
+    batch_for_recording,
+    check_recorded,
+    own_batch,
+    owns_step,
+    still_theirs,
+)
 from app.features.execution.step_outputs import (
     apply_whole_unit_rules,
     parse_output_batch_number,
     resolve_recorded_output,
 )
-from app.features.process_design.process_design_routes import assert_flow_process_access, flow_process_id_from_request
+from app.features.inventory.site_recording import chosen_site
+from app.features.process_design.process_design_routes import (
+    assert_flow_process_access,
+    flow_process_id_from_request,
+    workflow_for_recording,
+)
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
@@ -275,6 +288,8 @@ def register_routes(bp):
             abort(400)
 
         return_to = _safe_flow_return_to(request.args.get("return_to"), process_id)
+        if selected_scope() is not None:  # limited to some sites: the only page before this one they can open
+            return_to = _RECORD_PICKER
 
         # One template for full and boosted loads: base_spa carries a boosted page's assets, and a
         # separate fragment dropped the section tabs and breadcrumb.
@@ -298,11 +313,18 @@ def register_routes(bp):
         except InvalidInputError as exc:
             return exc.response()
 
+        site_id = getattr(g, "validated_site_id", None)
+        scope = selected_scope()
+        if scope is not None:
+            try:
+                site_id = chosen_site(db_session, scope, data.site_id)
+            except ValueError as e:
+                db_session.rollback()
+                return jsonify({"error": str(e)}), 400
+
         repo = ExecutionRepository(db_session)
         try:
-            execution = repo.create_execution(
-                org_id=org_id, process_id=data.process_id, site_id=getattr(g, "validated_site_id", None)
-            )
+            execution = repo.create_execution(org_id=org_id, process_id=data.process_id, site_id=site_id)
             return (
                 jsonify(
                     {
@@ -484,10 +506,16 @@ def register_routes(bp):
         except ValueError:
             return jsonify({"error": "Invalid execution ID"}), 400
 
+        scope = selected_scope()
+        if scope is not None and own_batch(db_session, scope, execution_uuid) is None:
+            return jsonify({"error": "Execution not found"}), 404
+
         repo = ExecutionRepository(db_session)
         execution = repo.get_execution_with_steps(execution_uuid, org_id)
         if not execution:
             return jsonify({"error": "Execution not found"}), 404
+        if scope is not None:
+            return jsonify(batch_for_recording(execution)), 200
 
         execution_steps = []
         for es in execution.execution_steps:
@@ -540,6 +568,10 @@ def register_routes(bp):
         except ValueError:
             return jsonify({"error": "Invalid execution ID"}), 400
 
+        scope = selected_scope()
+        if scope is not None and own_batch(db_session, scope, execution_uuid) is None:
+            return jsonify({"error": "Execution not found"}), 404
+
         exec_repo = ExecutionRepository(db_session)
         execution = exec_repo.get_execution_with_steps(execution_uuid, org_id)
         if not execution:
@@ -549,6 +581,14 @@ def register_routes(bp):
         process = process_repo.get_process_with_steps(execution.process_id, org_id)
         if not process:
             return jsonify({"error": "Process not found"}), 404
+        if scope is not None:
+            return jsonify(
+                {
+                    "meta": {"bundle": "execution_with_process", "minimal": False},
+                    "execution": batch_for_recording(execution),
+                    "process": workflow_for_recording(process),
+                }
+            ), 200
 
         execution_steps = []
         for es in execution.execution_steps:
@@ -689,6 +729,16 @@ def register_routes(bp):
             if occurred_at > datetime.now(UTC) + timedelta(minutes=5):
                 return jsonify({"error": "occurred_at cannot be in the future"}), 400
 
+        # Limited to some sites: their own batch and step, before anything here can say one exists.
+        scope = selected_scope()
+        if scope is not None:
+            if not owns_step(db_session, scope, execution_uuid, execution_step_uuid):
+                return jsonify({"error": "Execution step not found"}), 404
+            try:
+                check_recorded(actual_inputs, actual_outputs, execution_data)
+            except ValueError as error:
+                return jsonify({"error": str(error)}), 400
+
         # Get current user from Flask g and always store in execution_data for accuracy
         # TODO: execution_data is becoming a structured contract with known fields:
         # - User metadata: completed_by, completed_by_email, completed_by_user_id
@@ -768,6 +818,9 @@ def register_routes(bp):
                 completed_at_override=occurred_at,
             )
 
+            if execution_step and scope is not None and not still_theirs(db_session, scope, execution_step.execution):
+                db_session.rollback()
+                execution_step = None
             if not execution_step:
                 return jsonify({"error": "Execution step not found"}), 404
 

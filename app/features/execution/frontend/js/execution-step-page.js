@@ -28,6 +28,31 @@
     }
   }
 
+  // Someone limited to some sites starts a batch at one of them: the form opens once it's chosen,
+  // and opens again when they change it, as what was picked is at the other site.
+  async function openAtSite(host, stepDefinition, processId, isStale) {
+    var form = qs('execute-step-modal');
+    var recordBar = document.querySelector('.batch-start-record-bar');
+    async function open(siteId) {
+      var chosen = !!siteId;
+      if (form) form.hidden = !chosen;
+      if (recordBar) recordBar.hidden = !chosen;
+      if (!chosen) return;
+      await window.openExecutionModal(null, null, stepDefinition, { processId: processId, renderMode: 'page', siteId: siteId });
+    }
+    var pick = window.BizeSite.mount(host, {
+      label: 'Made at',
+      onChange: function (id) {
+        open(id).catch(function (e) {
+          if (window.showNotification) window.showNotification('error', 'Failed to load', (e && e.message) || 'Please try again.');
+        });
+      },
+    });
+    await pick.ready;
+    if (isStale()) return;
+    await open(pick.value());
+  }
+
   // Single-flight runner to avoid overlapping renders.
   var renderToken = 0;
   var inFlightPromise = null;
@@ -158,6 +183,11 @@
       }
 
       if (isDraft) {
+        var siteHost = document.querySelector('[data-batch-site]');
+        if (siteHost && window.BizeSite) {
+          await openAtSite(siteHost, stepDefinition, processId, isStale);
+          return;
+        }
         await window.openExecutionModal(null, null, stepDefinition, { processId: processId, renderMode: 'page' });
       } else {
         await window.openExecutionModal(executionId, readyStep, stepDefinition, {

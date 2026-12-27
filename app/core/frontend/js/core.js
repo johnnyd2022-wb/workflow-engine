@@ -1,7 +1,8 @@
 // Core page specific functionality - connects to backend APIs
 
 document.addEventListener('DOMContentLoaded', async function() {
-    await loadDashboardData();
+    // The recording screen uses only the helpers below. Someone limited to some sites would be refused these figures.
+    if (!(window.ExecutionStepPageContext && window.ExecutionStepPageContext.limitedToSites)) await loadDashboardData();
     setupEventHandlers();
 });
 

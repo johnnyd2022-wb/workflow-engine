@@ -70,11 +70,25 @@ def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
         ("auth.enroll_2fa", "POST"),
         ("auth.get_csrf_token", "GET"),
         ("auth.get_current_user", "GET"),
+        ("compliant.compliant_api.capture_context", "GET"),  # the workflows' own prompts, which belong to no site
         ("core.adjust_inventory_item_quantity", "POST"),  # test_staff_site_recording.py
+        ("core.complete_step", "POST"),  # test_staff_site_production.py
+        ("core.create_execution", "POST"),
         ("core.create_inventory_item", "POST"),
+        ("core.evidence_config", "GET"),
+        ("core.evidence_delete", "DELETE"),
+        ("core.evidence_download", "GET"),
+        ("core.evidence_list", "GET"),
+        ("core.evidence_upload", "POST"),
+        ("core.flows_batches_start", "GET"),
+        ("core.get_execution", "GET"),
+        ("core.get_execution_with_process", "GET"),
+        ("core.get_process", "GET"),
         ("core.inventory_add_manual", "GET"),
         ("core.inventory_view", "GET"),
         ("core.list_inventory", "GET"),
+        ("core.process_docs_download", "GET"),
+        ("core.process_docs_list", "GET"),
         ("core.settings", "GET"),  # their own password, two-factor and passkeys; the rest of the page is left out
         ("passkeys.confirm_identity", "POST"),
         ("passkeys.list_passkeys", "GET"),
@@ -82,6 +96,8 @@ def test_endpoint_registry_covers_live_methods_and_new_routes_deny(flask_app):
         ("passkeys.registration_options", "POST"),
         ("passkeys.remove_passkey", "DELETE"),
         ("passkeys.rename_passkey", "PATCH"),
+        ("record_step.get_record_options", "GET"),
+        ("record_step.record_page", "GET"),
         ("serve_ui_shared", "GET"),  # the app's own scripts and styles, no organisation's data
         ("site_transfers.detail", "GET"),  # test_staff_site_transfers.py
         ("site_transfers.dispatch", "POST"),

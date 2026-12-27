@@ -40,6 +40,9 @@
     var signal = openExecutionModalAbortController.signal;
 
     options = options || {};
+    // Limited to some sites: the picker's list already says what is expired, and the rest isn't theirs to ask for.
+    var limited = !!(window.ExecutionStepPageContext && window.ExecutionStepPageContext.limitedToSites);
+    modal.dataset.siteId = options.siteId || '';
     var renderMode = (options && options.renderMode) ? String(options.renderMode) : 'modal';
     if (window.ExecutionUI && typeof window.ExecutionUI.setRenderMode === 'function') {
       window.ExecutionUI.setRenderMode(modal, renderMode);
@@ -147,17 +150,17 @@
             })
           : Promise.resolve(null);
       var results = await Promise.all([
-        CoreAPI.getInventory(null, null, { signal: signal, forBatch: executionId || 'new' }),
-        CoreAPI.getExpiredMaterials({ signal: signal }).catch(function (e) {
+        CoreAPI.getInventory(null, null, { signal: signal, forBatch: executionId || 'new', siteId: options.siteId }),
+        limited ? {} : CoreAPI.getExpiredMaterials({ signal: signal }).catch(function (e) {
           if (e && e.name === 'AbortError') throw e;
           return { expired_raw_materials: [], impacted_items: [] };
         }),
-        CoreAPI.getUntrackedItems({ signal: signal }).catch(function (e) {
+        limited ? {} : CoreAPI.getUntrackedItems({ signal: signal }).catch(function (e) {
           if (e && e.name === 'AbortError') throw e;
           return { untracked_items: [] };
         }),
         docsPromise,
-        loadOrgUsersMap({ signal: signal }),
+        limited ? new Map() : loadOrgUsersMap({ signal: signal }),
         processPromise,
       ]);
       inventoryData = results[0];
@@ -183,7 +186,9 @@
     const expiredRaw = (expiredData && expiredData.expired_raw_materials) ? expiredData.expired_raw_materials : [];
     const impactedItems = (expiredData && expiredData.impacted_items) ? expiredData.impacted_items : [];
     const untrackedItems = (untrackedData && untrackedData.untracked_items) ? untrackedData.untracked_items : [];
-    const expiredIds = new Set(expiredRaw.map(function(m) { return String(m.id); }));
+    const expiredIds = new Set(
+      expiredRaw.concat(allInventory.filter(function(inv) { return inv.expired; })).map(function(m) { return String(m.id); })
+    );
     const impactedIds = new Set(impactedItems.map(function(i) { return String(i.id); }));
     const untrackedIds = new Set(untrackedItems.map(function(i) { return String(i.id); }));
     const readyDateReasons = {};

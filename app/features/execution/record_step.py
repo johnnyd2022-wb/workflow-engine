@@ -24,6 +24,7 @@ from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
 from app.core.db.models.process import Process
 from app.core.db.models.step import Step
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_scope import StaffSiteScope, selected_scope
 from app.features.traceability.dagtraversal import split_trace_prompts
 
 WAITING_SECONDS = 2 * 24 * 3600  # the Batches page's "waiting" threshold
@@ -90,7 +91,7 @@ def _batch_row(ex: Execution, names: dict, now: datetime) -> dict | None:
     }
 
 
-def _recorded(session, org_id: UUID, execution_id: str | None, names: dict, now: datetime) -> dict | None:
+def _recorded(session, at_sites: tuple, execution_id: str | None, names: dict, now: datetime) -> dict | None:
     """The batch just recorded, read on its own: whether it is finished can't be inferred from
     its absence in the (bounded) list."""
     try:
@@ -100,7 +101,7 @@ def _recorded(session, org_id: UUID, execution_id: str | None, names: dict, now:
     ex = (
         session.query(Execution)
         .options(selectinload(Execution.execution_steps).selectinload(ExecutionStep.step))
-        .filter(Execution.org_id == org_id, Execution.id == eid)
+        .filter(*at_sites, Execution.id == eid)
         .one_or_none()
     )
     if ex is None:
@@ -112,13 +113,24 @@ def _recorded(session, org_id: UUID, execution_id: str | None, names: dict, now:
     }
 
 
-def record_options(session, org_id: UUID, now: datetime | None = None, recorded: str | None = None) -> dict:
+def record_options(
+    session,
+    org_id: UUID,
+    now: datetime | None = None,
+    recorded: str | None = None,
+    scope: StaffSiteScope | None = None,
+) -> dict:
+    """``scope``: someone limited to some sites. The batches, and every count and date over them, are then the
+    batches at those sites. The workflows are the whole business's, as a workflow has no site."""
+    at_sites = (Execution.org_id == org_id,)
+    if scope is not None:
+        at_sites += (Execution.site_id.in_(scope.site_ids),)
     now = now or datetime.now(UTC)
     names = {p.id: p.name for p in session.query(Process.id, Process.name).filter(Process.org_id == org_id)}
 
     # Only batches with a step to record, so the limit is spent on rows the page can show.
     recordable = exists().where(ExecutionStep.execution_id == Execution.id, ExecutionStep.status.in_(_CURRENT))
-    open_batches = session.query(Execution).filter(Execution.org_id == org_id, Execution.status.in_(_OPEN), recordable)
+    open_batches = session.query(Execution).filter(*at_sites, Execution.status.in_(_OPEN), recordable)
     batches_total = open_batches.count()
     executions = (
         open_batches.options(selectinload(Execution.execution_steps).selectinload(ExecutionStep.step))
@@ -132,13 +144,13 @@ def record_options(session, org_id: UUID, now: datetime | None = None, recorded:
 
     in_flight = dict(
         session.query(Execution.process_id, func.count(Execution.id))
-        .filter(Execution.org_id == org_id, Execution.status.in_(_OPEN), recordable)
+        .filter(*at_sites, Execution.status.in_(_OPEN), recordable)
         .group_by(Execution.process_id)
         .all()
     )
     last_used = (
         select(Execution.process_id, func.max(Execution.started_at).label("used"))
-        .where(Execution.org_id == org_id)
+        .where(*at_sites)
         .group_by(Execution.process_id)
         .subquery()
     )
@@ -178,7 +190,7 @@ def record_options(session, org_id: UUID, now: datetime | None = None, recorded:
         "batches_total": batches_total,
         "workflows": workflows,
         "workflows_total": workflows_total,
-        "recorded": _recorded(session, org_id, recorded, names, now) if recorded else None,
+        "recorded": _recorded(session, at_sites, recorded, names, now) if recorded else None,
     }
 
 
@@ -191,4 +203,7 @@ def record_page():
 @record_step_bp.route("/api/core/record-options", methods=["GET"])
 @requires_auth
 def get_record_options():
-    return jsonify(record_options(db_session, UUID(str(g.org_id)), recorded=request.args.get("recorded"))), 200
+    options = record_options(
+        db_session, UUID(str(g.org_id)), recorded=request.args.get("recorded"), scope=selected_scope()
+    )
+    return jsonify(options), 200
