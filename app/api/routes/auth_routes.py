@@ -1588,6 +1588,10 @@ def cancel_2fa():
     This endpoint clears any pending_2fa_user_id from the session.
     After calling this, the user must complete the full login flow again
     (email/password + 2FA if enabled).
+
+    The sign-in page sends ``X-Keep-Cookie: 1``: end the attempt on the server and set no cookie. It sends this as the
+    form closes or the page goes, so the answer can arrive after somebody else has signed in, or while Google's
+    sign-in is keeping its state in the same cookie, and must not wipe either.
     """
     # CRITICAL: Clear ALL authentication-related session data
     # Use session.clear() instead of individual pops for complete cleanup
@@ -1596,7 +1600,8 @@ def cancel_2fa():
     had_pending = "pending_2fa_user_id" in session
     revoke_pending_login(db_session())
     session.clear()  # nosemgrep: bize-session-clear-without-rotate
-    session.modified = True  # Explicitly mark session as modified to ensure cookie is cleared
+    # Modified and empty clears the cookie; unmodified and empty sends no Set-Cookie at all.
+    session.modified = request.headers.get("X-Keep-Cookie") != "1"
 
     return jsonify({"cancelled": True, "had_pending": had_pending}), 200
 

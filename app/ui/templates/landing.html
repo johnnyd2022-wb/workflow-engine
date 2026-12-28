@@ -1034,20 +1034,22 @@
       const sent = inFlight;
       waitingForSecondStep = false;
       if (!pending && !sent) return;
-      // At once, so a code that is on its way can't finish the sign-in.
+      // At once, so a code that is on its way can't finish the sign-in. Nothing waits for this answer if that code
+      // did finish it, and leaving for Google doesn't either, so it leaves the cookie alone (X-Keep-Cookie).
       const cancelled = pending ? endSession('/auth/2fa/cancel') : false;
+      const here = leaving.signal;
       const before = ending;
       ending = (async () => {
         const signedIn = sent ? await sent.answered : false;
         await before;
         if (!signedIn && !pending) return;
-        const url = signedIn ? '/auth/logout' : '/auth/2fa/cancel';
         // Everyone waits here until it has worked: until then the last person's account could open for the next one.
-        let ended = signedIn ? await endSession(url) : await cancelled;
-        while (!(ended && await signedOutPage())) {
+        let ended = signedIn ? await endSession('/auth/logout') : await cancelled;
+        while (!here.aborted && !(ended && await signedOutPage())) {
           await askToTryAgain();
-          ended = await endSession(url);
+          ended = await endSession('/auth/logout');  // ends a waiting code as well, and clears the cookie
         }
+        if (here.aborted) return;  // the page has gone, and whoever comes back to it starts again
         document.getElementById('sign-out-failed').close();
         if (signedIn && sent.url === '/auth/signup') {
           showSuccessMessage('Your account was made before you closed the form, so you’re signed out. Sign in with the email and password you chose.', { stays: true });  // at the bottom, clear of the Sign In button
@@ -1058,7 +1060,8 @@
     // Only the app's own answer counts: a proxy or a captive portal can answer 200 without passing the request on.
     async function endSession(url) {
       try {
-        const response = await fetch(url, { method: 'POST', credentials: 'include', keepalive: true });
+        const headers = url === '/auth/2fa/cancel' ? { 'X-Keep-Cookie': '1' } : {};
+        const response = await fetch(url, { method: 'POST', credentials: 'include', keepalive: true, headers });
         const answer = await response.json();
         return response.ok && (answer.cancelled === true || answer.message === 'Logout successful');
       } catch (error) {
@@ -1067,15 +1070,15 @@
     }
 
     // Back, a reload, a link or closing the tab. Nothing here can wait for an answer any more, so drop the request
-    // (a dropped answer sets no cookie) and end whatever had already arrived.
+    // (a dropped answer sets no cookie) and end whatever had already arrived. Google's button leaves this way too.
     let leaving = new AbortController();
     window.addEventListener('pagehide', () => {
-      const left = waitingForSecondStep || inFlight;
+      const sent = inFlight;
       goingToGoogle = false;
+      document.querySelectorAll('.modal-overlay.active').forEach(modal => closeModal(modal.id));  // cancels a code step
       leaving.abort();
       leaving = new AbortController();
-      document.querySelectorAll('.modal-overlay.active').forEach(modal => closeModal(modal.id));
-      if (left) endSession('/auth/logout');
+      if (sent && !sent.url.endsWith('/options')) endSession('/auth/logout');
     });
 
     // The one way every sign-in and sign-up finishes.

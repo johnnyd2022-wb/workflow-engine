@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pyotp
 import pytest
-from flask import request
+from flask import redirect, request
 from playwright.sync_api import Page, expect
 
 from tests.e2e.test_auth_flows import _totp_post, _two_tokens
@@ -480,3 +480,79 @@ def test_only_the_sign_up_on_screen_is_sent(page: Page, fresh_user, purge_after)
     page.wait_for_url(DASHBOARD, timeout=15_000)
     assert sent == [emails[1]]
     assert _who(page) == emails[1]
+
+
+@pytest.mark.parametrize("closing", ["Escape", "leaving"])
+def test_a_late_answer_to_the_cancel_leaves_the_next_person_signed_in(page: Page, fresh_user, server, closing):
+    """The cancel is answered only after the next person is in. With Escape the code had been right as well, so the
+    page signs that person out and nothing waits for the cancel."""
+    first, second = fresh_user(), fresh_user()
+    secret = _turn_on_codes(page, first)
+    page.goto("/")
+    _start(page, "password", first)
+    expect(page.locator("#login-2fa-section")).to_be_visible()
+    server.hold = re.compile(r"/auth/2fa/cancel$")
+    server.asked.clear()
+    if closing == "Escape":
+        held = []
+        _first(page, "**/auth/verify-2fa", lambda route: held.append((route, route.fetch())))
+        page.locator("#login-2fa-code").fill(pyotp.TOTP(secret).now())
+        page.locator("#login-submit-btn").click()
+        server.wait_for(page, "/auth/verify-2fa")
+        page.wait_for_timeout(300)
+        page.keyboard.press("Escape")
+        server.wait_for(page, "/auth/2fa/cancel")
+        route, answered = held[0]
+        assert answered.ok, answered.text()
+        route.fulfill(response=answered)
+        server.wait_for(page, "/auth/logout")
+    else:
+        page.goto("/pricing")
+        server.wait_for(page, "/auth/2fa/cancel")
+        page.goto("/")
+
+    with page.expect_response("**/auth/login"):
+        _start(page, "password", second)
+    server.let_go.set()
+    page.wait_for_url(DASHBOARD, timeout=15_000)
+    page.wait_for_timeout(700)
+
+    assert _who(page) == second["email"]
+    page.goto("/dashboard")
+    assert DASHBOARD.search(page.url)
+
+
+def test_google_can_be_chosen_at_the_code_step(page: Page, fresh_user, server, monkeypatch):
+    """Google keeps its state in the same cookie as the code being waited for. The real start and callback run."""
+    from app.app import app
+    from app.features.google_sign_in import routes
+    from tests.test_google_sign_in import _claims
+
+    class Google:
+        def authorize_redirect(self, uri, state, **kwargs):
+            return redirect(f"/pricing?state={state}")  # any other page: this one has to go
+
+    first, second = fresh_user(), fresh_user()
+    secret = _turn_on_codes(page, first)
+    monkeypatch.setitem(app.config, "GOOGLE_SIGN_IN_ENABLED", True)
+    monkeypatch.setitem(app.config, "GOOGLE_REDIRECT_URI", "https://example.test/auth/google/callback")
+    monkeypatch.setattr(routes, "google_client", Google)
+    monkeypatch.setattr(routes, "exchange_verified_identity", lambda nonce: _claims(second["email"], hd="example.test"))
+    page.goto("/")
+    _start(page, "password", first)
+    expect(page.locator("#login-2fa-section")).to_be_visible()
+    waiting = page.context.cookies()
+    server.asked.clear()
+
+    page.get_by_role("button", name="Sign in with Google").click()
+    page.wait_for_url("**/pricing?state=*")
+    server.wait_for(page, "/auth/2fa/cancel")
+    page.wait_for_timeout(500)
+    page.goto("/auth/google/callback?code=x&state=" + page.url.split("state=")[1])
+
+    page.wait_for_url(DASHBOARD, timeout=15_000)
+    assert _who(page) == second["email"]
+    page.context.clear_cookies()
+    page.context.add_cookies(waiting)
+    late = page.request.post("/auth/verify-2fa", data={"token": pyotp.TOTP(secret).now()})
+    assert late.status == 401, "the first person's code still worked"
