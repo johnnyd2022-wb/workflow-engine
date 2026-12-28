@@ -322,7 +322,7 @@ def _qualifying_lot(db: Session, org_id: UUID, item_id) -> InventoryItem:
     from app.core.db.repositories.inventory_repo import InventoryRepository
 
     uid = _uuid(item_id)
-    item = InventoryRepository(db).get_inventory_item_by_id_for_update(uid, org_id) if uid else None
+    item = InventoryRepository(db).get_inventory_item_by_id_for_update(uid, org_id) if uid and org_id else None
     if item is None:
         raise CostingNotFoundError("Lot not found")
     return item

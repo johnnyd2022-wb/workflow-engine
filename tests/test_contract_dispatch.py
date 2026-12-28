@@ -28,7 +28,7 @@ from app.features.contract_manufacturing.models import (
 )
 from app.features.contract_manufacturing.services.dispatches import OrderError, dispatch
 from app.features.costing import actions as costing_actions
-from app.features.costing.service import get_lot
+from app.features.costing.service import CostingNotFoundError, get_lot
 from tests.factories import ExecutionFactory, ProcessFactory
 from tests.product_outputs import output_for
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
@@ -242,3 +242,13 @@ def test_a_lot_is_read_again_once_it_is_locked(contract, db, locks_it):
             assert read(mine, org_id, lot.id).quantity == 20
         assert mine.get(InventoryItem, lot.id).barcode == "UNSAVED"
         mine.rollback()
+
+
+@pytest.mark.parametrize("for_update", [True, False, "a cost link"])
+def test_a_cost_never_finds_a_lot_without_a_business(contract, for_update):
+    _order, lot = contract["order"]()
+    read = costing_actions._qualifying_lot if for_update == "a cost link" else partial(get_lot, for_update=for_update)
+    with SessionLocal() as session, unscoped():
+        assert read(session, contract["org"].id, lot.id).id == lot.id
+        with pytest.raises(CostingNotFoundError):
+            read(session, None, lot.id)
