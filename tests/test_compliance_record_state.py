@@ -394,8 +394,9 @@ def _declare(client, litres, **more):
     return _add(client, "customs-alcohol", "reconciliation", **period, declared_litres_of_alcohol=litres, **more)
 
 
-@pytest.mark.parametrize("status", ["failed", "open"])
-def test_closing_a_declaration_never_hides_a_customs_difference(client, monkeypatch, status):
+@pytest.fixture
+def customs_reads(client, monkeypatch):
+    """What the reconciliation check says when biz-e works out 100 litres of alcohol."""
     from app.features.compliant.service import ComplianceService
 
     live = {
@@ -408,17 +409,34 @@ def test_closing_a_declaration_never_hides_a_customs_difference(client, monkeypa
         control = _control(client, "customs-alcohol", "reconciliation")
         return control["state"], control["reason"]
 
-    differs = ("attention", "Declared LAL differs from calculated LAL by 10")
+    return state
+
+
+TEN_LITRES_OUT = ("attention", "Declared LAL differs from calculated LAL by 10")
+
+
+@pytest.mark.parametrize("status", ["failed", "open"])
+def test_closing_a_declaration_never_hides_a_customs_difference(client, customs_reads, status):
     # Closed with nothing else declared: what was declared still differs.
     only = _declare(client, "90", status=status)
     assert _close(client, only).status_code == 201
-    assert state() == differs
+    assert customs_reads() == TEN_LITRES_OUT
     # A completed declaration that differs isn't covered by a closed one that agrees.
     _declare(client, "90")
     assert _close(client, _declare(client, "100", status=status)).status_code == 201
-    assert state() == differs
+    assert customs_reads() == TEN_LITRES_OUT
     _declare(client, "100")
-    assert state()[0] == "compliant"
+    assert customs_reads()[0] == "compliant"
+
+
+def test_a_review_date_passing_never_hides_a_customs_difference(client, db, customs_reads):
+    _declare(client, "100", due_date=(date.today() + timedelta(days=10)).isoformat())
+    newest = _declare(client, "90", due_date=date.today().isoformat())
+    assert customs_reads() == TEN_LITRES_OUT
+    _lapse(db, newest)  # only the date moves on: nothing new was declared
+    assert customs_reads() == TEN_LITRES_OUT
+    _declare(client, "100")
+    assert customs_reads()[0] == "compliant"
 
 
 def test_two_open_records_without_a_reading_exceed_no_limit(client):

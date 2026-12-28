@@ -124,10 +124,10 @@ def declared_litres(settled: Settled, records: list[ComplianceRecord]) -> Any:
 
     A completed declaration always comes before one that was left open or failed and then closed: closing says what was
     done about that record, not that its figure was accepted. With only closed ones, the newest is still compared, so
-    closing never hides a difference.
+    closing never hides a difference. Nor does a review date passing: what was declared is still the last figure given.
     """
     declarations = [r for r in records if (r.details or {}).get("declared_litres_of_alcohol") is not None]
-    standing = [r for r in declarations if r in settled.current and str(r.id) not in settled.closed]
+    standing = [r for r in declarations if r.status == "complete" and str(r.id) not in settled.closed]
     closed = [r for r in declarations if str(r.id) in settled.closed]
     newest = max(standing or closed, key=lambda r: r.created_at, default=None)
     return newest.details["declared_litres_of_alcohol"] if newest else None
