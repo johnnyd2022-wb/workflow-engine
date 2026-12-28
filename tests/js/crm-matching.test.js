@@ -138,3 +138,26 @@ test('a credited sale asks what went out, and its answer stays off the main list
   await ui.answerCredit(line, false);
   assert.deepEqual(JSON.parse(JSON.stringify(writes)), [['/matching/credited', { invoice_id: 'invoice', line_key: 'one', went_out: false }]]);
 });
+
+test('a run that stops part way shows why, and the sales that are left', async () => {
+  let left = [sale, { ...sale, line_key: 'two' }];
+  const ui = page(async (url) => {
+    if (url !== '/matching/run') return { unmatched: left.map((line) => ({ ...line, reason: 'awaiting_replay' })) };
+    left = left.slice(1);
+    throw Object.assign(new Error('Matching stopped before it finished.'), { body: {} });
+  });
+  await ui.load();
+  assert.equal(ui.rows.length, 2);
+  await ui.runNow();
+  assert.deepEqual([ui.error, ui.notice, ui.busy], ['Matching stopped before it finished.', null, false]);
+  assert.deepEqual(Array.from(ui.rows, (row) => row.line_key), ['two']);
+});
+
+test('a run whose answer never arrives is not called finished or failed', async () => {
+  const ui = page(async (url) => {
+    if (url === '/matching/run') throw new Error('Failed to fetch');
+    return { unmatched: [] };
+  });
+  await ui.runNow();
+  assert.match(ui.error, /may still be going. What it has matched is saved/);
+});

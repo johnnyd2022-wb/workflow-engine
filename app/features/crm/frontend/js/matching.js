@@ -417,7 +417,14 @@ function crmMatching() {
 
     async runNow() {
       return this.update(async () => {
-        const res = await CRMAPI.request('/matching/run', { method: 'POST' });
+        let res;
+        try {
+          res = await CRMAPI.request('/matching/run', { method: 'POST' });
+        } catch (e) {
+          await this.load(); // what it matched before it stopped is saved
+          if (e.body) throw e;
+          throw new Error('biz-e lost touch with the matching run, which may still be going. What it has matched is saved. Refresh to see what is left.');
+        }
         const s = res.summary || {};
         const needs = s.needs_product ? `, ${s.needs_product} need a product picked` : '';
         const credited = s.credited_unanswered ? `, ${s.credited_unanswered} credited and waiting for your answer` : '';

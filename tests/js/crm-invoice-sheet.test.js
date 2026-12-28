@@ -223,3 +223,11 @@ test('after approving, a product that is off is not called unmatched', () => {
   assert.equal(note({ unmapped: 2 }), "2 lines took no stock, because they aren't matched to a product.");
   assert.equal(note({}, [OFF('Gin')]), '');
 });
+
+test('stock a matching Xero sale leaves for the next sync is said', () => {
+  const { context } = sandbox();
+  const why = "that may be the same as this one hasn't moved yet, because someone was changing it. "
+    + 'The next Xero sync does it, or re-run matching now.';
+  assert.equal(context.invoiceStockNote({ reversed: 1, left_for_sync: 1 }), `Stock for a Xero sale ${why}`);
+  assert.equal(context.invoiceStockNote({ left_for_sync: 2 }), `Stock for 2 Xero sales ${why}`);
+});

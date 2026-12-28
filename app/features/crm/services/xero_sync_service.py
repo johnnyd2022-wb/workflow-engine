@@ -533,12 +533,20 @@ class XeroSyncService:
         self.db.flush()
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
-        # FIFO reconciles the entire local invoice view in date order. Commit the invoice
-        # writes and their stock allocations together, in the caller's phase commit.
+        # FIFO reconciles the entire local invoice view in date order. ``commit`` saves the invoices above with
+        # any suspected duplicate held, then matches each in a short transaction: nobody can change stock while
+        # one that has moved some is open. If it stops part way the resume point stays, and the next sync goes on.
         # Only invoices that came from Xero: a sync never moves stock for a biz-e invoice (founder decision 1).
-        allocation_summary = SalesTraceabilityService(self.db).reconcile_org(
-            org_id, sync_job_id=sync_job_id, source="xero"
-        )
+        matching = SalesTraceabilityService(self.db)
+        try:
+            allocation_summary = matching.reconcile_org(org_id, sync_job_id=sync_job_id, source="xero", commit=True)
+        except Exception as e:
+            if matching.saved is None:
+                raise  # nothing was saved, the invoices above included
+            self.db.rollback()
+            logger.exception("xero_sync_matching_stopped", org_id=str(org_id))
+            result.errors.append(f"Matching sales to batches stopped part way: {e}")
+            allocation_summary = matching.saved
         result.sales_allocated = allocation_summary.get("allocated", 0)
         result.sales_unmapped = allocation_summary.get("unmapped", 0)
         result.sales_insufficient_stock = allocation_summary.get("insufficient_stock", 0)
@@ -635,6 +643,7 @@ class XeroSyncService:
                 result.records_changed += 1 if changed else 0
                 if result.credit_notes_synced % COMMIT_EVERY == 0:
                     overlaps.stage_credits(org_id)  # never save a credit biz-e already has as a second one
+                    overlaps.write_events(org_id)
                 self._commit_every(result.credit_notes_synced)
             except Exception as e:
                 logger.warning("xero_credit_note_sync_record_failed", credit_note_id=xero_id, error=str(e))
@@ -647,6 +656,7 @@ class XeroSyncService:
                 logger.info("xero_sync_credit_notes_marked_deleted", org_id=str(org_id), deleted_count=deleted)
         overlaps.stage_credits(org_id)
         self._backfill_credit_note_line_tax(api_client, org_id, tenant_id)
+        overlaps.write_events(org_id)  # after the last Xero call: nobody can change stock until this is committed
         self.db.flush()
         return result
 

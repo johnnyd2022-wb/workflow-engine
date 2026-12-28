@@ -95,7 +95,7 @@ class SalesTraceabilityService:
         self.config_repo = SalesTraceabilityConfigRepository(db)
 
     def reconcile_org(
-        self, org_id: UUID, *, sync_job_id: UUID | None = None, source: str | None = None
+        self, org_id: UUID, *, sync_job_id: UUID | None = None, source: str | None = None, commit: bool = False
     ) -> dict[str, int]:
         """Backfill and incrementally maintain FIFO allocations for all synced sales.
 
@@ -106,49 +106,97 @@ class SalesTraceabilityService:
 
         ``source`` limits it to one kind of invoice: the Xero sync passes ``"xero"`` so it never
         touches a biz-e invoice's stock (founder decision 1). A user's "re-run matching" passes None.
+
+        ``commit`` saves what the caller has written, then each invoice as it is matched, so the stock is only ever
+        locked for one invoice. The caller must hold the org's sync lock for its session, not its transaction.
+        Without it, everything is locked at once and the caller commits.
         """
         # First: a sale biz-e already has must not take stock, or count, a second time (SALES-NX-OVERLAP).
         from app.features.crm.services.sale_overlaps import SaleOverlapService
 
         overlaps = SaleOverlapService(self.db)
-        overlaps.stage(org_id, locks_after=True)
+        staged = overlaps.stage(org_id, locks_after=True)
         query = self.db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id)
         if source is not None:
             query = query.filter(XeroInvoice.source == source)
         invoices = query.order_by(XeroInvoice.date.asc().nulls_last(), XeroInvoice.created_at.asc()).all()
+        # With ``commit``, only what must be saved with the invoices goes first: a sale just held gives its stock back.
+        first = [i for i in staged if i.overlap is not None] if commit else invoices
         # Only the sale lines this pass may change are locked, in id order, before any stock moves
         # (wb XERO-VOID-AFTER-RETURN): sale lines by id, then batches, the order every writer of
         # sale lines keeps (returns, batch reassignment, outing links). Unchanged invoices take no
         # lock, so an hourly sync over a long history doesn't hold up unrelated returns. Taken
         # before any savepoint below, so a biz-e invoice rolled back to its savepoint keeps them.
         self._credited = credited_sales(self, org_id)
-        self._held = self._lock_changing_sale_lines(org_id, invoices)
+        self._held = self.lock_sale_lines(org_id, self._changing_sale_lines(org_id, first))
         overlaps.release_tied(org_id)
         self._ship_from = ShipFrom(self.db, org_id)
+        summary = defaultdict(int)
         try:
-            summary = defaultdict(int)
+            self.lock_batches(org_id, first)
             confirmed = self._confirm_due_reviews(org_id, source=source)
             if confirmed:
                 summary["auto_confirmed"] += confirmed
-            for invoice in invoices:
-                if invoice.source != "bize":
-                    result = self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id)
-                else:
-                    # A biz-e sale with a customer return can't be put back (ReturnedSaleLineError):
-                    # it keeps its batches, and the rest of the run goes on.
-                    try:
-                        with self.db.begin_nested():
-                            result = self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id)
-                    except ReturnedSaleLineError:
-                        summary["kept_for_return"] += 1
-                        continue
-                for key, value in result.items():
-                    summary[key] += value
+            for invoice in first:
+                self._add_match(summary, org_id, invoice, sync_job_id)
+            overlaps.write_events(org_id)
+            if commit:
+                self.db.commit()
+                self.saved = dict(summary)
+                done = {invoice.id for invoice in first}
+                self._match_one_by_one(summary, org_id, [i for i in invoices if i.id not in done], sync_job_id)
         finally:
-            self._held = self._ship_from = self._credited = None
+            self._held = self._batches = self._ship_from = self._credited = None
         return dict(summary)
 
+    def _match_one_by_one(self, summary, org_id: UUID, invoices: list[XeroInvoice], sync_job_id: UUID | None) -> None:
+        """Match each invoice in a transaction of its own, oldest first.
+
+        Any stock change in the business waits for the one that wrote the last stock event, so a long backlog in one
+        transaction stopped everybody selling, moving and counting until it ended (wb SALE-LINES-LOCK-ONE-BY-ONE). If
+        this stops part way, what is matched stays matched, and the next run carries on from there: it looks at every
+        invoice, in the same order."""
+        changing = set(self._changing_sale_lines(org_id, invoices).values())
+        matched = set(
+            self.db.query(SalesFifoAllocation.xero_invoice_id, SalesFifoAllocation.xero_line_key).filter(
+                SalesFifoAllocation.org_id == org_id
+            )
+        )
+        changing |= {key[0] for key in self._products_sold(org_id, invoices) if key not in matched}
+        for invoice in invoices:
+            if invoice.xero_invoice_id not in changing:
+                # Counted, not changed: nothing is locked, and a line somebody changes meanwhile waits for the next run.
+                self._held = self._batches = set()
+                self._add_match(summary, org_id, invoice, sync_job_id)
+                continue
+            self._held = self._batches = None  # ``_reconcile_invoice`` locks what this one needs
+            try:
+                self._add_match(summary, org_id, invoice, sync_job_id)
+            except SaleLinesChangedError:
+                summary["deferred"] += 1  # raised before anything moved
+            self.db.commit()
+            self.saved = dict(summary)
+            self.db.expire_all()  # other people's changes are visible from here
+
+    def _add_match(self, summary, org_id: UUID, invoice: XeroInvoice, sync_job_id: UUID | None) -> None:
+        if invoice.source != "bize":
+            result = self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id)
+        else:
+            # A biz-e sale with a customer return can't be put back (ReturnedSaleLineError):
+            # it keeps its batches, and the rest of the run goes on.
+            try:
+                with self.db.begin_nested():
+                    result = self._reconcile_invoice(org_id, invoice, sync_job_id=sync_job_id)
+            except ReturnedSaleLineError:
+                result = {"kept_for_return": 1}
+        for key, value in result.items():
+            summary[key] += value
+
+    # What a ``commit`` run has saved so far, for a caller to report if it stops. None until its first save.
+    saved: dict[str, int] | None = None
     _held: set[UUID] | None = None
+    # The batches locked by ``lock_batches``: the only ones a sale takes from, or goes back to, until it is done.
+    _batches: set[UUID] | None = None
     _ship_from: ShipFrom | None = None
     # Sale lines with credited units, read once for a whole run (credited_sales.py).
     _credited: dict[tuple[str, str], CreditedSale] | None = None
@@ -193,8 +241,8 @@ class SalesTraceabilityService:
 
         return lock_sale_lines_stably(self, org_id, current)
 
-    def _lock_changing_sale_lines(self, org_id: UUID, invoices: list[XeroInvoice]) -> set[UUID]:
-        """Work out, without locking, which sale lines reconciliation may undo, then lock just those.
+    def _changing_sale_lines(self, org_id: UUID, invoices: list[XeroInvoice]) -> dict[UUID, str]:
+        """Work out, without locking, which sale lines reconciliation may undo: ``{sale line: its invoice}``.
 
         Mirrors ``_reconcile_invoice``: a line's sale lines are undone when its invoice is no
         longer an approved sale, is dated before go-live, or the line no longer matches them.
@@ -268,7 +316,7 @@ class SalesTraceabilityService:
                     not_sent = _not_sent(self._credited, key)
                     if existing and not self._line_stands(invoice, line, existing, mappings, strict, outputs, not_sent):
                         changing.update(a.id for a in existing)
-        return self.lock_sale_lines(org_id, changing)
+        return {a.id: a.xero_invoice_id for a in allocations if a.id in changing}
 
     def _line_stands(self, invoice, line, existing, mappings, strict, outputs, not_sent: Decimal) -> bool:
         """``_reconcile_invoice``'s verdict on a line with sale lines: True when it leaves them be."""
@@ -294,7 +342,108 @@ class SalesTraceabilityService:
         isn't waits for the next sync; locking it now, after a batch, could deadlock."""
         return self._held is None or all(a.id in self._held for a in allocations)
 
+    def _products_sold(self, org_id: UUID, invoices) -> dict[tuple[str, str], UUID]:
+        """``{(invoice, line): workflow output}`` for each line whose sale takes stock by itself."""
+        config = self.config_repo.get_for_org(org_id)
+        go_live = self._go_live_date(org_id)
+        selling = [
+            i for i in invoices if _is_active_sale(i) and not (go_live and i.date is not None and i.date < go_live)
+        ]
+        if not selling or (config is not None and config.matching_strategy == "manual"):
+            return {}
+        strict = True if config is None else bool(config.strict_mapping)
+        mappings = (
+            self.db.query(ProductMapping)
+            .filter(ProductMapping.org_id == org_id, ProductMapping.is_active.is_(True))
+            .all()
+        )
+        lines_of = self._invoice_lines_by_id(org_id, selling)
+        sold = {}
+        for invoice in selling:
+            for index, line in enumerate(lines_of.get(invoice.id, ())):
+                match = self._find_mapping(line, mappings, strict)
+                if match is not None and match.biz_e_source_output_id is not None:
+                    key = (line.xero_line_item_id or f"position:{index + 1}").strip()
+                    sold[invoice.xero_invoice_id, key] = match.biz_e_source_output_id
+        return sold
+
+    def lock_batches(
+        self, org_id: UUID, invoices, *, only: frozenset[str] | None = None, outputs=(), wait: bool = True
+    ) -> bool:
+        """Lock every batch these sales may put stock back on or take it from, in id order, before any changes.
+
+        The first stock event takes a lock that every other stock writer in the business needs before it can finish.
+        Taking a batch after that can deadlock: a move that holds the batch waits for the event lock, and this waits
+        for the batch (wb SALE-LINES-LOCK-ONE-BY-ONE). So one call covers all the lines, and all the invoices, of one
+        transaction, after their sale lines are locked and before anything is written.
+
+        ``only`` limits it to those lines, ``outputs`` adds products the invoices don't have yet (an edit). False
+        only with ``wait=False``, when somebody else holds one of the batches.
+        """
+        self.db.flush()
+        sold = self._products_sold(org_id, invoices)
+        sale_lines = self.db.query(
+            SalesFifoAllocation.id,
+            SalesFifoAllocation.xero_invoice_id,
+            SalesFifoAllocation.xero_line_key,
+            SalesFifoAllocation.inventory_item_id,
+            SalesFifoAllocation.tasting_allocation_id,
+        ).filter(
+            SalesFifoAllocation.org_id == org_id,
+            SalesFifoAllocation.xero_invoice_id.in_({i.xero_invoice_id for i in invoices}),
+        )
+
+        def find() -> list[UUID]:
+            found, stands = set(), set()
+            for sale_line in sale_lines:
+                key = (sale_line.xero_invoice_id, sale_line.xero_line_key)
+                if sale_line.tasting_allocation_id or not self._holds([sale_line]):
+                    stands.add(key)
+                elif only is None or key[1] in only:
+                    found.add(sale_line.inventory_item_id)
+            products = {o for key, o in sold.items() if key not in stands and (only is None or key[1] in only)}
+            if products := products.union(outputs):
+                found.update(lot_id for (lot_id,) in self.inventory.sellable_lots(org_id, products))
+            return sorted(found)
+
+        locked = self.inventory.lock_lots(org_id, find, wait=wait)
+        if locked is None:
+            return False
+        self._batches = {lot.id for lot in locked}
+        return True
+
     def _reconcile_invoice(
+        self,
+        org_id: UUID,
+        invoice: XeroInvoice,
+        *,
+        sync_job_id: UUID | None = None,
+        only: frozenset[str] | None = None,
+        chosen: dict[str, UUID] | None = None,
+        shipped: dict[str, tuple[UUID, UUID]] | None = None,
+    ) -> dict[str, int]:
+        """``_match_lines``, once its sale lines and batches are locked. A caller that changes stock of its own first,
+        or matches several invoices in one transaction, locks them itself (``lock_batches``)."""
+        options = {"sync_job_id": sync_job_id, "only": only, "chosen": chosen, "shipped": shipped}
+        if self._batches is not None:
+            return self._match_lines(org_id, invoice, **options)
+        if self._held is None:
+
+            def current() -> set[UUID]:
+                rows = self.db.query(SalesFifoAllocation.id, SalesFifoAllocation.xero_line_key).filter(
+                    SalesFifoAllocation.org_id == org_id,
+                    SalesFifoAllocation.xero_invoice_id == invoice.xero_invoice_id,
+                )
+                return {row_id for row_id, key in rows if only is None or key in only}
+
+            lock_sale_lines_stably(self, org_id, current)
+        self.lock_batches(org_id, [invoice], only=only)
+        try:
+            return self._match_lines(org_id, invoice, **options)
+        finally:
+            self._batches = None
+
+    def _match_lines(
         self,
         org_id: UUID,
         invoice: XeroInvoice,
@@ -513,6 +662,7 @@ class SalesTraceabilityService:
                     correlation_id=sync_job_id,
                     commit=False,
                     site_id=site.id if site is not None else None,
+                    within=self._batches,
                 )
             except ValueError as exc:
                 # FIFO refuses partial consumption, and counted stock moves in whole units. The
@@ -825,6 +975,9 @@ class SalesTraceabilityService:
                     f"the other {to_pick.normalize():f} (you chose {total.normalize():f})"
                 )
             raise ValueError(f"The batches must add up to {needed.normalize():f}; they add up to {total.normalize():f}")
+        # Every batch this puts back on or takes from, before the first one changes (``lock_batches``).
+        batches = {a.inventory_item_id for a in existing}.union(item_id for item_id, _qty in parsed)
+        self.inventory.lock_lots(org_id, lambda: sorted(batches))
         if existing:
             self._reverse_allocations(existing, returned=returned, keep_returned=True)
         reference = _line_reference(invoice_id, line_key)

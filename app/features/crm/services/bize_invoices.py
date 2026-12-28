@@ -82,6 +82,11 @@ class InvoiceConflictError(InvoiceError):
     status = 409
 
 
+def _left_for_sync(settled: dict) -> dict:
+    """How many Xero sales ``SaleOverlapService.settle`` left for the next sync, for the invoice's own answer."""
+    return {key: settled[key] for key in ("left_for_sync",) if key in settled}
+
+
 @contextmanager
 def _returns_conflict():
     """A return recorded, or a sale line re-matched, after this action's own check (another
@@ -619,6 +624,7 @@ class BizeInvoiceService:
         # the invoice across go-live, so it matches every line.
         redated = "invoice_date" in data and invoice.date != original_date
         rematch: frozenset[str] = frozenset()
+        traceability = SalesTraceabilityService(self.db)
         shipped: dict[str, tuple[UUID, UUID]] = {}  # where each changed line's stock came from
         if approved and invoice.issuer_gst_registered is None:
             # Approved before the registration was kept on the invoice: fix it now, from what the
@@ -634,7 +640,6 @@ class BizeInvoiceService:
             if credited and self._lines_differ(invoice, lines):
                 raise InvoiceConflictError(self.CREDITED)
             if approved:
-                traceability = SalesTraceabilityService(self.db)
                 changed = self._changed_keys(invoice, lines)
                 if changed & returned:
                     raise InvoiceConflictError(
@@ -644,6 +649,13 @@ class BizeInvoiceService:
                 # Every sale line this edit may undo, before any batch moves (wb SALES-NX-LOCK-ORDER):
                 # a new date can undo any line of the invoice, not only the ones changed.
                 held = self._lock_sale_lines(invoice, None if redated else changed)
+                if redated or changed or any(line.id is None for line in lines):
+                    traceability.lock_batches(
+                        org_id,
+                        [invoice],
+                        only=None if redated else frozenset(changed),
+                        outputs=self._outputs(org_id, lines),
+                    )
                 with _returns_conflict():
                     for key in sorted(changed):
                         existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
@@ -657,11 +669,12 @@ class BizeInvoiceService:
                 rematch = frozenset((after - before) | (after & changed))
         if approved and (redated or rematch):
             with _returns_conflict():
-                summary = SalesTraceabilityService(self.db)._reconcile_invoice(
+                summary = traceability._reconcile_invoice(
                     org_id, invoice, only=None if redated else rematch, shipped=shipped
                 )
         if approved:
-            SaleOverlapService(self.db).settle(org_id)  # it may match a Xero sale now, or no longer
+            # It may match a Xero sale now, or no longer.
+            summary = {**summary, **_left_for_sync(SaleOverlapService(self.db).settle(org_id, wait=False))}
         invoice.updated_at = utc_now()
         self._emit(
             invoice,
@@ -711,6 +724,15 @@ class BizeInvoiceService:
             return SalesTraceabilityService(self.db).lock_invoice_lines(
                 invoice.org_id, {(invoice.xero_invoice_id, key) for key in keys}
             )
+
+    def _outputs(self, org_id: UUID, lines: list[_Line]) -> set[UUID]:
+        """The workflow outputs these lines sell."""
+        rows = self.db.query(ProductMapping.biz_e_source_output_id).filter(
+            ProductMapping.org_id == org_id,
+            ProductMapping.id.in_({line.product_mapping_id for line in lines if line.product_mapping_id}),
+            ProductMapping.biz_e_source_output_id.isnot(None),
+        )
+        return {output_id for (output_id,) in rows}
 
     def _changed_keys(self, invoice: XeroInvoice, lines: list[_Line]) -> set[str]:
         """Keys of stored lines that ``lines`` removes or changes the product or quantity of."""
@@ -771,7 +793,6 @@ class BizeInvoiceService:
         their answers to ``sites_to_choose``; a line left out waits on Batch matching if it still has to ask."""
         from app.features.crm.services.mapping_rules import products_off
         from app.features.crm.services.sale_overlaps import SaleOverlapService
-        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
         from app.features.crm.services.shown import require_as_shown
 
         chosen = _chosen_sites(ship_from)
@@ -832,8 +853,8 @@ class BizeInvoiceService:
                 ((settings.gst_number or "").strip() or None) if settings.gst_registered else None
             )
             self.db.flush()
-            SaleOverlapService(self.db).settle(org_id)  # Xero may already have this sale
-            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice, chosen=chosen)
+            # Xero may already have this sale, so that is put right first.
+            summary = SaleOverlapService(self.db).settle(org_id, sale=invoice, chosen=chosen)
             self._emit(invoice, "crm_invoice.approved", actor_id, matching=summary)
             if commit:
                 self.db.commit()
@@ -865,10 +886,11 @@ class BizeInvoiceService:
         # Reconcile sees a sale no longer active and puts its stock back on the batches it came from.
         with _returns_conflict():
             summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
-        SaleOverlapService(self.db).settle(org_id)  # a Xero invoice held for this one counts again
+        # A Xero invoice held for this one counts again.
+        summary = {**summary, **_left_for_sync(SaleOverlapService(self.db).settle(org_id, wait=False))}
         self._emit(invoice, "crm_invoice.voided", actor_id, matching=summary)
         self.db.commit()
-        return invoice
+        return invoice, summary
 
     def mark_paid(self, org_id: UUID, invoice_id: UUID, data: dict, actor_id: UUID | None) -> XeroInvoice:
         """Mark an approved invoice paid in full, by hand (decision 4: no bank feeds; biz-e is not
