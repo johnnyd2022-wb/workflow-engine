@@ -234,15 +234,16 @@ class BizeInvoiceService:
             .all()
         )
 
-    def _gst_registered(self, org_id: UUID, invoice: XeroInvoice | None = None) -> bool | None:
-        """Whether lines may charge GST. A draft (or a new invoice) follows the settings as they are
-        now; an issued invoice follows the registration it was approved under, for its whole life, so
+    def _gst_terms(self, org_id: UUID, invoice: XeroInvoice | None = None) -> tuple[bool | None, str | None]:
+        """``(registered, GST number)``: whether lines may charge GST. Read it once for a save and
+        use that for every check and price in it: the settings aren't locked, so reading again could give
+        another answer. A draft (or a new invoice) follows the settings as they are now; an issued invoice follows the registration it was approved under, for its whole life, so
         an edit after a settings change can neither drop the GST it charged nor add GST it couldn't
         (review-nx !847)."""
         settings = self.settings(org_id)
         if invoice is not None and (invoice.status or "DRAFT").upper() != "DRAFT":
-            return issued_gst_registration(invoice, self.lines(org_id, invoice.id), settings)[0]
-        return None if settings is None else settings.gst_registered
+            return issued_gst_registration(invoice, self.lines(org_id, invoice.id), settings)
+        return (None, None) if settings is None else (settings.gst_registered, settings.gst_number)
 
     # parsing lines
 
@@ -283,8 +284,11 @@ class BizeInvoiceService:
             out[idx] = item
         return out
 
-    def _parse_lines(self, org_id: UUID, rows: Any, invoice: XeroInvoice | None = None) -> list[_Line]:
-        """Validate the lines sent. A line naming an invoice item (``invoice_item_id``) takes from it
+    def _parse_lines(
+        self, org_id: UUID, rows: Any, registered: bool | None, invoice: XeroInvoice | None = None
+    ) -> list[_Line]:
+        """Validate the lines sent, and price them with ``registered`` (from ``_gst_terms``).
+        A line naming an invoice item (``invoice_item_id``) takes from it
         whatever it leaves blank: description, unit price, GST and product (decision 5). On an edit
         (``invoice``), a kept line (its ``id``) still naming the item it was saved with takes those
         blanks, and its code, from its saved row instead: the catalog fills only a new line or an
@@ -296,14 +300,15 @@ class BizeInvoiceService:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"An invoice can have at most {MAX_LINES} lines")
-        registered = self._gst_registered(org_id, invoice)
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 raise InvoiceError(f"line_items[{idx}] must be an object")
             if not isinstance(row.get("no_product", False), bool) or (
                 row.get("no_product") and row.get("product_mapping_id")
             ):
-                raise InvoiceError(f"line_items[{idx}].no_product must be true or false, and true only without a product")
+                raise InvoiceError(
+                    f"line_items[{idx}].no_product must be true or false, and true only without a product"
+                )
         saved = {row.id: row for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
         items = self._items(org_id, rows, saved)
         wanted_ids = set()
@@ -552,7 +557,7 @@ class BizeInvoiceService:
             due_date = _date(data.get("due_date"), "due_date") or self._default_due_date(org_id, contact, invoice_date)
             if due_date is not None and due_date < invoice_date:
                 raise InvoiceError("due_date can't be before invoice_date")
-            lines = self._parse_lines(org_id, data.get("line_items"))
+            lines = self._parse_lines(org_id, data.get("line_items"), self._gst_terms(org_id)[0])
             from app.features.crm.services.sales_sources import base_currency
 
             row_id = uuid.uuid4()
@@ -603,13 +608,16 @@ class BizeInvoiceService:
             raise InvoiceChangedError("A paid or void invoice can't be edited")
         if (invoice.status == "AUTHORISED") != approved:
             raise InvoiceChangedError("This invoice changed while you were editing it. Reload it and try again.")
+        registered, gst_number = self._gst_terms(org_id, invoice)
         if "seen" in data:  # what the page showed when Edit was pressed: a save can't undo what it never showed
             seen = data["seen"]
             if isinstance(seen, dict) and "gst_registered" in seen:
                 # It decides the total the person saw, and a draft follows the settings.
                 seen = dict(seen)
-                was, now = seen.pop("gst_registered"), self._gst_registered(org_id, invoice) is not False
-                require_as_shown({"gst_registered": was}, {"gst_registered": now}, self.GST_CHANGED, InvoiceChangedError)
+                was, now = seen.pop("gst_registered"), registered is not False
+                require_as_shown(
+                    {"gst_registered": was}, {"gst_registered": now}, self.GST_CHANGED, InvoiceChangedError
+                )
             require_as_shown(seen, {"updated_at": invoice.updated_at}, self.CHANGED, InvoiceChangedError)
         credited = approved and self._has_active_credit(invoice)
         if "contact_id" in data:
@@ -647,14 +655,12 @@ class BizeInvoiceService:
         if approved and invoice.issuer_gst_registered is None:
             # Approved before the registration was kept on the invoice: fix it now, from what the
             # invoice charged, so this edit and every later print read the same registration.
-            invoice.issuer_gst_registered, invoice.issuer_gst_number = issued_gst_registration(
-                invoice, self.lines(org_id, invoice.id), self.settings(org_id)
-            )
+            invoice.issuer_gst_registered, invoice.issuer_gst_number = registered, gst_number
         if approved and redated and "line_items" not in data:
             self._lock_sale_lines(invoice)
         if "line_items" in data:
             before = {row.xero_line_item_id for row in self.lines(org_id, invoice.id)}
-            lines = self._parse_lines(org_id, data.get("line_items"), invoice)
+            lines = self._parse_lines(org_id, data.get("line_items"), registered, invoice)
             if credited and self._lines_differ(invoice, lines):
                 raise InvoiceConflictError(self.CREDITED)
             if approved:

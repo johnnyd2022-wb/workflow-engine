@@ -20,6 +20,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app.core.db import db_session, engine
 from app.core.db.models.entity_event import EntityEvent
@@ -341,6 +342,47 @@ def test_an_edit_is_refused_when_gst_registration_changed_since_the_page_showed_
     saved = shop.client.patch(url, json={**edit, "seen": {**seen, "gst_registered": False}})
     assert saved.status_code == 200, saved.get_json()
     assert (saved.get_json()["invoice"]["total"], saved.get_json()["invoice"]["reference"]) == (100, "PO 9")
+
+
+@pytest.mark.parametrize("shown, total", [(True, 115), (False, 100), (None, 115)], ids=["on", "off", "not set up"])
+def test_a_registration_change_during_the_save_cannot_change_the_total_that_was_checked(db, shop, shown, total):
+    """Codex on !1080: another connection changes the settings between checking the total shown and pricing the lines."""
+    settings = db.query(SalesInvoiceSettings).filter_by(org_id=shop.org_id).one()
+    draft = _draft(shop, lines=[_line(shop, quantity=1)])
+    if shown is None:
+        db.delete(settings)
+    elif not shown:
+        settings.gst_registered, settings.gst_number = False, None
+    db.commit()
+    seen = {**_seen(shop, draft), "gst_registered": shown is not False}
+    changed = []
+
+    def change(conn, cursor, statement, *rest):
+        if changed or not statement.startswith("SELECT") or "FROM sales_invoice_settings" not in statement:
+            return
+        changed.append(statement)
+        with Session(engine) as other:
+            other.execute(text("SET LOCAL lock_timeout = '3s'"))
+            row = other.query(SalesInvoiceSettings).filter_by(org_id=shop.org_id).one_or_none()
+            if row is None:
+                other.add(row := SalesInvoiceSettings(org_id=shop.org_id))
+            row.gst_registered = shown is False
+            row.gst_number = "123-456-789" if row.gst_registered else None
+            other.commit()
+
+    lines = [{**_line(shop, quantity=10), "id": draft["line_items"][0]["id"], "gst": True}]
+    del settings
+    db.expunge_all()  # as a real request starts: a row this test still held would hide a second read
+    event.listen(engine, "after_cursor_execute", change)
+    try:
+        saved = shop.client.patch(
+            f"/api/crm/invoices/{draft['id']}", json={"reference": "PO 9", "line_items": lines, "seen": seen}
+        )
+    finally:
+        event.remove(engine, "after_cursor_execute", change)
+
+    assert changed and saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["invoice"]["total"] == total
 
 
 def test_an_old_draft_page_cannot_move_the_stock_of_an_invoice_approved_since(db, shop):
