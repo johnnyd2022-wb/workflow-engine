@@ -452,7 +452,7 @@
         try {
           var reasons = Array.prototype.map.call(partsBox.children, function (r) { return r._value(); });
           current = await api('POST', '/api/core/stocktakes/' + current.id + '/lines/' + line.id + '/resolve',
-            { reasons: reasons, different_wastage_ids: differentWastage });
+            { reasons: reasons, different_wastage_ids: differentWastage, count_ref: line.count_ref });
           renderCount();
           loadRecon().catch(fail);
           say('Recorded.', true);
