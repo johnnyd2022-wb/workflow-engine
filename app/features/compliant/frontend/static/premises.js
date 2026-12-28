@@ -41,9 +41,24 @@
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf ? csrf.content : '' },
       body: body ? JSON.stringify(body) : undefined });
     var data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Could not save Customs premises.');
+    if (!response.ok) {
+      var failed = new Error(data.error || 'Could not save Customs premises.');
+      failed.data = data;
+      throw failed;
+    }
     return data;
   }
+
+  function openDialog(d) {
+    if (!d) return;
+    if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
+    var first = d.querySelector('input, select');
+    if (first) first.focus();
+  }
+  function closeDialog(d) { if (typeof d.close === 'function') d.close(); else d.removeAttribute('open'); }
+
+  // For premises-dates.js.
+  window.bizePremises = { el: el, fmt: fmt, plural: plural, api: api, openDialog: openDialog, closeDialog: closeDialog };
 
   function init(root) {
     if (!root || root.dataset.bound === '1') return;
@@ -54,17 +69,8 @@
 
     function report(message) { error.textContent = message || ''; error.hidden = !message; }
 
-    function dialog(name) { return $('[data-prem-dialog="' + name + '"]'); }
-    function openDialog(name) {
-      var d = dialog(name);
-      if (!d) return;
-      if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
-      var first = d.querySelector('input, select');
-      if (first) first.focus();
-    }
-    function closeDialog(d) { if (typeof d.close === 'function') d.close(); else d.removeAttribute('open'); }
     root.querySelectorAll('[data-open-dialog]').forEach(function (b) {
-      b.addEventListener('click', function () { openDialog(b.dataset.openDialog); });
+      b.addEventListener('click', function () { openDialog($('[data-prem-dialog="' + b.dataset.openDialog + '"]')); });
     });
     root.querySelectorAll('[data-dialog-close]').forEach(function (b) {
       b.addEventListener('click', function () { closeDialog(b.closest('dialog')); });
@@ -118,18 +124,32 @@
       });
     }
 
+    var editDates = window.bizePremisesDates.bind(root, load);
+    function datesButton(kind, row, name) {
+      if (root.dataset.canManage !== '1') return null;
+      var button = el('button', { type: 'button', className: 'prem-dates-button', 'aria-label': 'Correct the dates of ' + name, text: 'Correct dates' });
+      button.addEventListener('click', function () { editDates(kind, row, name); });
+      return button;
+    }
+
     function licenceCard(lic) {
       var s = standing(lic.valid_from, lic.valid_until);
       var covers = state.coverage.filter(function (c) { return c.licence_id === lic.id; });
       var list = el('ul', { className: 'prem-rows prem-licence__areas' });
+      var names = {};
       covers.forEach(function (c) {
         var site = siteById(c.site_id);
+        var name = (site ? site.name : 'Archived site') + ' · ' + areaName(c);
+        names[c.id] = name;
         list.append(el('li', { className: 'prem-row' }, [
           el('div', { className: 'prem-row__main' }, [
-            el('strong', { text: (site ? site.name : 'Archived site') + ' · ' + areaName(c) }),
+            el('strong', { text: name }),
             el('span', { text: c.evidence_reference })
           ]),
-          el('span', { className: 'prem-row__date', text: fmt(c.valid_from) + ' to ' + (c.valid_until ? fmt(c.valid_until) : 'ongoing') })
+          el('div', { className: 'prem-row__side' }, [
+            el('span', { className: 'prem-row__date', text: fmt(c.valid_from) + ' to ' + (c.valid_until ? fmt(c.valid_until) : 'ongoing') }),
+            datesButton('coverage', c, name)
+          ])
         ]));
       });
       if (!covers.length) list.append(el('li', { className: 'prem-empty', text: 'No areas assigned to this licence yet.' }));
@@ -138,10 +158,14 @@
           el('h3', { text: lic.number + ' · ' + lic.name }),
           chip(s)
         ]),
-        el('p', { className: 'prem-licence__facts', text: [state.kinds[lic.kind], 'Entity ' + lic.legal_entity_reference,
+        el('div', { className: 'prem-licence__dates' }, [el('p', { className: 'prem-licence__facts', text: [state.kinds[lic.kind], 'Entity ' + lic.legal_entity_reference,
           fmt(lic.valid_from) + ' to ' + (lic.valid_until ? fmt(lic.valid_until) : 'ongoing')].join(' · ') }),
+          datesButton('licence', lic, lic.number)]),
         el('p', { className: 'prem-licence__doc', text: lic.evidence_reference }),
-        list
+        list,
+        window.bizePremisesDates.history((state.date_changes || []).filter(function (c) { return c.licence_id === lic.id; }).map(function (c) {
+          return Object.assign({ name: c.coverage_id ? names[c.coverage_id] : lic.number }, c);
+        }))
       ]);
     }
 

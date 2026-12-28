@@ -66,7 +66,19 @@
       <div class="span-2 prem-form__actions"><button type="button" class="workspace-button" data-dialog-close>Cancel</button><button type="submit" class="workspace-button workspace-button--primary">Assign area</button></div>
     </form>
   </dialog>
+  <dialog class="prem-dialog" data-prem-dialog="dates" aria-labelledby="prem-dates-title">
+    <form data-dates-form hx-boost="false" class="prem-form">
+      <h2 class="span-2" id="prem-dates-title">Correct the dates of <span data-dates-what></span></h2>
+      <p class="span-2 workspace-caption" data-dates-follow>Areas that start or end the same day as the licence move with it.</p>
+      <label>Valid from<input name="valid_from" type="date" required></label>
+      <label>Valid until (optional)<input name="valid_until" type="date"></label>
+      <label class="span-2">Why are they changing?<input name="reason" maxlength="500" required placeholder="e.g. Typed the day we registered it, not the day on the licence"></label>
+      <div class="span-2 prem-effect" data-dates-effect role="status" hidden></div>
+      <p class="span-2 prem-form__error" role="alert" data-form-error hidden></p>
+      <div class="span-2 prem-form__actions"><button type="button" class="workspace-button" data-dialog-close>Cancel</button><button type="submit" class="workspace-button workspace-button--primary">See what this changes</button></div>
+    </form>
+  </dialog>
   {% endif %}
 </main>
 {% endblock %}
-{% block scripts %}{{ super() }}<script src="/compliant/static/premises.js"></script>{% endblock %}
+{% block scripts %}{{ super() }}<script src="/compliant/static/premises-dates.js"></script><script src="/compliant/static/premises.js"></script>{% endblock %}

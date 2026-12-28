@@ -12,6 +12,7 @@ from app.core.db.models.site import Site
 from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.user import User, UserRole
 from app.core.security.tenant_scope import unscoped
+from app.features.compliant.models.customs_date_change import CustomsDateChange
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.modules.nz_alcohol import premises
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- shared app fixture
@@ -204,6 +205,7 @@ def clients(db, flask_app):  # noqa: F811
     finally:
         db.rollback()
         with unscoped():
+            db.query(CustomsDateChange).filter(CustomsDateChange.org_id.in_(ids)).delete(synchronize_session=False)
             db.query(CustomsCoverage).filter(CustomsCoverage.org_id.in_(ids)).delete(synchronize_session=False)
             db.query(CustomsLicence).filter(CustomsLicence.org_id.in_(ids)).delete(synchronize_session=False)
             db.query(Organisation).filter(Organisation.id.in_(ids)).delete(synchronize_session=False)

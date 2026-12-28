@@ -5191,6 +5191,132 @@
         }
       }
     },
+    "/api/compliant/nz-alcohol/cca-coverage/{coverage_id}/dates": {
+      "post": {
+        "description": "Send the new dates, a `reason` and the dates you `seen`. Without `effect`, nothing is saved and the answer says what the change would do to the excise entries. To save, send the same again with that answer's `effect_id` as `effect`; if what it does has changed since, nothing is saved and the 409 carries the new one. Dates that would take a licence away from something on a lodged entry are refused.",
+        "operationId": "compliant_compliant_premises_correct_coverage_dates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "coverage_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "effect": {
+                    "changes": [
+                      {
+                        "kind": "licence",
+                        "name": "CCA-118",
+                        "new_from": "2026-01-01",
+                        "new_until": null,
+                        "old_from": "2026-07-15",
+                        "old_until": null
+                      }
+                    ],
+                    "covered": {
+                      "count": 1,
+                      "duty": "197.43",
+                      "rows": [
+                        {
+                          "date": "2026-07-10",
+                          "duty": "197.43",
+                          "kind": "sale",
+                          "late": true,
+                          "product": "Dry Gin 700 mL",
+                          "quantity": "10",
+                          "reference": "INV-1019",
+                          "site": "Main site",
+                          "unit": "bottles"
+                        }
+                      ],
+                      "unknown": 0
+                    },
+                    "effect_id": "3f0c9b7d5a1e4c8f9b2d6e7a8c1f0b3d",
+                    "entries": [
+                      {
+                        "added": false,
+                        "after": "199.19",
+                        "before": "0",
+                        "label": "August 2026",
+                        "needs_attention": false,
+                        "open": false,
+                        "period_start": "2026-08-01",
+                        "removed": false
+                      }
+                    ],
+                    "uncovered": {
+                      "count": 0,
+                      "duty": "0.00",
+                      "rows": [],
+                      "unknown": 0
+                    }
+                  },
+                  "saved": false
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "effect": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "saved": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "saved",
+                    "effect"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "`effect` is what the new dates do. `saved` is false when `effect` was left out of the request."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Correct the dates an area is covered",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/compliant/nz-alcohol/cca-destinations": {
       "get": {
         "operationId": "compliant_compliant_cca_transfers_get_destinations",
@@ -5327,6 +5453,132 @@
           "mcp": false,
           "permission": "compliance.manage",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/compliant/nz-alcohol/cca-licences/{licence_id}/dates": {
+      "post": {
+        "description": "Send the new dates, a `reason` and the dates you `seen`. Without `effect`, nothing is saved and the answer says what the change would do to the excise entries. To save, send the same again with that answer's `effect_id` as `effect`; if what it does has changed since, nothing is saved and the 409 carries the new one. Dates that would take a licence away from something on a lodged entry are refused. An area that starts or ends the same day as the licence moves with it.",
+        "operationId": "compliant_compliant_premises_correct_licence_dates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "licence_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "effect": {
+                    "changes": [
+                      {
+                        "kind": "licence",
+                        "name": "CCA-118",
+                        "new_from": "2026-01-01",
+                        "new_until": null,
+                        "old_from": "2026-07-15",
+                        "old_until": null
+                      }
+                    ],
+                    "covered": {
+                      "count": 1,
+                      "duty": "197.43",
+                      "rows": [
+                        {
+                          "date": "2026-07-10",
+                          "duty": "197.43",
+                          "kind": "sale",
+                          "late": true,
+                          "product": "Dry Gin 700 mL",
+                          "quantity": "10",
+                          "reference": "INV-1019",
+                          "site": "Main site",
+                          "unit": "bottles"
+                        }
+                      ],
+                      "unknown": 0
+                    },
+                    "effect_id": "3f0c9b7d5a1e4c8f9b2d6e7a8c1f0b3d",
+                    "entries": [
+                      {
+                        "added": false,
+                        "after": "199.19",
+                        "before": "0",
+                        "label": "August 2026",
+                        "needs_attention": false,
+                        "open": false,
+                        "period_start": "2026-08-01",
+                        "removed": false
+                      }
+                    ],
+                    "uncovered": {
+                      "count": 0,
+                      "duty": "0.00",
+                      "rows": [],
+                      "unknown": 0
+                    }
+                  },
+                  "saved": false
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "effect": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "saved": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "saved",
+                    "effect"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "`effect` is what the new dates do. `saved` is false when `effect` was left out of the request."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Correct a Customs licence's dates",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.manage",
+          "schema_status": "documented"
         }
       }
     },

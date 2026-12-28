@@ -303,13 +303,36 @@ class Places:
         return removal.item.site_id, removal.item.location_id
 
     def licensed_since(self, removal: Removal, lodged_at: datetime | None) -> bool:
-        """Whether the area it left was only registered for that day after an entry was lodged."""
+        """Whether the licence covering the area it left that day only did so after an entry was lodged: the area was
+        registered since, or its dates or the licence's were corrected since (``licence_dates``)."""
         if removal.kind == "tasting" or lodged_at is None:
             return False
-        return any(
-            coverage.created_at > lodged_at and self._covers(coverage, licence, removal.occurred_on)
+        now = self.of(removal)
+        return now is not None and now not in {
+            licence.id
             for coverage, licence in self._coverage.get(self.left(removal), [])
-        )
+            if coverage.created_at <= lodged_at and self._covered_at(coverage, licence, removal.occurred_on, lodged_at)
+        }
+
+    def _covered_at(self, coverage, licence, on: date, moment: datetime) -> bool:
+        """``_covers`` as the register stood at ``moment``: a correction made since says what the dates were."""
+        for key, row in ((coverage.id, coverage), ((licence.id, "licence"), licence)):
+            since = next((c for c in self._corrections.get(key, []) if c.changed_at > moment), None)
+            start, end = (since.old_from, since.old_until) if since else (row.valid_from, row.valid_until)
+            if not start <= on <= (end or on):
+                return False
+        return True
+
+    @cached_property
+    def _corrections(self) -> dict:
+        """Corrections to each area's dates, and each licence's, oldest first."""
+        from app.features.compliant.models.customs_date_change import CustomsDateChange
+
+        found = defaultdict(list)
+        query = self.session.query(CustomsDateChange).filter(CustomsDateChange.org_id == self.org_id)
+        for change in query.order_by(CustomsDateChange.changed_at, CustomsDateChange.id):
+            found[change.coverage_id or (change.licence_id, "licence")].append(change)
+        return found
 
     def never_licensed(self, removal: Removal) -> bool:
         """Whether no licence has ever covered the place it left: stock there had its duty paid on the way in."""
@@ -2128,6 +2151,14 @@ def _late_adjustments(
     return out, credits, _list_left_out(left_out, profiles), duty_paid
 
 
+def entry_rows(snapshot: dict) -> list[dict]:
+    """Every removal a lodged entry names, wherever in it."""
+    rows = [row for part in ("lines", "not_alcohol") for line in snapshot.get(part, []) for row in line["removals"]]
+    for part in ("adjustments", "duty_paid", "declared_elsewhere", "left_out", "cca_transfers"):
+        rows += snapshot.get(part, [])
+    return rows
+
+
 def redated_since(
     session: Session, org_id: UUID, entry: ExciseLodgement, removals: list[Removal], old_rows
 ) -> set[str]:
@@ -2148,10 +2179,7 @@ def redated_since(
     }
     if not before:
         return set()
-    snapshot = entry.snapshot or {}
-    rows = [row for part in ("lines", "not_alcohol") for line in snapshot.get(part, []) for row in line["removals"]]
-    for part in ("adjustments", "duty_paid", "declared_elsewhere", "left_out", "cca_transfers"):
-        rows += snapshot.get(part, [])
+    rows = entry_rows(entry.snapshot or {})
     named = {row["record"] for row in rows if row.get("record")}
     missing = {k: r for k, r in before.items() if k not in named and not old_rows.on_entry(entry.id, r.invoice_id)}
     if not missing:

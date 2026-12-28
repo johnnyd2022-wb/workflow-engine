@@ -604,6 +604,59 @@ operations:
     summary: Add coverage
   compliant_compliant_premises_add_licence:
     summary: Add licence
+  compliant_compliant_premises_correct_coverage_dates:
+    summary: Correct the dates an area is covered
+    description: >-
+      Send the new dates, a `reason` and the dates you `seen`. Without `effect`, nothing is saved and the answer says
+      what the change would do to the excise entries. To save, send the same again with that answer's `effect_id` as
+      `effect`; if what it does has changed since, nothing is saved and the 409 carries the new one. Dates that would
+      take a licence away from something on a lodged entry are refused.
+    errors: [400, 404, 409]
+    response:
+      description: >-
+        `effect` is what the new dates do. `saved` is false when `effect` was left out of the request.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [saved, effect]
+        properties:
+          saved: {type: boolean}
+          effect: {type: object, additionalProperties: true}
+      example:
+        saved: false
+        effect:
+          effect_id: 3f0c9b7d5a1e4c8f9b2d6e7a8c1f0b3d
+          changes: [{kind: licence, name: CCA-118, old_from: "2026-07-15", old_until: null, new_from: "2026-01-01", new_until: null}]
+          covered: {count: 1, duty: "197.43", unknown: 0, rows: [{reference: INV-1019, kind: sale, date: "2026-07-10", product: Dry Gin 700 mL, quantity: "10", unit: bottles, site: Main site, duty: "197.43", late: true}]}
+          uncovered: {count: 0, duty: "0.00", unknown: 0, rows: []}
+          entries: [{period_start: "2026-08-01", label: August 2026, open: false, before: "0", after: "199.19", added: false, removed: false, needs_attention: false}]
+  compliant_compliant_premises_correct_licence_dates:
+    summary: Correct a Customs licence's dates
+    description: >-
+      Send the new dates, a `reason` and the dates you `seen`. Without `effect`, nothing is saved and the answer says
+      what the change would do to the excise entries. To save, send the same again with that answer's `effect_id` as
+      `effect`; if what it does has changed since, nothing is saved and the 409 carries the new one. Dates that would
+      take a licence away from something on a lodged entry are refused.
+      An area that starts or ends the same day as the licence moves with it.
+    errors: [400, 404, 409]
+    response:
+      description: >-
+        `effect` is what the new dates do. `saved` is false when `effect` was left out of the request.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [saved, effect]
+        properties:
+          saved: {type: boolean}
+          effect: {type: object, additionalProperties: true}
+      example:
+        saved: false
+        effect:
+          effect_id: 3f0c9b7d5a1e4c8f9b2d6e7a8c1f0b3d
+          changes: [{kind: licence, name: CCA-118, old_from: "2026-07-15", old_until: null, new_from: "2026-01-01", new_until: null}]
+          covered: {count: 1, duty: "197.43", unknown: 0, rows: [{reference: INV-1019, kind: sale, date: "2026-07-10", product: Dry Gin 700 mL, quantity: "10", unit: bottles, site: Main site, duty: "197.43", late: true}]}
+          uncovered: {count: 0, duty: "0.00", unknown: 0, rows: []}
+          entries: [{period_start: "2026-08-01", label: August 2026, open: false, before: "0", after: "199.19", added: false, removed: false, needs_attention: false}]
   compliant_compliant_premises_get_premises:
     summary: Get premises
   compliant_compliant_tools_tools_catalogue:

@@ -140,3 +140,34 @@ def test_the_page_fits_without_sideways_scroll(clients, browser, width):  # noqa
         expect(page.locator("[data-style-pick]")).to_have_count(0)
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_correcting_a_licences_dates_shows_what_changes_before_saving(browser, clients, width):  # noqa: F811
+    _, admin, _, _ = clients
+    api = "/api/compliant/nz-alcohol"
+    made = admin.post(f"{api}/cca-licences", json=licence_data(valid_from="2026-07-15"))
+    assert made.status_code == 201
+    page = _open(browser, admin, width=width)
+    try:
+        page.get_by_role("button", name="Correct the dates of").click()
+        dialog = page.locator("[data-prem-dialog='dates']")
+        dialog.get_by_label("Valid from").fill("2026-01-01")
+        dialog.get_by_label("Why are they changing?").fill("Typed the wrong day")
+        dialog.get_by_role("button", name="See what this changes").click()
+        effect = dialog.locator("[data-dates-effect]")
+        expect(effect).to_contain_text("starts 1 Jan 2026 (was 15 Jul 2026)")
+        assert admin.get(f"{api}/premises").get_json()["licences"][0]["valid_from"] == "2026-07-15"
+        # Another date needs another look: what was shown is no longer what Save would do.
+        dialog.get_by_label("Valid from").fill("2026-02-01")
+        expect(effect).to_be_hidden()
+        dialog.get_by_role("button", name="See what this changes").click()
+        expect(effect).to_contain_text("starts 1 Feb 2026")
+        dialog.get_by_role("button", name="Save these dates").click()
+        expect(dialog).to_be_hidden()
+        page.get_by_text("1 date correction").click()
+        expect(page.locator(".prem-history")).to_contain_text("Typed the wrong day")
+        assert admin.get(f"{api}/premises").get_json()["licences"][0]["valid_from"] == "2026-02-01"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
