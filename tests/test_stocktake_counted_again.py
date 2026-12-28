@@ -6,6 +6,7 @@ Sales, production, moves and wastage after the count leave it as it was: the dif
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
 from datetime import date
+from itertools import product
 
 import pytest
 from sqlalchemy import text
@@ -13,8 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
 from app.core.db.models.entity_event import EntityEvent
+from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.stocktake import StocktakeLine, StocktakeResolution
-from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.security.tenant_scope import unscoped
 from app.features.inventory import stocktake
 from tests.costing_helpers import complete, workflow
@@ -140,6 +141,112 @@ def test_every_way_to_explain_a_surplus_counts(st, reason):
     assert _left(st, lot) == 52
 
 
+# --- the same bottles in two places ------------------------------------------------------------------
+
+
+def test_a_shortage_written_off_is_not_also_what_came_back_from_there(st):
+    """STOCKTAKE-RETURN-AFTER-LOSS: main has 1 more and the car 1 fewer. The car's was written off first."""
+    lot, client = st["lot"]("VAT44", 13), st["client"]
+    in_car, _ = st["repo"].move_lot(st["org"].id, lot.id, "3", st["car"].id, TODAY)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "11", (CAR, "VAT44"): "2"})
+    assert _resolve(client, body, "VAT44", "unexplained_loss", "1", CAR).status_code == 200
+    for _again in range(2):  # counting this line again doesn't make it all right
+        back = _resolve(client, body, "VAT44", "returned", "1", location_id=str(st["car"].id))
+        assert back.status_code == 400
+        assert back.get_json()["error"] == (
+            f"The difference in {lot.name} at Sam's car is already explained in a stocktake that's still open, so it "
+            "can't be this stock as well. Choose another reason"
+        )
+        assert (_left(st, lot), _left(st, in_car)) == (10, 2)
+        body = _count(client, body, {(MAIN, "VAT44"): "11"})
+    assert _resolve(client, body, "VAT44", "removal_not_happened", "1").status_code == 200
+    assert (_left(st, lot), _left(st, in_car)) == (11, 2)
+
+
+def test_stock_corrected_in_another_place_since_this_was_counted_is_not_moved_from_there(st):
+    lot, client = st["lot"]("VAT44", 13), st["client"]
+    in_car, _ = st["repo"].move_lot(st["org"].id, lot.id, "3", st["car"].id, TODAY)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "11"})
+    st["repo"].set_inventory_item_quantity(in_car.id, st["org"].id, "2")
+    back = _resolve(client, body, "VAT44", "returned", "1", location_id=str(st["car"].id))
+    assert back.status_code == 400 and "at Sam's car was corrected after you counted this" in back.get_json()["error"]
+    assert (_left(st, lot), _left(st, in_car)) == (10, 2)
+
+
+SHORT, OVER = ("unexplained_loss", "broken", "found_elsewhere"), ("returned", "unexplained_gain")
+
+
+@pytest.mark.parametrize(("in_car", "in_van"), list(product((2, 4), repeat=2)))
+@pytest.mark.parametrize("car_first", [True, False])
+def test_whatever_order_two_places_are_explained_in_each_ends_at_its_count(st, in_car, in_van, car_first):
+    """The books say 3 in each. Every pair of answers, one after the other. An answer that is refused changes nothing;
+    then the line is counted again and given an answer that is allowed. Neither place may end anywhere but its count."""
+    db, org, client = st["db"], st["org"], st["client"]
+    van = StockLocation(org_id=org.id, name="Van", inside_licensed_area=False)
+    db.add(van)
+    db.commit()
+    places = {CAR: (st["car"].id, in_car), "Van": (van.id, in_van)}
+    order = [CAR, "Van"] if car_first else ["Van", CAR]
+    answers = [SHORT if places[place][1] < 3 else OVER for place in order]
+    for number, pair in enumerate(product(*answers)):
+        batch = f"VAT{number}"
+        lot = st["lot"](batch, 20)
+        car, _ = st["repo"].move_lot(org.id, lot.id, "6", st["car"].id, TODAY)
+        lots = {CAR: car, "Van": st["repo"].move_lot(org.id, car.id, "3", van.id, TODAY)[0]}
+        body = _count(client, _start(client), {(place, batch): str(count) for place, (_, count) in places.items()})
+        for place, answer in zip(order, pair, strict=True):
+            other = next(where for name, (where, _) in places.items() if name != place)
+            tries = 0
+            while _line(body, batch, place)["status"] == "open":
+                tries += 1
+                quantity = _line(body, batch, place)["variance"]
+                plain = "unexplained_loss" if quantity.startswith("-") else "unexplained_gain"
+                reason = answer if tries < 3 and answer in (SHORT if quantity.startswith("-") else OVER) else plain
+                before = [_left(st, held) for held in lots.values()]
+                more = {"location_id": str(other)} if reason in ("found_elsewhere", "returned") else {}
+                done = _resolve(client, body, batch, reason, quantity.lstrip("-"), place, **more)
+                if done.status_code == 200:
+                    body = done.get_json()
+                    continue
+                assert tries < 4 and "explained" in done.get_json()["error"], (pair, done.get_json())
+                assert [_left(st, held) for held in lots.values()] == before, pair
+                body = _count(client, body, {(place, batch): str(places[place][1])})
+        assert {place: _left(st, held) for place, held in lots.items()} == {CAR: in_car, "Van": in_van}, pair
+
+
+# --- a correction saved by the version before this one, while it is being replaced --------------------
+
+
+def _as_the_old_version_wrote_it(st):
+    for event in (
+        st["db"].query(EntityEvent).filter_by(org_id=st["org"].id, event_type="inventory_item.quantity_adjusted")
+    ):
+        event.payload = {key: value for key, value in event.payload.items() if key != "transfer_id"}
+    st["db"].commit()
+
+
+def test_a_write_off_by_the_old_version_after_the_count_asks_for_a_recount(st):
+    lot, one = _short_by_3(st)
+    client = st["client"]
+    two = _count(client, _start(client), {(MAIN, "VAT44"): "47"})
+    assert _resolve(client, one, "VAT44", "unexplained_loss", "3").status_code == 200
+    _as_the_old_version_wrote_it(st)
+    _refused(_resolve(client, two, "VAT44", "unexplained_loss", "3"))
+    assert _left(st, lot) == 47
+    assert _line(_count(client, two, {(MAIN, "VAT44"): "47"}), "VAT44")["status"] == "matched"
+
+
+def test_stock_the_old_version_brought_in_after_the_count_asks_for_a_recount(st):
+    lot, client = st["lot"]("VAT44", 13), st["client"]
+    in_car, _ = st["repo"].move_lot(st["org"].id, lot.id, "3", st["car"].id, TODAY)
+    one, two = (_count(client, _start(client), {(MAIN, "VAT44"): "11"}) for _ in range(2))
+    back = _resolve(client, one, "VAT44", "returned", "1", location_id=str(st["car"].id))
+    assert back.status_code == 200, back.get_json()
+    _as_the_old_version_wrote_it(st)
+    _refused(_resolve(client, two, "VAT44", "unexplained_gain", "1"))
+    assert (_left(st, lot), _left(st, in_car)) == (11, 2)
+
+
 # --- what doesn't ask for a recount ---------------------------------------------------------------
 
 
@@ -238,7 +345,9 @@ def test_a_correction_that_began_before_the_count_and_finished_after_it_counts(s
         began = first.scalar(text("SELECT now()"))
         line = first.get(StocktakeLine, ids[1])
         if busy:
-            InventoryRepository(first).set_inventory_item_quantity(ids[2], ids[0], "19", commit=False)
+            EventWriter(first, ids[0]).emit(
+                "inventory_item.updated", "inventory_item", ids[2], {"reason": "manual_edit"}
+            )
         two = _count(client, two, {(MAIN, "VAT44"): "47"})
         counted_at = db.scalar(text("SELECT clock_timestamp()"))
         stocktake.resolve_line(first, ids[0], line, [{"reason": "unexplained_loss", "quantity": "3"}], None, TODAY)
