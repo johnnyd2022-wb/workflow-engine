@@ -23,7 +23,7 @@
     return fetch(url, { method: method, credentials: 'same-origin', headers: headers, body: body ? JSON.stringify(body) : undefined })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (d) {
-          if (!r.ok) { var e = new Error(d.error || 'Something went wrong'); e.status = r.status; throw e; }
+          if (!r.ok) { var e = new Error(d.error || 'Something went wrong'); e.status = r.status; e.body = d; throw e; }
           return d;
         });
       });
@@ -129,19 +129,26 @@
       els.status.textContent = '';
       syncSettings();
       els.save.textContent = 'Saving…';
-      var changes = { enabled: els.sw.checked, allowed_roles: ticked() };
-      // A role-only save from an older tab must not overwrite another admin's privacy choice.
+      // Only what this person changed, and what the page showed them, so a page left open can't give back access
+      // somebody removed (services/settings_edits.py).
+      var changes = {
+        seen: { enabled: saved.enabled, allowed_roles: saved.roles, share_customer_contacts: saved.contacts }
+      };
+      if (els.sw.checked !== saved.enabled) changes.enabled = els.sw.checked;
+      if (!sameRoles(ticked(), saved.roles)) changes.allowed_roles = ticked();
       if (els.contacts.checked !== saved.contacts) changes.share_customer_contacts = els.contacts.checked;
       call('PUT', SETTINGS, changes)
         .then(function (data) {
           busy = false;
           applySettings(data);
-          els.status.textContent = 'Saved';
+          els.status.textContent = data.notice || 'Saved';
         })
         .catch(function (err) {
           busy = false;
+          if (err.body && err.body.code === 'assistant_access_changed') applySettings(err.body.now);
           els.settingsError.textContent = err.message;
           els.settingsError.hidden = false;
+          els.settingsError.scrollIntoView({ block: 'center' });  // clear of the phone's bottom bar
           syncSettings();
         })
         .then(function () { els.save.textContent = 'Save changes'; });
