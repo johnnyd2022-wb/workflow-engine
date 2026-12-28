@@ -599,6 +599,11 @@
           return invIsOutput;
         }
 
+        // The lot has the id this input asks for, but so does another output. The row itself says so.
+        function linkCannotTell(inv) {
+          return Boolean(input.link_is_shared) && !isUnexpectedType(inv);
+        }
+
         function isUnexpectedItem(inv) {
           if (!inv) return false;
           if (isUnexpectedType(inv) || input.link_is_shared) return true;
@@ -633,7 +638,7 @@
             el.textContent = '';
             return;
           }
-          el.textContent = input.link_is_shared && !isUnexpectedType(inv)
+          el.textContent = linkCannotTell(inv)
             ? SHARED_LINK_WARNING
             : 'Warning - this selection is not the expected input for this step';
           el.style.display = 'block';
@@ -682,15 +687,13 @@
             var sel = row.querySelector('.execute-inventory-select');
             if (sel && sel.value) {
               var inv = sel.value ? inventoryById.get(String(sel.value)) : null;
-              if (inv && isUnexpectedItem(inv)) hasUnexpected = true;
+              if (inv && isUnexpectedItem(inv) && !linkCannotTell(inv)) hasUnexpected = true;
             }
             updateRowUnexpectedWarning(row);
           });
           if (unexpectedEl) {
             if (hasUnexpected) {
-              unexpectedEl.textContent = input.link_is_shared
-                ? SHARED_LINK_WARNING
-                : 'Warning - one or more selections are not the expected input for this step';
+              unexpectedEl.textContent = 'Warning - one or more selections are not the expected input for this step';
               unexpectedEl.style.display = 'block';
             } else {
               unexpectedEl.style.display = 'none';
