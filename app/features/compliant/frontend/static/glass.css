@@ -1,5 +1,6 @@
 /* This stylesheet can remain in a boosted session after leaving Compliance. */
 #page-content:has([data-nav-section="compliance"]) {
+  --ui-accent: var(--wave-pill);
   --ui-accent-strong: var(--wave-pill);
   --ui-accent-soft: var(--wave-stroke);
 }
@@ -10,7 +11,7 @@
 }
 .evidence-intro h2 span {
   background: linear-gradient(110deg,#126579,#794193);
-  background-clip: text; color: transparent;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 html[data-spa-theme="dark"] .evidence-intro h2 span { background-image: linear-gradient(110deg,#9cdef0,#dfb6fa); }
 #page-content .evidence-intro p { margin: 0; color: var(--ui-text-muted); }
@@ -25,7 +26,7 @@ html[data-spa-theme="dark"] .evidence-intro h2 span { background-image: linear-g
 #page-content .compliant-home .module-card__mark {
   flex: none; background: var(--wave-stroke); color: var(--wave-pill);
 }
-.module-card__mark svg { width: 24px; stroke: currentColor; stroke-width: 1.7; fill: none; stroke-linejoin: round; }
+#page-content .compliant-home .module-card__mark svg { color: inherit; width: 24px; stroke: currentColor; stroke-width: 1.7; fill: none; stroke-linejoin: round; }
 #page-content .compliant-home .compliant-eyebrow { margin: 0 0 6px; font-weight: 550; letter-spacing: .02em; color: var(--ui-text-muted); }
 #page-content .compliant-home .module-card__link { color: var(--wave-pill); font-weight: 650; }
 #page-content:has([data-nav-section="compliance"]) :is(.cs-section,.ct-category,.workspace-card) {
