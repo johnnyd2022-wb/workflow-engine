@@ -10,8 +10,9 @@ import pytest
 from playwright.sync_api import expect
 
 from app.core.db.models.org_role import OrgRole
-from app.core.db.models.user import UserRole
+from app.core.db.models.user import User, UserRole
 from tests.e2e.test_crm_contact_sync_ui import client, sales_page  # noqa: F401 -- fixture re-export
+from tests.factories import UserFactory
 from tests.test_crm import db, org  # noqa: F401 -- fixture re-export
 from tests.test_crm import user as _member  # noqa: F401 -- fixture re-export
 
@@ -71,6 +72,74 @@ def test_a_custom_role_is_edited_in_a_dialog(sales_page, cellar, client):  # noq
     expect(roles).to_contain_text("2 permissions")
     saved = next(r for r in client.get("/org/roles").get_json()["custom_roles"] if r["name"] == "Cellar door")
     assert sorted(saved["permissions"]) == ["inventory.view", "sales.view"]
+
+
+def _edit_cellar(page):
+    _open(page, hash_="#roles")
+    page.get_by_role("button", name="Edit Cellar door").click()
+    return page.get_by_role("dialog", name="Edit Cellar door")
+
+
+SALES, STOCK = "See customers, invoices and revenue", "See stock on hand, suppliers and traceability"
+
+
+def test_renaming_a_role_on_an_old_page_leaves_a_removed_permission_removed(sales_page, cellar, db):  # noqa: F811
+    cellar.permissions = ["inventory.view", "sales.view"]
+    db.commit()
+    dialog = _edit_cellar(sales_page)
+    cellar.permissions = ["sales.view"]  # another admin, meanwhile
+    db.commit()
+    dialog.get_by_label("Name").fill("Cellar team")
+    with sales_page.expect_request("**/org/roles/*") as sent:
+        dialog.get_by_role("button", name="Save role").click()
+    assert sent.value.post_data_json == {"name": "Cellar team", "seen": {"name": "Cellar door"}}
+    expect(dialog).to_be_hidden()
+    db.expire_all()
+    assert (cellar.name, cellar.permissions) == ("Cellar team", ["sales.view"])
+
+
+def test_a_second_save_does_not_restore_a_removed_permission(sales_page, cellar, db):  # noqa: F811
+    cellar.permissions = ["inventory.view", "sales.view"]
+    db.commit()
+    dialog = _edit_cellar(sales_page)
+    cellar.permissions = ["sales.view"]
+    db.commit()
+    dialog.get_by_label("See workflows, batches, steps and production history").check()
+    dialog.get_by_role("button", name="Save role").click()
+    alert = dialog.locator("[data-role-error]")
+    expect(alert).to_contain_text(f"Removed: “{STOCK}”")
+    # The boxes show what the role has now, so the person starts from there.
+    expect(dialog.get_by_label(STOCK)).not_to_be_checked()
+    expect(dialog.get_by_label(SALES)).to_be_checked()
+    expect(dialog.get_by_label("See workflows, batches, steps and production history")).not_to_be_checked()
+    dialog.get_by_role("button", name="Save role").click()
+    expect(dialog).to_be_hidden()
+    db.expire_all()
+    assert cellar.permissions == ["sales.view"]
+
+    # Ticked again, on purpose, it saves.
+    sales_page.get_by_role("button", name="Edit Cellar door").click()
+    dialog.get_by_label(STOCK).check()
+    dialog.get_by_role("button", name="Save role").click()
+    expect(dialog).to_be_hidden()
+    db.expire_all()
+    assert sorted(cellar.permissions) == ["inventory.view", "sales.view"]
+
+
+def test_a_role_somebody_else_gave_meanwhile_shows_before_it_is_changed(sales_page, cellar, db, org):  # noqa: F811
+    person = db.get(User, UserFactory(org_id=org.id, role=UserRole.PRODUCTION, first_name="Rua", last_name="Hill").id)
+    db.commit()
+    _open(sales_page)
+    select = sales_page.get_by_label("Role for Rua Hill")
+    person.role = UserRole.MEMBER
+    db.commit()
+    select.select_option("sales")
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Their role is now")
+    expect(select).to_have_value("member")
+    select.select_option("sales")
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Rua Hill is now")
+    db.expire_all()
+    assert person.role == UserRole.SALES
 
 
 def test_deleting_a_role_asks_twice_in_place(sales_page, cellar, client):  # noqa: F811

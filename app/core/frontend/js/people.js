@@ -21,7 +21,7 @@
     });
     var data = {};
     try { data = await resp.json(); } catch (_) { /* empty body */ }
-    if (!resp.ok) throw new Error(data.error || ('Request failed (' + resp.status + ')'));
+    if (!resp.ok) throw Object.assign(new Error(data.error || ('Request failed (' + resp.status + ')')), { body: data });
     return data;
   }
 
@@ -265,7 +265,7 @@
     }
 
     async function changeRole(p, sel) {
-      var body = { role: sel.value };
+      var body = { role: sel.value, seen: { role: p.role } };
       if (needsExpiry(sel.value)) {
         var until = await askExpiry(p);
         if (!until) { sel.value = p.role; return; }
@@ -276,6 +276,13 @@
         replacePerson(data.user);
         say(p.display_name + ' is now ' + roleLabel(data.user.role) + '.', true);
       } catch (err) {
+        var now = window.BizeEdits.now(err);
+        if (now) {
+          // Show the role they have now; giving them another is a new choice.
+          replacePerson(Object.assign({}, p, now));
+          say(p.display_name + ': ' + err.message + ' Choose again if you still want to change it.', false);
+          return;
+        }
         sel.value = p.role;
         say(err.message, false);
       }
@@ -370,7 +377,10 @@
     });
 
     // --- custom roles (plan 0.4c), in one dialog for new and existing ----------------------------
+    // Renaming must never touch what a role can do, so only what the person changed is sent (role_edits.py).
     var editing = null;
+    var shownText = null;
+    var shownAccess = null;
 
     async function refreshAfterRoleChange(data) {
       rolesState = data;
@@ -430,6 +440,46 @@
       return fs;
     }
 
+    function accessBoxes() {
+      return Object.assign({ permissions: ticked($(roleDialog, '[data-custom-role-perms] .pp-perms')) },
+        $(roleDialog, '[data-custom-role-sites] fieldset').scopeValue());
+    }
+
+    function accessKey(access) {
+      return JSON.stringify([access.permissions.slice().sort(), access.site_access_mode, access.site_ids.slice().sort()]);
+    }
+
+    function showAccess(role) {
+      $(roleDialog, '[data-custom-role-perms]').replaceChildren(permissionBoxes(role.permissions));
+      $(roleDialog, '[data-custom-role-sites]').replaceChildren(siteScopeFields(role));
+      // Compare with the boxes as first drawn: one that can't be ticked is not the person's change.
+      shownAccess = accessKey(accessBoxes());
+    }
+
+    function roleChanges() {
+      var body = window.BizeEdits.changes(shownText, { name: roleForm.name.value, description: roleForm.description.value });
+      var access = accessBoxes();
+      if (accessKey(access) === shownAccess) return body;
+      body = body || { seen: {} };
+      Object.assign(body, access);
+      Object.assign(body.seen, {
+        permissions: editing.permissions, site_access_mode: editing.site_access_mode, site_ids: editing.site_ids
+      });
+      return body;
+    }
+
+    function roleRefused(err) {
+      if (err.body && err.body.code === 'role_access_changed') {
+        Object.assign(editing, err.body.now);
+        showAccess(editing);
+        renderRoles();
+        return err.message;
+      }
+      var now = window.BizeEdits.now(err);
+      if (now) { Object.assign(editing, now); renderRoles(); }
+      return window.BizeEdits.refused(err, shownText, 'press Cancel') || err.message;
+    }
+
     function openRole(custom) {
       if (!rolesState) return;
       editing = custom || null;
@@ -457,8 +507,13 @@
         slot.replaceChildren(permissionBoxes(b ? b.clone_permissions : []));
       }
       base.onchange = reseed;
-      if (custom) slot.replaceChildren(permissionBoxes(custom.permissions)); else reseed();
-      $(roleDialog, '[data-custom-role-sites]').replaceChildren(siteScopeFields(custom || {}));
+      if (custom) {
+        shownText = window.BizeEdits.open({ name: custom.name, description: custom.description });
+        showAccess(custom);
+      } else {
+        reseed();
+        $(roleDialog, '[data-custom-role-sites]').replaceChildren(siteScopeFields({}));
+      }
       roleDialog.showModal();
       setTimeout(function () { roleForm.name.focus(); }, 0);
     }
@@ -483,23 +538,25 @@
     roleForm.addEventListener('submit', async function (e) {
       e.preventDefault();
       roleError.hidden = true;
-      var scope = $(roleDialog, '[data-custom-role-sites] fieldset').scopeValue();
-      var body = Object.assign({
-        name: roleForm.name.value,
-        description: roleForm.description.value,
-        permissions: ticked($(roleDialog, '[data-custom-role-perms] .pp-perms'))
-      }, scope);
+      var body;
       try {
         if (editing) {
-          await refreshAfterRoleChange(await api('PATCH', '/org/roles/' + editing.id, body));
-          say(body.name + ' saved. Everyone with it has the new permissions.', true);
+          body = roleChanges();
+          if (body) {
+            await refreshAfterRoleChange(await api('PATCH', '/org/roles/' + editing.id, body));
+            say((body.name || editing.name) + ' saved.' + (body.permissions ? ' Everyone with it has the new permissions.' : ''), true);
+          }
         } else {
-          body.base_role = roleForm.base_role.value;
+          body = Object.assign({ name: roleForm.name.value, description: roleForm.description.value, base_role: roleForm.base_role.value }, accessBoxes());
           await refreshAfterRoleChange(await api('POST', '/org/roles', body));
           say(body.name + ' created.', true);
         }
         roleDialog.close();
-      } catch (err) { roleError.textContent = err.message; roleError.hidden = false; }
+      } catch (err) {
+        roleError.textContent = editing ? roleRefused(err) : err.message;
+        roleError.hidden = false;
+        roleError.scrollIntoView({ block: 'center' });
+      }
     });
 
     function setView(view) {
