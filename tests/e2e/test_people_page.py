@@ -6,7 +6,8 @@ Requests are routed into the Flask test client (see test_crm_contact_sync_ui).
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -144,6 +145,45 @@ def test_a_role_somebody_else_gave_meanwhile_shows_before_it_is_changed(sales_pa
     expect(sales_page.locator("[data-people-message]")).to_contain_text("Rua Hill is now")
     db.expire_all()
     assert person.role == UserRole.SALES
+
+
+def _pick_end_date(page, day, button):
+    dialog = page.locator("[data-people-expiry-dialog]")
+    dialog.get_by_label("Access ends").fill(day)
+    dialog.get_by_role("button", name=button).click()
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1440])
+def test_an_end_date_another_admin_gave_is_shown_before_it_can_be_changed(sales_page, db, org, width):  # noqa: F811
+    """AUDITOR-EXPIRY-CONCURRENT-ASSIGNMENT: the second admin's later date silently replaced the first one's."""
+    person = db.get(User, UserFactory(org_id=org.id, role=UserRole.MEMBER, first_name="Rua", last_name="Hill").id)
+    db.commit()
+    _open(sales_page, width)
+    row = sales_page.locator("[data-person-id]", has_text="Rua Hill")
+    expect(row.get_by_role("button", name="Change end date")).to_have_count(0)  # Staff have none
+    soon, later = (datetime.now(UTC) + timedelta(days=days) for days in (2, 30))
+    person.role, person.access_expires_at = UserRole.AUDITOR, soon
+    db.commit()
+
+    sales_page.get_by_label("Role for Rua Hill").select_option("auditor")
+    _pick_end_date(sales_page, later.date().isoformat(), "Make auditor")
+    message = sales_page.locator("[data-people-message]")
+    expect(message).to_contain_text("Their role and end date are now Auditor, until")
+    expect(message).to_contain_text("Nothing was saved")
+    expect(row).to_contain_text("until")
+    db.expire_all()
+    assert person.access_expires_at == soon
+
+    # Now it has been seen, so changing it is a choice.
+    row.get_by_role("button", name="Change end date").click()
+    expect(sales_page.locator("#people-expiry-date")).to_have_value(
+        f"{soon.astimezone(ZoneInfo('Pacific/Auckland')):%Y-%m-%d}"
+    )
+    _pick_end_date(sales_page, later.date().isoformat(), "Save end date")
+    expect(message).to_contain_text("Rua Hill has access until")
+    assert sales_page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    db.expire_all()
+    assert person.access_expires_at.astimezone(ZoneInfo("Pacific/Auckland")).date() == later.date()
 
 
 def test_deleting_a_role_asks_twice_in_place(sales_page, cellar, client):  # noqa: F811

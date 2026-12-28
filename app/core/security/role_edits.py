@@ -1,13 +1,18 @@
-"""Saving a custom role without giving back access somebody removed while the form was open.
+"""Saving a role, or a person's role and end date, without giving back access somebody removed meanwhile.
 
 What a role can do is its permissions and its sites, checked together. The page sends them only when the person
 changed them, with ``seen``: all three as they were when the form opened. If the role no longer matches, nothing is
 saved and the page shows what it has now, so the person ticks again. Changing them without ``seen`` is refused: that
 is a page from before this check, sending its whole form. Call with ``lock_role_administration`` held.
+
+A person's end date follows the same rule, together with their role: only somebody who saw the current one changes it.
 """
+
+from datetime import UTC, datetime
 
 from app.core.security.access_policy import PERMISSIONS
 from app.core.utils.seen_edits import ChangedElsewhereError, refuse_if_changed
+from app.core.utils.time import nz_date_words
 
 ACCESS_FIELDS = ("permissions", "site_access_mode", "site_ids")
 _LABELS = {"name": "Its name", "description": "What it's for"}
@@ -40,6 +45,41 @@ def check_role_edit(role, now: dict, wanted: dict, data: dict) -> bool:
             raise ChangedElsewhereError(_what_changed(was, now), now, "role_access_changed")
     refuse_if_changed("role", _LABELS, {field: getattr(role, field) for field in _LABELS}, data, _texts(seen))
     return changes_access
+
+
+def _instant(value) -> str:
+    """An end date in one form for comparing: the database, the page and the person each write it differently."""
+    moment = datetime.fromisoformat(value) if isinstance(value, str) and value else value
+    return moment.astimezone(UTC).isoformat() if moment else ""
+
+
+def check_person_edit(now: dict, data: dict, role_names: dict, *, expires: datetime | None) -> None:
+    """Raise ``ChangedElsewhereError`` when saving ``data`` would overwrite a role or an end date somebody else set
+    since the page showed this person. ``now`` is their ``role`` and ``access_expires_at``; ``expires`` is the end
+    date being saved, if ``data`` has one."""
+    seen, wanted = data.get("seen"), {k: v for k, v in data.items() if k == "role"}
+    current = {"role": now["role"], "access_expires_at": _instant(now["access_expires_at"])}
+    pairs = []
+    if "access_expires_at" in data and _instant(expires) != current["access_expires_at"]:
+        if seen is not None and "access_expires_at" in seen:
+            seen = {**seen, "access_expires_at": _instant(seen["access_expires_at"])}
+            wanted["access_expires_at"] = _instant(expires)
+            pairs = [("role", "access_expires_at")]
+        elif current["access_expires_at"]:
+            raise ChangedElsewhereError(
+                f"Their access already ends on {nz_date_words(now['access_expires_at'])}, and this page is out of "
+                "date, so it can't change that. Reload the page, then make your change. Nothing was saved.",
+                {},
+                "reload_needed",
+            )
+
+    def words(field, value):
+        if field == "role":
+            return role_names.get(value, "a role that was deleted")
+        return f"until {nz_date_words(datetime.fromisoformat(value))}" if value else "no end date"
+
+    labels = {"role": "Their role", "access_expires_at": "end date"}
+    refuse_if_changed("person", labels, current, wanted, seen, show=words, pairs=pairs)
 
 
 def _texts(seen: dict | None) -> dict | None:
