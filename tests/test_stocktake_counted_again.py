@@ -8,6 +8,7 @@ asked about (tests/test_stocktake_wastage_since_count.py).
 # ruff: noqa: F811 -- re-exported pytest fixtures
 from datetime import date
 from itertools import product
+from uuid import UUID
 
 import pytest
 from sqlalchemy import text
@@ -198,6 +199,35 @@ def test_no_more_comes_back_than_is_still_missing_there(st):
     body = _count(st["client"], body, {(MAIN, "VAT44"): "12", (CAR, "VAT44"): "1"})
     back = _resolve(st["client"], body, "VAT44", "returned", "2", location_id=str(st["car"].id))
     assert back.status_code == 400 and "already explained" in back.get_json()["error"]
+    assert (_left(st, lot), _left(st, in_car)) == (10, 2)
+
+
+@pytest.mark.parametrize("numbered", [True, False])
+@pytest.mark.parametrize("short_last", [True, False])
+@pytest.mark.parametrize("last_has_higher_id", [True, False])
+def test_the_last_count_of_a_place_decides_even_with_no_stock_event_between(
+    st, last_has_higher_id, short_last, numbered
+):
+    """Codex on !1063: the car was counted 1, then 2, in two stocktakes. The one with the higher id was taken as last."""
+    lot, in_car, one = _partly_explained(st)
+    client, db = st["client"], st["db"]
+    two = _start(client)
+    lines = {body["id"]: _line(body, "VAT44", CAR)["id"] for body in (one, two)}
+    first, last = sorted((one, two), key=lambda body: lines[body["id"]], reverse=not last_has_higher_id)
+    first = _count(client, first, {(CAR, "VAT44"): "2" if short_last else "1"})
+    last = _count(client, last, {(CAR, "VAT44"): "1" if short_last else "2", (MAIN, "VAT44"): "11"})
+    seqs = {db.get(StocktakeLine, UUID(line)).counted_after_seq for line in lines.values()}
+    assert len(seqs) == 1
+    if not numbered:  # both counted before this version
+        db.query(StocktakeLine).filter(StocktakeLine.id.in_(lines.values())).update({"count_number": 0})
+        db.commit()
+    back = _resolve(client, last, "VAT44", "returned", "1", location_id=str(st["car"].id))
+    if numbered and short_last:
+        assert back.status_code == 200, back.get_json()
+        assert (_left(st, lot), _left(st, in_car)) == (11, 1)
+        return
+    why = "already explained" if numbered else "nothing says which count came last. Count it again there first"
+    assert back.status_code == 400 and why in back.get_json()["error"], back.get_json()
     assert (_left(st, lot), _left(st, in_car)) == (10, 2)
 
 

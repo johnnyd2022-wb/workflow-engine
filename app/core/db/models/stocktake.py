@@ -62,7 +62,8 @@ class StocktakeLine(TenantScoped, Base):
     # The business's last stock event (EntityEvent.seq) when this was counted: a correction after it changed what
     # was counted. NULL: not counted, or counted before this was kept.
     counted_after_seq = Column(BigInteger, nullable=True)
-    # Goes up by one every time the line is counted, so an answer can name the count it is for.
+    # The lot's counts, in any stocktake, numbered in order. It says which is the latest, and an answer names the one
+    # it is for. 0: not counted, or counted before counts were numbered.
     count_number = Column(Integer, nullable=False, default=0, server_default="0")
 
 

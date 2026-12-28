@@ -575,7 +575,7 @@ def _refuse_explained_twice(session, org_id: UUID, line: StocktakeLine, item, pl
             StocktakeLine.counted_quantity.isnot(None),
             StocktakeLine.inventory_item_id.in_([other.id for other in lots]),
         )
-        .order_by(StocktakeLine.counted_after_seq.asc().nullsfirst(), StocktakeLine.id.asc())
+        .order_by(StocktakeLine.counted_after_seq.asc().nullsfirst(), StocktakeLine.count_number.asc())
         .populate_existing()
         .all()
     )
@@ -589,6 +589,14 @@ def _refuse_explained_twice(session, org_id: UUID, line: StocktakeLine, item, pl
     }
     explained = {counted.inventory_item_id for counted in counts if counted.id in explained}
     latest = {counted.inventory_item_id: counted for counted in counts}
+    # Counts from before they were numbered, with no stock event between them: nothing says which came last.
+    unsure = {
+        counted.inventory_item_id
+        for counted in counts
+        if (last := latest[counted.inventory_item_id]) is not counted
+        and counted.counted_after_seq == last.counted_after_seq
+        and 0 in (counted.count_number, last.count_number)
+    }
     moves = {}
     for reason, qty, _, place, _ in cleaned:
         if reason in ("found_elsewhere", "returned"):
@@ -596,6 +604,11 @@ def _refuse_explained_twice(session, org_id: UUID, line: StocktakeLine, item, pl
     for other in lots:
         where = places[other.location_id]
         if other.id in explained:
+            if other.id in unsure:
+                raise ValueError(
+                    f"{item.name} at {where} was counted twice, and nothing says which count came last. Count it again "
+                    "there first"
+                )
             rest, moved = _still_to_explain(session, latest[other.id]), moves[other.location_id]
             if rest * moved <= 0 or abs(rest) < abs(moved):
                 raise ValueError(
@@ -729,7 +742,12 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
         session.query(func.coalesce(func.max(EntityEvent.seq), 0)).filter(EntityEvent.org_id == line.org_id).scalar()
     )
     line.counted_quantity = value
-    line.count_number += 1  # the line is locked and was read again, so no other count can take this number
+    # Under the lot's lock, so every count of it, in any stocktake, has its own number and the last has the highest.
+    line.count_number = 1 + (
+        session.query(func.max(StocktakeLine.count_number))
+        .filter(StocktakeLine.org_id == line.org_id, StocktakeLine.inventory_item_id == line.inventory_item_id)
+        .scalar()
+    )
     expected = _d(line.expected_quantity)
     allowed = expected * _tolerance(line.unit, settings) / 100
     line.status = "matched" if abs(value - expected) <= allowed else "open"
