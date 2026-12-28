@@ -44,8 +44,9 @@ def quantity_to_api_str(value: object | None) -> str:
         return "0"
     if not d.is_finite():
         return "0"
-    s = format(d, "f").rstrip("0").rstrip(".")
-    return s if s else "0"
+    s = format(d, "f")
+    # Only zeros after a decimal point are padding: the ones in 100 are the number.
+    return s.rstrip("0").rstrip(".") if "." in s else s
 
 
 def assert_movement_unit_matches_item_canonical(movement_unit: str, inventory_item_unit: str) -> None:
