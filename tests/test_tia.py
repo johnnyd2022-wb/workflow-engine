@@ -124,6 +124,11 @@ def test_a_changed_test_also_runs_the_tests_that_read_every_test(repo):
     plan = tia.plan(Cursor(base, {}), base, head)
     assert plan["tests"] == sorted([*READ_EVERY_TEST, "tests/test_stock.py"])
 
+    git(repo, "rm", "-q", "tests/test_stock.py")
+    git(repo, "commit", "-qm", "delete a test")
+    plan = tia.plan(Cursor(head, {}), head, git(repo, "rev-parse", "HEAD"))
+    assert plan["tests"] == sorted(READ_EVERY_TEST), "test_midnight names tests that must still be there"
+
 
 def test_a_changed_test_module_runs_itself(repo):
     base = git(repo, "rev-parse", "HEAD")
