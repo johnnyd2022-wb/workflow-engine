@@ -94,6 +94,7 @@ class DutyPaid:
     def __init__(self, session: Session, org_id: UUID):
         self.session, self.org_id = session, org_id
         self._late: dict = {}
+        self._no_entry: tuple[date, list[dict]] | None = None
         self.entries = (
             session.query(ExciseLodgement)
             .filter(ExciseLodgement.org_id == org_id)
@@ -303,6 +304,20 @@ class DutyPaid:
         if licence_id not in self._late:
             self._late[licence_id] = excise.settle_late(self.session, self.org_id, licence_id, self)
         return self._late[licence_id]
+
+    @cached_property
+    def tracked_from(self) -> date:
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        return excise.tracked_from(self.session, self.org_id)
+
+    def on_no_entry(self, since: date, end: date) -> list[dict]:
+        """``excise.on_no_entry`` in [since, end). Every draft of one read asks, so it is worked out once."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        if self._no_entry is None or since < self._no_entry[0]:
+            self._no_entry = (since, excise.on_no_entry(self.session, self.org_id, since, self))
+        return [r for r in self._no_entry[1] if since.isoformat() <= r["date"] < end.isoformat()]
 
     # --- what came back -------------------------------------------------------------------------
 

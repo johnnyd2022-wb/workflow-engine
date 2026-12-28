@@ -5679,6 +5679,59 @@
                           },
                           "type": "array"
                         },
+                        "on_no_entry": {
+                          "description": "Sales and other removals on no licence's entry, because no CCA licence covered the stock's place that day although one does at other times. They are in no total: a person has to say which licence answers for them. `duty` is what each would owe, or null with the `reason` it can't be worked out. An entry still to lodge lists earlier ones too. With several licences, each licence's entry lists them.",
+                          "items": {
+                            "properties": {
+                              "date": {
+                                "type": "string"
+                              },
+                              "duty": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "kind": {
+                                "enum": [
+                                  "sale",
+                                  "moved_out",
+                                  "contract_dispatch"
+                                ],
+                                "type": "string"
+                              },
+                              "product": {
+                                "type": "string"
+                              },
+                              "quantity": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "record": {
+                                "type": "string"
+                              },
+                              "reference": {
+                                "type": "string"
+                              },
+                              "site": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "unit": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "open": {
                           "type": "boolean"
                         },
@@ -5833,6 +5886,10 @@
             {
               "origin": "xero",
               "path": "draft.credited_waiting[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.on_no_entry[].reference"
             },
             {
               "origin": "xero",

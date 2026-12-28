@@ -78,6 +78,10 @@ html[data-spa-theme="dark"] #page-content .customs-status--lodged { background: 
 #page-content .customs-attention ul { margin: 6px 0 0; padding-left: 18px; }
 #page-content .customs-attention a { color: inherit; font-weight: 700; }
 html[data-spa-theme="dark"] #page-content .customs-attention { background: rgba(247, 144, 9, .08); border-color: rgba(247, 144, 9, .3); color: #fdb022; }
+/* Duty that would go unpaid unnoticed: stronger than the other warnings. */
+#page-content .customs-attention--duty { background: #fef3f2; border-color: #fda29b; color: #912018; }
+#page-content .customs-attention--duty > strong { font-size: 15px; }
+html[data-spa-theme="dark"] #page-content .customs-attention--duty { background: rgba(240, 68, 56, .12); border-color: rgba(240, 68, 56, .45); color: #fda29b; }
 #page-content .customs-note { margin: 0; padding: 12px 14px; border-radius: var(--ui-radius-md, 10px); background: var(--ui-surface-subtle, #f8fafc); color: var(--ui-text, #172033); font-size: 13px; line-height: 1.5; }
 #page-content .customs-note a { color: var(--ui-accent-strong, #0f766e); font-weight: 600; }
 #page-content .customs-note:empty { display: none; }

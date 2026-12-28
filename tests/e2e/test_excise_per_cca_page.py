@@ -197,3 +197,34 @@ def test_an_entry_lodged_as_one_site_says_so_under_every_licence(sales_page, two
         tabs.nth(tab).click()
         expect(draft).to_contain_text("It covers the whole business, because you lodged it as one site.")
     expect(sales_page.get_by_role("button", name="Record as lodged")).to_have_count(0)
+
+
+def test_a_sale_no_licence_covered_is_hard_to_miss(sales_page, two_ccas, org, db):  # noqa: F811
+    """EXCISE-SALE-BEFORE-LICENCE: the sale was on the 5th and the licence began on the 15th. The entry names it with its
+    duty, first and again beside the button, changes no figure, and can still be lodged."""
+    from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
+
+    began = _last_month().replace(day=15)
+    with unscoped():
+        for model in (CustomsCoverage, CustomsLicence):
+            db.query(model).filter(model.org_id == org.id).update({"valid_from": began})
+        db.commit()
+    for size in ({"width": 1440, "height": 900}, {"width": 390, "height": 844}):
+        sales_page.set_viewport_size(size)
+        sales_page.goto(f"{BASE}/compliant/nz-alcohol/customs?period={_last_month().isoformat()}")
+        warning = sales_page.locator("[data-excise-no-entry]")
+        expect(warning).to_contain_text("1 sale is on no excise entry")
+        expect(warning.locator("li")).to_contain_text(f"{GIN} · 10 bottles")
+        expect(warning.locator("li")).to_contain_text("INV-CCA-1")
+        expect(warning.locator("li")).to_contain_text("duty")
+        expect(warning.get_by_role("link", name="Open licences and areas")).to_have_attribute(
+            "href", "/compliant/nz-alcohol/premises"
+        )
+        expect(sales_page.locator("[data-excise-no-entry-lodge]")).to_contain_text(
+            "1 sale isn’t on this entry or any other."
+        )
+        expect(sales_page.locator("[data-excise-draft]")).to_contain_text("Stock did leave this period")
+        assert sales_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    sales_page.get_by_role("button", name="Record nil return as lodged for CCA-1").click()
+    expect(sales_page.locator("[data-excise-draft]")).to_contain_text("Recorded as lodged")
+    expect(warning).to_be_visible()
