@@ -407,17 +407,25 @@
       var more = el('button', { type: 'button', className: 'st-link-btn', text: 'Split across another reason' });
       more.addEventListener('click', function () { addPart(''); });
       var go = el('button', { type: 'button', className: 'workspace-button workspace-button--primary st-primary', text: 'Resolve' });
+      // Beside the button: on a long count the message at the top of the page is off screen.
+      var problem = el('div', { className: 'st-message st-message--error', role: 'alert', hidden: true });
       go.addEventListener('click', async function () {
         go.disabled = true;
+        problem.hidden = true;
         try {
           var reasons = Array.prototype.map.call(partsBox.children, function (r) { return r._value(); });
           current = await api('POST', '/api/core/stocktakes/' + current.id + '/lines/' + line.id + '/resolve', { reasons: reasons });
           renderCount();
           loadRecon().catch(fail);
           say('Recorded.', true);
-        } catch (err) { fail(err); go.disabled = false; }
+        } catch (err) {
+          console.error(err);
+          problem.textContent = err.message || String(err);
+          problem.hidden = false;
+          go.disabled = false;
+        }
       });
-      wrap.append(el('div', { className: 'st-row' }, [more, go]));
+      wrap.append(problem, el('div', { className: 'st-row' }, [more, go]));
       return wrap;
     }
 
