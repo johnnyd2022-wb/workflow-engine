@@ -590,6 +590,10 @@
                   "format": "uuid",
                   "type": "string"
                 },
+                "no_product": {
+                  "description": "true: the line takes no stock, even if its invoice item has a product. Not with product_mapping_id.",
+                  "type": "boolean"
+                },
                 "product_mapping_id": {
                   "description": "The product whose stock the line takes; omit for a free-text line.",
                   "format": "uuid",
@@ -622,6 +626,21 @@
               "string",
               "null"
             ]
+          },
+          "seen": {
+            "additionalProperties": false,
+            "description": "Edit only: the invoice as the page showed it. If either has changed since, nothing is saved (409, `changed_elsewhere`).",
+            "properties": {
+              "gst_registered": {
+                "description": "For a draft, whose GST follows the invoice settings.",
+                "type": "boolean"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
           }
         },
         "type": "object"
