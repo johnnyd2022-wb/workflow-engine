@@ -85,15 +85,15 @@ def test_changing_the_supplier_leaves_the_stock_and_everything_else_alone(db, sh
 
 
 def test_a_typed_quantity_is_refused_when_the_stock_moved_and_nothing_is_saved(db, shop, batch):  # noqa: F811
-    body = {"quantity": "4", "quantity_seen": "5", "supplier": "New supplier"}
+    body = {"quantity": "4", "quantity_seen": "5", "unit_seen": "units", "supplier": "New supplier"}
     resp = shop.client.put(batch.url, json=body)
     said = resp.get_json()
     assert resp.status_code == 409 and (said["code"], said["quantity"]) == ("quantity_changed", "2")
-    assert "had 5 when you opened it and has 2 units now" in said["error"]
+    assert "had 5 units when you opened it and has 2 units now" in said["error"]
     lot = batch()
     assert (lot.quantity, lot.supplier) == (2, None) and not _edits(db, batch.id)
     # They have seen the 2 now, and still say 4.
-    assert shop.client.put(batch.url, json={**body, "quantity_seen": "2"}).status_code == 200
+    assert shop.client.put(batch.url, json={**body, "quantity_seen": "2", "unit_seen": "units"}).status_code == 200
     lot = batch()
     assert (lot.quantity, lot.supplier) == (4, "New supplier")
 
@@ -111,9 +111,9 @@ def test_a_page_from_before_this_never_moves_the_stock(shop, batch, quantity, st
 @pytest.mark.parametrize(
     ("body", "status", "left"),
     [
-        ({"new_quantity": "4", "quantity_seen": "5"}, 409, 2),
+        ({"new_quantity": "4", "quantity_seen": "5", "unit_seen": "units"}, 409, 2),
         ({"new_quantity": "4"}, 409, 2),
-        ({"new_quantity": "4", "quantity_seen": "2"}, 200, 4),
+        ({"new_quantity": "4", "quantity_seen": "2", "unit_seen": "units"}, 200, 4),
     ],
 )
 def test_correcting_the_count_checks_what_the_page_showed(shop, batch, body, status, left):  # noqa: F811
@@ -134,8 +134,10 @@ def test_an_edit_waiting_for_a_sale_checks_what_the_sale_left(shop, batch, route
 
     def act():
         if route == "edit":
-            return shop.client.put(batch.url, json={"quantity": "4", "quantity_seen": seen})
-        return shop.client.post(f"{batch.url}/adjust", json={"new_quantity": "4", "quantity_seen": seen})
+            return shop.client.put(batch.url, json={"quantity": "4", "quantity_seen": seen, "unit_seen": "units"})
+        return shop.client.post(
+            f"{batch.url}/adjust", json={"new_quantity": "4", "quantity_seen": seen, "unit_seen": "units"}
+        )
 
     resp = while_a_sale_is_open(shop.org_id, batch.id, act)
     if seen == "2":
@@ -149,3 +151,63 @@ def test_a_supplier_change_waiting_for_a_sale_keeps_both(shop, batch):  # noqa: 
     )
     lot = batch()
     assert (resp.status_code, lot.quantity, lot.supplier) == (200, 1, "New supplier")
+
+
+# --- the unit is part of what the page showed ---------------------------------------------------------------
+
+
+@pytest.fixture
+def grams(db, shop, batch):  # noqa: F811
+    """Two people open 5 g; one of them corrects the unit to kg and leaves the 5."""
+    lot = batch()
+    opened = {"quantity_seen": "5", "unit_seen": "g"}
+    lot.unit = "g"
+    InventoryRepository(db).set_inventory_item_quantity(lot.id, shop.org_id, "5")
+    return opened
+
+
+@pytest.mark.parametrize("route", ["edit", "count"])
+def test_a_number_typed_beside_grams_is_not_saved_as_kilograms(shop, batch, grams, route):  # noqa: F811
+    assert shop.client.put(batch.url, json={"unit": "kg", **grams}).status_code == 200
+    if route == "edit":
+        resp = shop.client.put(batch.url, json={"quantity": "4", "supplier": "New supplier", **grams})
+    else:
+        resp = shop.client.post(f"{batch.url}/adjust", json={"new_quantity": "4", **grams})
+    said = resp.get_json()
+    assert resp.status_code == 409 and (said["quantity"], said["unit"]) == ("5", "kg")
+    assert "This had 5 g when you opened it and has 5 kg now." in said["error"]
+    lot = batch()
+    assert (lot.quantity, lot.unit, lot.supplier) == (5, "kg", None)
+
+
+def test_a_new_unit_is_not_put_on_a_quantity_the_page_never_showed(shop, batch, grams, db):  # noqa: F811
+    InventoryRepository(db).consume_final_product_lot(shop.org_id, batch.id, "3")
+    resp = shop.client.put(batch.url, json={"unit": "kg", **grams})
+    assert resp.status_code == 409 and "had 5 g when you opened it and has 2 g now" in resp.get_json()["error"]
+    lot = batch()
+    assert (lot.quantity, lot.unit) == (2, "g")
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"unit": "kg"}, 409),
+        ({"quantity": "4", "quantity_seen": "5"}, 409),
+        ({"unit": "kg", "quantity_seen": "5"}, 409),
+        ({"unit": "g", "quantity": "5", "supplier": "New supplier"}, 200),
+        ({"supplier": "New supplier"}, 200),
+    ],
+)
+def test_a_page_that_does_not_say_both_changes_neither(shop, batch, grams, body, status):  # noqa: F811
+    resp = shop.client.put(batch.url, json=body)
+    lot = batch()
+    assert (resp.status_code, lot.quantity, lot.unit) == (status, 5, "g"), resp.get_json()
+
+
+def test_the_refusal_shows_whole_numbers_in_full(shop, batch, db):  # noqa: F811
+    InventoryRepository(db).set_inventory_item_quantity(batch.id, shop.org_id, "60")
+    seen = {"quantity_seen": "100", "unit_seen": "units"}
+    said = shop.client.put(batch.url, json={"quantity": "40", **seen}).get_json()
+    assert "This had 100 units when you opened it and has 60 units now." in said["error"]
+    old = shop.client.put(batch.url, json={"quantity": "40"}).get_json()
+    assert "This has 60 units now, and this page would set it to 40." in old["error"]

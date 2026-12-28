@@ -11,6 +11,7 @@
   var backdrop = null;
   var activeItemId = null;
   var countOnly = false; // someone limited to some sites corrects the quantity and nothing else
+  var opening = 0;       // which opening of the sheet this is: a reply to an earlier one is not for this one
   var shown = {};        // what each field held when the sheet opened: only what differs is saved
   var FIELDS = {
     name: '#inv-e-name', inventory_type: '#inv-e-type', quantity: '#inv-e-qty', unit: '#inv-e-unit',
@@ -97,7 +98,7 @@
 
     panel.querySelector('[data-inv-close]').addEventListener('click', closeSheet);
     panel.querySelector('.inv-edit-keep').addEventListener('click', function () {
-      panel.querySelector('#inv-e-qty').value = shown.quantity;
+      showStock();
       say('');
       panel.querySelector('.inv-edit-save').focus();
     });
@@ -129,6 +130,18 @@
     return now !== shown[field];
   }
 
+  /** Put the quantity and unit the stock has now back in the form. */
+  function showStock() {
+    panel.querySelector('#inv-e-qty').value = shown.quantity;
+    panel.querySelector('#inv-e-unit').value = shown.unit;
+    labelQuantity();
+  }
+
+  function labelQuantity() {
+    panel.querySelector('label[for="inv-e-qty"]').textContent =
+      countOnly && shown.unit ? 'Quantity (' + shown.unit + ')' : 'Quantity';
+  }
+
   /** The message under the form; a quantity that moved meanwhile also gets a button to keep it. */
   function say(text, keep) {
     var message = panel.querySelector('#inv-edit-msg');
@@ -142,6 +155,7 @@
   function openSheet(btn) {
     ensureElements();
     activeItemId = btn.dataset.itemId;
+    opening += 1;
 
     panel.querySelector('#inv-e-name').value     = btn.dataset.name     || '';
     panel.querySelector('#inv-e-type').value     = btn.dataset.type     || 'raw_material';
@@ -163,8 +177,7 @@
       row.hidden = countOnly && !row.querySelector('[data-inv-count]');
     });
     panel.querySelector('#inv-edit-title').textContent = countOnly ? 'Correct the count: ' + btn.dataset.name : 'Edit item';
-    panel.querySelector('label[for="inv-e-qty"]').textContent =
-      countOnly && btn.dataset.unit ? 'Quantity (' + btn.dataset.unit + ')' : 'Quantity';
+    labelQuantity();
 
     var saveBtn = panel.querySelector('.inv-edit-save');
     saveBtn.disabled = false;
@@ -178,6 +191,22 @@
   function closeSheet() {
     document.body.classList.remove('inv-edit-open');
     activeItemId = null;
+    opening += 1;
+  }
+
+  /** The stock changed after the sheet opened. The person decides, from what is there now. */
+  function stockMoved(now, typedQuantity) {
+    var sameUnit = now.unit === shown.unit;
+    shown.quantity = now.quantity;
+    shown.unit = now.unit;
+    if (sameUnit && typedQuantity) {
+      say(now.error + ' Save again to make it ' + value('quantity') + ' ' + value('unit') + '.',
+        'Keep ' + now.quantity + ' ' + now.unit);
+      return;
+    }
+    // A number typed for another unit, or not typed at all, is not what they want now.
+    showStock();
+    say(now.error + ' The form shows that now. Check the quantity and unit, then save again.');
   }
 
   function saveEdit() {
@@ -195,14 +224,19 @@
     });
     if (!Object.keys(body).length) { closeSheet(); return; }
     // What this page showed, so a sale made since is never written over.
-    if ('quantity' in body) body.quantity_seen = shown.quantity;
-    if (countOnly) body = { new_quantity: qty, quantity_seen: shown.quantity };
+    var typedQuantity = 'quantity' in body;
+    if (typedQuantity || 'unit' in body) {
+      body.quantity_seen = shown.quantity;
+      body.unit_seen = shown.unit;
+    }
+    if (countOnly) body = { new_quantity: qty, quantity_seen: shown.quantity, unit_seen: shown.unit };
 
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
     say('');
 
     var savedId = activeItemId;
+    var savedOpening = opening;
     // nosemgrep: raw-fetch-post -- X-CSRFToken already attached below via getCsrf()
     fetch('/api/core/inventory/' + encodeURIComponent(savedId) + (countOnly ? '/adjust' : ''), {
       method: countOnly ? 'POST' : 'PUT',
@@ -216,11 +250,12 @@
     })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
       .then(function (res) {
+        // Closed or opened again since: only the list behind the sheet needs to know, and only of a save.
+        var late = savedOpening !== opening;
+        if (late && !res.ok) return;
         if (!res.ok) {
           if (res.data.code === 'quantity_changed') {
-            // The person decides: what they typed stays, and is now checked against what is there.
-            shown.quantity = res.data.quantity;
-            say(res.data.error + ' Save again to make it ' + qty + '.', 'Keep ' + res.data.quantity);
+            stockMoved(res.data, typedQuantity);
           } else {
             say(res.data.error || 'Save failed.');
           }
@@ -228,10 +263,11 @@
           saveBtn.textContent = 'Save changes';
           return;
         }
-        closeSheet();
+        if (!late) closeSheet();
         if (typeof window.invAdjustOnSave === 'function') window.invAdjustOnSave(savedId);
       })
       .catch(function () {
+        if (savedOpening !== opening) return;
         say('Network error — try again.');
         saveBtn.disabled = false;
         saveBtn.textContent = 'Save changes';

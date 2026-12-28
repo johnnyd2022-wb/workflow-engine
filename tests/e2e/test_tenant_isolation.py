@@ -231,7 +231,7 @@ def test_org_b_out_of_stock_excludes_org_a_items(two_tenants):
     zero_out = page_a.request.post(
         f"/api/core/inventory/{item_id}/adjust",
         headers=csrf_headers(page_a),
-        data={"new_quantity": 0, "quantity_seen": 3},
+        data={"new_quantity": 0, "quantity_seen": 3, "unit_seen": "kg"},
     )
     assert zero_out.status == 200, f"setup adjust failed: {zero_out.status} {zero_out.text()}"
 

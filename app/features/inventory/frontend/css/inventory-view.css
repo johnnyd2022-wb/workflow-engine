@@ -438,8 +438,9 @@ body.inv-edit-open .inv-edit-backdrop { opacity: 1; pointer-events: auto; }
   flex-direction: column;
   transform: translateY(110%);
   transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+  pointer-events: none; /* how dialog-focus.js knows it is closed, so the page behind can be used again */
 }
-body.inv-edit-open .inv-edit-panel { transform: translateY(0); }
+body.inv-edit-open .inv-edit-panel { transform: translateY(0); pointer-events: auto; }
 
 /* The sheet hangs off <body>, outside the #page-content that carries the dark palette. */
 html[data-spa-theme="dark"] .inv-edit-panel {

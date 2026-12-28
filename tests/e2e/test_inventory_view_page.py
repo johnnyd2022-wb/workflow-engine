@@ -292,12 +292,13 @@ def test_a_typed_quantity_asks_when_the_stock_moved_since(stocked_page, db, choi
     sheet.locator("#inv-e-qty").fill("47")
     sheet.get_by_role("button", name="Save changes").click()
     expect(sheet.get_by_role("alert")).to_have_text(
-        "This had 48 when you opened it and has 2 units now. Nothing was saved yet. Save again to make it 47."
+        "This had 48 units when you opened it and has 2 units now. Nothing was saved yet. "
+        "Save again to make it 47 units."
     )
     assert (lot().quantity, lot().supplier) == (2, None)
     expect(sheet.locator("#inv-e-supplier")).to_have_value("New supplier")
     expect(sheet.locator("#inv-e-qty")).to_have_value("47")
-    expect(sheet.get_by_role("button", name="Keep 2")).to_be_in_viewport(ratio=1)
+    expect(sheet.get_by_role("button", name="Keep 2 units")).to_be_in_viewport(ratio=1)
     if shots := os.environ.get("EDIT_SHEET_SHOTS"):
         page.wait_for_timeout(400)  # the sheet slides in
         for theme in ("light", "dark"):
@@ -309,8 +310,128 @@ def test_a_typed_quantity_asks_when_the_stock_moved_since(stocked_page, db, choi
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                 page.screenshot(path=str(Path(shots) / f"moved-{width}-{theme}.png"))
     if choice == "keep":
-        sheet.get_by_role("button", name="Keep 2").click()
+        sheet.get_by_role("button", name="Keep 2 units").click()
         expect(sheet.locator("#inv-e-qty")).to_have_value("2")
     sheet.get_by_role("button", name="Save changes").click()
     expect(page.locator("body")).not_to_have_class(re.compile("inv-edit-open"))
     assert (lot().quantity, lot().supplier) == (2 if choice == "keep" else 47, "New supplier")
+
+
+def test_the_page_can_be_used_after_the_sheet_is_cancelled(stocked_page):
+    """[REGRESSION] The sheet slid away but still counted as open, so nothing behind it could be clicked."""
+    page = stocked_page
+    _open_edit(page).get_by_role("button", name="Cancel").click()
+    page.locator("[data-inv-drawer-close]").click(timeout=5000)
+    _rows(page).filter(has_text="Coriander").click(timeout=5000)
+    expect(page.locator("#inv-drawer-title")).to_contain_text("Coriander")
+
+
+class _Held:
+    """The next save's reply, kept back until ``release``."""
+
+    def __init__(self, page):
+        self.page, self.route = page, None
+        page.route("**/api/core/inventory/*", self._hold)
+
+    def _hold(self, route):
+        if route.request.method == "PUT" and self.route is None:
+            self.route = route
+        else:
+            route.continue_()
+
+    def release(self):
+        with self.page.expect_response(lambda r: r.request.method == "PUT") as reply:
+            self.route.continue_()
+        reply.value.finished()
+        self.page.wait_for_timeout(200)  # let the page's own handling of the reply run
+        return reply.value.status
+
+
+def _save_and_leave(page, sheet, field, text):
+    """Save, then close the sheet before the reply comes."""
+    held = _Held(page)
+    sheet.locator(field).fill(text)
+    sheet.get_by_role("button", name="Save changes").click()
+    expect(sheet.get_by_role("button", name="Saving…")).to_be_visible()
+    sheet.get_by_role("button", name="Cancel").click()
+    return held
+
+
+def _open_again(page, name):
+    page.locator("[data-inv-drawer-close]").click()
+    _rows(page).filter(has_text=name).click()
+    page.locator(".inv-drawer .inv-adj-btn").click()
+    return page.get_by_role("dialog", name="Edit item")
+
+
+@pytest.mark.parametrize("next_batch", ["Dry Gin", "Coriander"])
+def test_a_late_refusal_does_not_reach_the_sheet_opened_since(stocked_page, db, next_batch):
+    """[REGRESSION] It replaced what that sheet had shown, so the next save there could put sold stock back."""
+    page = stocked_page
+    sheet = _open_edit(page)
+    lot = _sell(db, "Dry Gin 700 mL", "46")
+    held = _save_and_leave(page, sheet, "#inv-e-qty", "47")
+    sheet = _open_again(page, next_batch)
+    opened_at = sheet.locator("#inv-e-qty").input_value()
+    assert held.release() == 409
+    expect(sheet.get_by_role("alert")).to_have_text("")
+    expect(sheet.get_by_role("button", name=re.compile("^Keep"))).to_have_count(0)
+    expect(sheet.locator("#inv-e-qty")).to_have_value(opened_at)
+    sheet.locator("#inv-e-supplier").fill("New supplier")
+    with page.expect_request(lambda r: r.method == "PUT") as sent:
+        sheet.get_by_role("button", name="Save changes").click()
+    assert sent.value.post_data_json == {"supplier": "New supplier"}
+    expect(page.locator("body")).not_to_have_class(re.compile("inv-edit-open"))
+    assert lot().quantity == 2
+
+
+def test_a_late_save_does_not_close_the_sheet_opened_since(stocked_page, db):
+    page = stocked_page
+    held = _save_and_leave(page, _open_edit(page), "#inv-e-supplier", "New supplier")
+    sheet = _open_again(page, "Coriander")
+    sheet.locator("#inv-e-supplier").fill("Half typed")
+    assert held.release() == 200
+    expect(page.locator("body")).to_have_class(re.compile("inv-edit-open"))
+    expect(sheet.locator("#inv-e-supplier")).to_have_value("Half typed")
+
+
+def test_a_late_failure_does_not_reach_the_sheet_opened_since(stocked_page):
+    page = stocked_page
+    held = _save_and_leave(page, _open_edit(page), "#inv-e-supplier", "New supplier")
+    sheet = _open_again(page, "Coriander")
+    held.route.abort()
+    page.wait_for_timeout(300)
+    expect(sheet.get_by_role("alert")).to_have_text("")
+
+
+@pytest.mark.parametrize(("typed", "text"), [("#inv-e-qty", "47"), ("#inv-e-unit", "cases")])
+def test_a_unit_changed_since_is_shown_and_the_number_has_to_be_typed_again(stocked_page, db, typed, text):
+    page = stocked_page
+    sheet = _open_edit(page)
+    lot = _sell(db, "Dry Gin 700 mL", "8")
+    lot().unit = "bottles"
+    db.commit()
+    sheet.locator("#inv-e-supplier").fill("New supplier")
+    sheet.locator(typed).fill(text)
+    sheet.get_by_role("button", name="Save changes").click()
+    expect(sheet.get_by_role("alert")).to_have_text(
+        "This had 48 units when you opened it and has 40 bottles now. Nothing was saved yet. "
+        "The form shows that now. Check the quantity and unit, then save again."
+    )
+    expect(sheet.get_by_role("button", name=re.compile("^Keep"))).to_have_count(0)
+    expect(sheet.locator("#inv-e-qty")).to_have_value("40")
+    expect(sheet.locator("#inv-e-unit")).to_have_value("bottles")
+    if (shots := os.environ.get("EDIT_SHEET_SHOTS")) and typed == "#inv-e-qty":
+        for theme in ("light", "dark"):
+            page.evaluate("theme => { document.documentElement.dataset.spaTheme = theme; }", theme)
+            for width, height in ((1440, 900), (1280, 800), (390, 844)):
+                page.set_viewport_size({"width": width, "height": height})
+                page.wait_for_timeout(400)
+                sheet.get_by_role("alert").evaluate("el => el.scrollIntoView({ block: 'center' })")
+                page.wait_for_timeout(200)
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                page.screenshot(path=str(Path(shots) / f"unit-{width}-{theme}.png"))
+    sheet.get_by_role("button", name="Save changes").click()
+    expect(page.locator("body")).not_to_have_class(re.compile("inv-edit-open"))
+    after = lot()
+    assert (after.quantity, after.unit, after.supplier) == (40, "bottles", "New supplier")

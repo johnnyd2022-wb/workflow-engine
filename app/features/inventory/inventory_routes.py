@@ -1102,7 +1102,14 @@ def register_routes(bp):
             item = repo.get_inventory_item_by_id_for_update(item_uuid, org_id)
             if not item:
                 return jsonify({"error": "Inventory item not found"}), 404
-            if "quantity" in data and (moved := moved_since_opened(item, payload.quantity, payload.quantity_seen)):
+            moved = moved_since_opened(
+                item,
+                quantity=payload.quantity,
+                unit=payload.unit,
+                quantity_seen=payload.quantity_seen,
+                unit_seen=payload.unit_seen,
+            )
+            if moved and ("quantity" in data or "unit" in data):
                 db_session.rollback()
                 return jsonify(moved), 409
 
@@ -1231,7 +1238,14 @@ def register_routes(bp):
                 db_session.rollback()
                 return jsonify({"error": "Inventory item not found"}), 404
             item = repo.get_inventory_item_by_id_for_update(item_uuid, org_id)
-            if item and (moved := moved_since_opened(item, payload.new_quantity, payload.quantity_seen)):
+            if item and (
+                moved := moved_since_opened(
+                    item,
+                    quantity=payload.new_quantity,
+                    quantity_seen=payload.quantity_seen,
+                    unit_seen=payload.unit_seen,
+                )
+            ):
                 db_session.rollback()
                 return jsonify(moved), 409
             item = repo.set_inventory_item_quantity(item_uuid, org_id, str(payload.new_quantity))
