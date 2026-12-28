@@ -354,14 +354,57 @@ class ComplianceService:
             },
         )
 
-    def serialised_records(self, records: list[ComplianceRecord], limit: int | None) -> list[dict[str, Any]]:
-        """The newest ``limit`` (``None``: all), each with how it was closed, or whether it still can be."""
+    def records_page(
+        self, org_id: UUID, framework_slug: str | None, control_id: str | None, before: UUID | None, limit: int
+    ) -> dict[str, Any]:
+        """The newest ``limit`` records, or the next ones after the record ``before``. Records are never edited or
+        removed, so going on from one can't skip or repeat any when others are added meanwhile.
+
+        ``outstanding``, on the first page, is every older one that still needs a person, however far back it is.
+        ``checks`` counts each check, so none is hidden by a busier one. Raises ``LookupError`` for an unknown
+        ``before``.
+        """
+        records = [r for r in self.records(org_id, framework_slug) if control_id is None or r.control_id == control_id]
+        # A closure is shown on the record it closed, so it isn't counted as another one.
+        listed = [r for r in records if not is_closing(r)]
+        start = 0
+        if before is not None:
+            start = next((place for place, r in enumerate(listed, 1) if r.id == before), 0)
+            if not start:
+                raise LookupError("There is no such record")
+        end = start + limit
+        rows = self.serialised_records(records, listed[start:] if before is None else listed[start:end])
+        checks: dict[tuple, dict[str, Any]] = {}
+        for record in listed:
+            check = checks.setdefault(
+                (record.framework_slug, record.control_id),
+                {
+                    "framework_slug": record.framework_slug,
+                    "control_id": record.control_id,
+                    "count": 0,
+                    "latest": {"title": record.title, "created_at": _iso(record.created_at)},
+                },
+            )
+            check["count"] += 1
+        return {
+            "records": rows[:limit],
+            "total_count": len(listed),
+            "has_more": end < len(listed),
+            "outstanding": [row for row in rows[limit:] if row["closable"]],
+            "checks": list(checks.values()),
+        }
+
+    def serialised_records(
+        self, records: list[ComplianceRecord], show: list[ComplianceRecord] | None = None
+    ) -> list[dict[str, Any]]:
+        """``show`` (``None``: all of ``records``), each with how it was closed, or whether it still can be. That
+        depends on the rest of its check, so ``records`` must hold all of them."""
         by_check: dict[tuple, list[ComplianceRecord]] = {}
         for record in records:
             by_check.setdefault((record.framework_slug, record.control_id), []).append(record)
         settled = {check: settle(rows, date.today()) for check, rows in by_check.items()}
         out = []
-        for record in [r for r in records if not is_closing(r)][:limit]:
+        for record in [r for r in records if not is_closing(r)] if show is None else show:
             state = settled[(record.framework_slug, record.control_id)]
             closed = closing(state, record)
             out.append(
@@ -391,7 +434,7 @@ class ComplianceService:
         query = self.session.query(ComplianceRecord).filter(ComplianceRecord.org_id == org_id)
         if framework_slug:
             query = query.filter(ComplianceRecord.framework_slug == framework_slug)
-        return query.order_by(ComplianceRecord.created_at.desc()).all()
+        return query.order_by(ComplianceRecord.created_at.desc(), ComplianceRecord.id.desc()).all()
 
     def invalid_core_source_references(self, org_id: UUID, source_refs: list[str]) -> list[str]:
         """Ensure a claimed Core link actually belongs to this tenant.
@@ -1086,7 +1129,7 @@ class ComplianceService:
         if not framework_applies(applies_to, profile.settings, profile.trade_waste_consent_reference):
             raise ValueError("Framework is not applicable to this organisation's current profile")
         # How a record was closed comes with that record, whatever period the pack covers.
-        records = self.serialised_records(self.records(org_id, framework_slug), None)
+        records = self.serialised_records(self.records(org_id, framework_slug))
         start, end = _iso(period_start), _iso(period_end)
         records = [
             record

@@ -45,7 +45,8 @@
     var el = U.el, api = U.api, fmtDate = U.fmtDate;
     var fail = U.failer(page);
     var isList = page.hasAttribute('data-customs-records-root');
-    var state = { controls: [], records: [] };
+    var PAGE = 50; // records shown at a time in a check's history
+    var state = { controls: [], answer: {} };
 
     function name(id) { return NAMES[id] || String(id || '').replace(/-/g, ' '); }
     function status(control) {
@@ -53,7 +54,10 @@
       if (control.state === 'attention') return { key: 'bad', text: 'Needs attention' };
       return { key: 'warn', text: 'Needs evidence' };
     }
-    function recordsFor(id) { return state.records.filter(function (r) { return r.control_id === id; }); }
+    // How many records a check has, and its newest.
+    function kept(id) {
+      return (state.answer.checks || []).find(function (c) { return c.control_id === id; }) || { count: 0, latest: null };
+    }
     function periodText(r) {
       if (!r.period_start) return '';
       var s = new Date(r.period_start + 'T00:00:00'); var e = r.period_end ? new Date(r.period_end + 'T00:00:00') : null;
@@ -210,7 +214,7 @@
 
     // --- one check: about, evidence we have, record evidence, history -------------------------
     function checkView(control, onSaved) {
-      var mine = recordsFor(control.control_id);
+      var mine = kept(control.control_id);
       var st = status(control);
       var about = el('section', { className: 'workspace-card customs-card' }, [
         el('div', { className: 'customs-rec-head' }, [el('h2', { text: name(control.control_id) }), tag(st)]),
@@ -220,25 +224,62 @@
       ]);
       var auto = AUTOMATIC[control.control_id];
       if (auto) about.append(el('p', { className: 'customs-note' }, [document.createTextNode(auto[0] + ' '), el('a', { href: auto[1], text: auto[2] + ' →' })]));
-      var latest = mine[0];
+      var latest = mine.latest;
       var evidence = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'Evidence we have' })]);
       var facts = el('dl', { className: 'customs-rec-facts' });
       function fact(k, v) { facts.append(el('dt', { text: k }), el('dd', { text: v })); }
       fact('Status', st.text + (control.reason ? ' · ' + control.reason : ''));
       fact('Latest', latest ? latest.title + ' · ' + added(latest) : 'Nothing recorded yet');
-      fact('Records', U.plural(mine.length, 'record'));
+      fact('Records', U.plural(mine.count, 'record'));
       evidence.append(facts);
       var record = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'Record evidence' }), evidenceForm(control, onSaved)]);
       var history = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'History' })]);
-      history.append(mine.length ? el('ul', { className: 'customs-rec-list' }, mine.map(function (r) { return recordRow(r, onSaved); })) : el('p', { className: 'excise-hint', text: 'Nothing recorded for this check yet.' }));
+      historyInto(history, control.control_id, onSaved);
       return [about, evidence, record, history];
     }
 
-    async function load() {
+    // Newest first, a page at a time. Older ones that still need someone come first, so they are never out of sight.
+    function historyInto(card, id, onSaved) {
+      var answer = state.answer;
+      if (!answer.records.length) { card.append(el('p', { className: 'excise-hint', text: 'Nothing recorded for this check yet.' })); return; }
+      function row(r) { return recordRow(r, onSaved); }
+      var waiting = (answer.outstanding || []).map(function (r) { return r.id; });
+      if (waiting.length) {
+        card.append(el('h3', { className: 'customs-sub', text: 'Older records still open' }), el('ul', { className: 'customs-rec-list', 'data-records-outstanding': '' }, answer.outstanding.map(row)), el('h3', { className: 'customs-sub', text: 'Newest first' }));
+      }
+      var list = el('ul', { className: 'customs-rec-list', 'data-records-history': '' }, answer.records.map(row));
+      card.append(list);
+      if (!answer.has_more) return;
+      var last = answer.records[answer.records.length - 1].id;
+      var seen = answer.records.length;
+      var count = el('p', { className: 'excise-hint', role: 'status' });
+      var more = el('button', { type: 'button', className: 'workspace-button', text: 'Show older records' });
+      function say() { count.textContent = 'Showing ' + seen + ' of ' + answer.total_count + ' records.'; }
+      more.addEventListener('click', async function () {
+        fail(''); more.disabled = true;
+        try {
+          var next = await api('GET', recordsUrl(id, PAGE) + '&before=' + encodeURIComponent(last));
+          next.records.forEach(function (r) { if (waiting.indexOf(r.id) === -1) list.append(row(r)); });
+          seen += next.records.length;
+          last = next.records[next.records.length - 1].id;
+          say();
+          more.hidden = !next.has_more;
+        } catch (err) { fail(err.message); }
+        more.disabled = false;
+      });
+      say();
+      card.append(el('div', { className: 'customs-rec-more' }, [count, more]));
+    }
+
+    function recordsUrl(id, limit) {
+      return '/api/compliant/records?framework=' + FRAMEWORK + '&limit=' + limit + (id ? '&control=' + encodeURIComponent(id) : '');
+    }
+
+    async function load(id) {
       var overview = await api('GET', '/api/compliant/overview');
       var fw = (overview.frameworks || []).find(function (f) { return f.slug === FRAMEWORK; }) || { controls: [] };
       state.controls = fw.controls || [];
-      state.records = (await api('GET', '/api/compliant/records?framework=' + FRAMEWORK)).records || [];
+      state.answer = await api('GET', recordsUrl(id, id ? PAGE : 1)); // the list only needs each check's count and newest
     }
 
     // --- the check's own page ----------------------------------------------------------------
@@ -246,7 +287,7 @@
       var target = page.querySelector('[data-records-check]');
       var wanted = page.dataset.controlId;
       var renderCheck = async function () {
-        await load();
+        await load(wanted);
         var control = state.controls.find(function (c) { return c.control_id === wanted; });
         if (!control) { fail('This Customs check is not available for your organisation.'); return; }
         var leaf = document.querySelector('[data-breadcrumb-leaf]');
@@ -262,12 +303,12 @@
     var summaryEl = page.querySelector('[data-records-summary]');
 
     function checkRow(control) {
-      var mine = recordsFor(control.control_id);
-      var latest = mine[0];
+      var mine = kept(control.control_id);
+      var latest = mine.latest;
       var line = latest ? 'Latest: ' + latest.title + ' · ' + added(latest) : (control.reason || 'Nothing recorded yet');
       return el('a', { className: 'customs-rec-check', href: BASE + '/' + encodeURIComponent(control.control_id), 'data-control-id': control.control_id }, [
         el('span', { className: 'customs-rec-check__main' }, [el('strong', { text: name(control.control_id) }), el('span', { text: line })]),
-        el('span', { className: 'customs-rec-check__count', text: AUTOMATIC[control.control_id] && !mine.length ? 'Automatic' : U.plural(mine.length, 'record') }),
+        el('span', { className: 'customs-rec-check__count', text: AUTOMATIC[control.control_id] && !mine.count ? 'Automatic' : U.plural(mine.count, 'record') }),
         tag(status(control)),
       ]);
     }
@@ -281,7 +322,7 @@
       }
       var current = state.controls.filter(function (c) { return c.state === 'compliant'; }).length;
       summaryEl.removeAttribute('data-loading');
-      summaryEl.textContent = current + ' of ' + state.controls.length + ' checks have current proof · ' + U.plural(state.records.length, 'record') + ' kept';
+      summaryEl.textContent = current + ' of ' + state.controls.length + ' checks have current proof · ' + U.plural(state.answer.total_count, 'record') + ' kept';
       checksEl.replaceChildren.apply(checksEl, state.controls.map(checkRow));
     }
 

@@ -22,20 +22,44 @@ operations:
         in: query
         description: Only records of this compliance framework, for example nz_alcohol.
         schema: {type: string}
+      - name: control
+        in: query
+        description: Only records of this check, for example record-retention.
+        schema: {type: string}
+      - name: before
+        in: query
+        description: The id of the last record you have. Returns the ones after it, which are older.
+        schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        description: How many records to return.
+        schema: {type: integer, minimum: 1, maximum: 200, default: 200}
     response:
       description: The records.
       schema:
         type: object
         additionalProperties: false
-        required: [total_count, records]
+        required: [total_count, records, has_more, outstanding, checks]
         properties:
           total_count: {type: integer, minimum: 0, description: "Matching rows across all pages."}
           records:
             type: array
             items: {type: object, additionalProperties: true}
+          has_more: {type: boolean, description: "Whether there are older records to ask for with before."}
+          outstanding:
+            type: array
+            description: On the first page, every older record that still needs somebody to close it.
+            items: {type: object, additionalProperties: true}
+          checks:
+            type: array
+            description: How many of the matching records each check has, and its newest.
+            items: {type: object, additionalProperties: true}
       example:
         total_count: 0
         records: []
+        has_more: false
+        outstanding: []
+        checks: []
     x-bize:
       kind: list
       mcp: true

@@ -75,7 +75,7 @@ def get_licensing():
 @requires_auth
 def licensing_pack():
     """One download for an inspector: licences, managers, checks, training and the log."""
-    data = licensing.overview(db_session, _org_id(), date.today())
+    data = licensing.overview(db_session, _org_id(), date.today(), complete=True)
     training = [
         {
             "title": r.title,

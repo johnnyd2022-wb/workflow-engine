@@ -476,26 +476,29 @@ def checks(session: Session, org_id: UUID, today: date) -> list[dict]:
 # --- overview, alerts and the inspector pack ----------------------------------------------------
 
 
-def overview(session: Session, org_id: UUID, today: date, now: datetime | None = None) -> dict:
+def overview(
+    session: Session, org_id: UUID, today: date, now: datetime | None = None, *, complete: bool = False
+) -> dict:
+    """The registers. ``complete`` leaves nothing out, for the inspector pack: a page can stop at the newest."""
     licences = (
         session.query(LiquorLicence)
         .filter(LiquorLicence.org_id == org_id)
         .order_by(LiquorLicence.status.asc(), LiquorLicence.expires_on.asc())
-        .limit(100)
+        .limit(None if complete else 100)
         .all()
     )
     managers = (
         session.query(ManagerCertificate)
         .filter(ManagerCertificate.org_id == org_id)
         .order_by(ManagerCertificate.active.desc(), ManagerCertificate.expires_on.asc())
-        .limit(200)
+        .limit(None if complete else 200)
         .all()
     )
     log = (
         session.query(LicensingLogEntry)
         .filter(LicensingLogEntry.org_id == org_id)
         .order_by(LicensingLogEntry.occurred_at.desc())
-        .limit(200)
+        .limit(None if complete else 200)
         .all()
     )
     staff = [
@@ -639,6 +642,5 @@ def training_records(session: Session, org_id: UUID) -> list[ComplianceRecord]:
         .filter(ComplianceRecord.org_id == org_id, ComplianceRecord.record_type == "competency")
         .filter(ComplianceRecord.details[RESOLVES].astext.is_(None))  # how one was closed isn't more training
         .order_by(ComplianceRecord.created_at.desc())
-        .limit(500)
         .all()
     )

@@ -1,8 +1,10 @@
 """Plan item 2.5: liquor licensing register, reminders, checks, log and inspector pack."""
 
 from datetime import date, timedelta
+from io import BytesIO
 
 import pytest
+from pypdf import PdfReader
 
 from app.core.db.models.organisation import Organisation
 from app.features.compliant.models import ComplianceRecord
@@ -256,6 +258,24 @@ def test_log_checks_and_the_inspector_pack(world):
     page = client.get("/compliant/nz-alcohol/licensing")
     assert page.status_code == 200 and b"data-licensing-root" in page.data
     assert b'href="/compliant/nz-alcohol/licensing" hidden' not in client.get("/compliant/nz-alcohol").data
+
+
+def test_the_inspector_pack_leaves_nothing_out(world, db):
+    """CUSTOMS-HISTORY-200: the pack stopped at the newest 200 log entries, as the page does."""
+    logged = {"kind": "id_refusal", "description": "The first refusal", "location": "Shop"}
+    assert world["client"].post("/api/compliant/licensing/log", json=logged).status_code == 201
+    first = db.query(LicensingLogEntry).filter_by(org_id=world["org"].id).one()
+    for n in range(1, 206):
+        db.add(
+            LicensingLogEntry(
+                org_id=first.org_id, kind="id_refusal", description=f"Refusal {n}",
+                occurred_at=first.occurred_at + timedelta(minutes=n),
+            )
+        )  # fmt: skip
+    db.commit()
+    pack = world["client"].get("/api/compliant/licensing/pack.pdf")
+    text = " ".join(page.extract_text() for page in PdfReader(BytesIO(pack.data)).pages)
+    assert "The first refusal" in " ".join(text.split())
 
 
 def test_state_helpers_directly():

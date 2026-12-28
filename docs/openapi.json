@@ -6954,6 +6954,34 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Only records of this check, for example record-retention.",
+            "in": "query",
+            "name": "control",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The id of the last record you have. Returns the ones after it, which are older.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many records to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -6961,12 +6989,35 @@
             "content": {
               "application/json": {
                 "example": {
+                  "checks": [],
+                  "has_more": false,
+                  "outstanding": [],
                   "records": [],
                   "total_count": 0
                 },
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "checks": {
+                      "description": "How many of the matching records each check has, and its newest.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "has_more": {
+                      "description": "Whether there are older records to ask for with before.",
+                      "type": "boolean"
+                    },
+                    "outstanding": {
+                      "description": "On the first page, every older record that still needs somebody to close it.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "records": {
                       "items": {
                         "additionalProperties": true,
@@ -6982,7 +7033,10 @@
                   },
                   "required": [
                     "total_count",
-                    "records"
+                    "records",
+                    "has_more",
+                    "outstanding",
+                    "checks"
                   ],
                   "type": "object"
                 }
