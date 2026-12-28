@@ -288,6 +288,9 @@ DATABASE_FREE_TESTS = frozenset(
     }
 )
 NODE_TESTS = frozenset({"tests/test_execution_shared_utils_js.py"})
+# These read every test file, so a change to any test can fail them and no source file leads to them.
+# scripts/tia.py adds them too.
+READ_EVERY_TEST = ("tests/test_midnight.py", "tests/test_no_label_lookups_in_tests.py")
 
 
 def _matches(path: str, patterns: tuple[str, ...]) -> bool:
@@ -435,6 +438,8 @@ def select(paths: list[str]) -> dict[str, Any]:
             continue
         if path.startswith("tests/") and path.endswith(".py") and _existing_test(path):
             selected.setdefault(path, set()).add(f"changed test: {path}")
+            for test in READ_EVERY_TEST:
+                selected.setdefault(test, set()).add(f"reads every test: {path}")
             continue
 
         matched = False

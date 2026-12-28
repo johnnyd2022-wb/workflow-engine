@@ -27,8 +27,7 @@ def test_tia_mixed_targets_start_browser_and_server(tmp_path):
 
     targets = tmp_path / "targets"
     targets.write_text(
-        "tests/test_ci_health.py\n"
-        "tests/e2e/test_session_expiry.py::test_expiry[chromium-a value with spaces]\n"
+        "tests/test_ci_health.py\ntests/e2e/test_session_expiry.py::test_expiry[chromium-a value with spaces]\n"
     )
     for requirement in ("browser", "server", "e2e", "database"):
         result = subprocess.run(
@@ -72,7 +71,12 @@ def test_changed_test_is_run_even_without_a_source_mapping():
     plan = selector.select(["tests/test_whistlebird_replay_timeline.py"])
 
     assert plan["mode"] == "selected"
-    assert plan["tests"] == ["tests/test_whistlebird_replay_timeline.py"]
+    # test_midnight.py turned main red on 29 December: it reads every test, so nothing about the change led to it.
+    assert plan["tests"] == [
+        "tests/test_midnight.py",
+        "tests/test_no_label_lookups_in_tests.py",
+        "tests/test_whistlebird_replay_timeline.py",
+    ]
     assert plan["needs_browser"] is False
     assert plan["needs_server"] is False
 
