@@ -1814,10 +1814,56 @@ def _late_adjustments(
     return out, credits, _list_left_out(left_out, profiles), duty_paid
 
 
+def redated_since(session: Session, org_id: UUID, entry: ExciseLodgement, removals: list[Removal]) -> set[str]:
+    """The sales whose invoice was given a date in this period after the entry was lodged (EXCISE-REDATED-SALE-LOST).
+    Their stock was taken before, so when that was recorded doesn't say they are late: the entry not naming them does.
+
+    Only an invoice changed since counts, so what an entry never listed for another reason isn't raised years later.
+    An entry from before rows kept the sale's own record is read by invoice number. Stock sold from a place it was
+    moved out to is left alone: its duty was due when it moved."""
+    from app.features.crm.models.xero_invoice import XeroInvoice
+
+    if entry.created_at is None:
+        return set()
+    before = {
+        r.record: r
+        for r in removals
+        if r.kind == "sale" and r.invoice_id and r.recorded_at is not None and r.recorded_at <= entry.created_at
+    }
+    if not before:
+        return set()
+    snapshot = entry.snapshot or {}
+    rows = [row for part in ("lines", "not_alcohol") for line in snapshot.get(part, []) for row in line["removals"]]
+    for part in ("adjustments", "duty_paid", "declared_elsewhere", "left_out", "cca_transfers"):
+        rows += snapshot.get(part, [])
+    named = {row["record"] for row in rows if row.get("record")}
+    numbers = {row.get("reference") for row in rows if not row.get("record")}
+    missing = {k: r for k, r in before.items() if k not in named and r.reference not in numbers}
+    if not missing:
+        return set()
+    changed = {
+        invoice_id
+        for (invoice_id,) in session.query(XeroInvoice.xero_invoice_id).filter(
+            XeroInvoice.org_id == org_id,
+            XeroInvoice.xero_invoice_id.in_({r.invoice_id for r in missing.values()}),
+            XeroInvoice.updated_at > entry.created_at,
+        )
+    }
+    moved_out = {
+        lot
+        for (lot,) in session.query(StockTransfer.to_item_id).filter(
+            StockTransfer.org_id == org_id,
+            StockTransfer.direction == "out",
+            StockTransfer.to_item_id.in_({r.item.id for r in missing.values()}),
+        )
+    }
+    return {k for k, r in missing.items() if r.invoice_id in changed and r.item.id not in moved_out}
+
+
 def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -> _Late:
     """What every period this licence has lodged leaves for a later entry. ``DutyPaid.late`` keeps it for one read.
 
-    Owed are removals recorded since; those an entry was lodged without because their product was marked "Not alcohol"
+    Owed are removals recorded since; sales given a date in the period since; those an entry was lodged without because their product was marked "Not alcohol"
     or too weak to be dutiable, once that no longer holds; and those lodged as duty paid that turn out not to be."""
     from app.features.compliant.modules.nz_alcohol import late_removals
     from app.features.compliant.modules.nz_alcohol.declared_sales import DeclaredSales
@@ -1873,11 +1919,16 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         in_period = removals_between(
             session, org_id, lodgement.period_start, lodgement.period_end + timedelta(days=1), licence_id
         )
+        redated = redated_since(session, org_id, lodgement, in_period)
         late = [
             r
             for r in in_period
             if r.kind not in ("returned", "cca_transfer")
-            and ((r.recorded_at is not None and cutoff is not None and r.recorded_at > cutoff) or r.record in listed)
+            and (
+                (r.recorded_at is not None and cutoff is not None and r.recorded_at > cutoff)
+                or r.record in listed
+                or r.record in redated
+            )
         ]
         period = {
             "belongs_to": lodgement.period_start.isoformat(),

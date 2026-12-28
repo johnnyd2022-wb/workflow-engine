@@ -5565,7 +5565,7 @@
                       "additionalProperties": true,
                       "properties": {
                         "adjustments": {
-                          "description": "Removals that belong to a period already lodged and were recorded after it. Each is owed on this entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked `late`). For a sale that entry declared and that is larger now, only the extra units, with `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why. In an entry lodged before late sales were added to totals, one with no `duty` was only listed.",
+                          "description": "Removals that belong to a period already lodged and were recorded, or given their date, after it. Each is owed on this entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked `late`). For a sale that entry declared and that is larger now, only the extra units, with `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why. In an entry lodged before late sales were added to totals, one with no `duty` was only listed.",
                           "items": {
                             "additionalProperties": true,
                             "type": "object"

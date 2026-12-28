@@ -435,7 +435,7 @@
     var duty = late.reduce(function (n, a) { return n + Number(a.duty || (a.frozen_basis || {}).duty || 0); }, 0);
     var box = el('div', { className: 'customs-note customs-late-sales', 'data-excise-late': '' });
     box.append(el('strong', { text: 'These totals include ' + U.plural(late.length, lateNoun(late)) }),
-      el('p', { text: (one ? 'It was' : 'They were') + ' recorded after ' + (one ? 'its' : 'their') + ' own period was lodged, so ' + (one ? 'its ' : 'their ') + money(duty) + ' of duty is owed here.' }));
+      el('p', { text: (one ? 'It was' : 'They were') + ' recorded, or given ' + (one ? 'its' : 'their') + ' date, after ' + (one ? 'its' : 'their') + ' own period was lodged, so ' + (one ? 'its ' : 'their ') + money(duty) + ' of duty is owed here.' }));
     var other = d.status === 'lodged' ? null : alsoOn(d, late);
     if (other) box.append(el('p', { text: other.label + ' isn’t lodged yet and may show the same ones. Whichever entry you lodge first carries them.' }));
     var ul = el('ul');
@@ -519,7 +519,7 @@
 
   function lateText(a) {
     var text = a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + ')' + (a.lal != null ? ', ' + a.lal + ' LAL' : '') +
-      ', belongs to ' + a.belongs_to_label + (a.was_not_alcohol ? ' but was left out as not alcohol. ' : a.was_low_strength ? ' but was left out as too weak for excise. ' : ' but was recorded after it was lodged. ') +
+      ', belongs to ' + a.belongs_to_label + (a.was_not_alcohol ? ' but was left out as not alcohol. ' : a.was_low_strength ? ' but was left out as too weak for excise. ' : ' but was recorded, or given that date, after it was lodged. ') +
       (a.already_declared ? 'This is only the extra: ' + U.qty(a.already_declared) + ' of this sale ' + (Number(a.already_declared) === 1 ? 'was' : 'were') + ' already declared. ' : '');
     if (a.unresolved) return text + 'Not in the totals: ' + a.reason.charAt(0).toLowerCase() + a.reason.slice(1) + '.';
     return text + (lateInTotal(a) ? 'Included in the totals.' : 'Not in the totals.');
