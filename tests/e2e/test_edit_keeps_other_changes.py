@@ -35,13 +35,15 @@ def _send(page, method, url, **body):
     return answer.json()
 
 
-def _open_task(page, kind, title):
+def _open_task(page, kind, title, other=None):
     """The form, and how to read what is saved: the Tasks page, the Sales tasks page, a customer's Tasks tab."""
     api = "/api/core/tasks" if kind == "system" else "/api/crm/tasks"
     extra = {}
     if kind == "customer":
         extra["contact_id"] = _send(page, "post", "/api/crm/customers", name="Harbour Bottle Store")["customer"]["id"]
     task = _send(page, "post", api, title=title, **extra)["task"]
+    if other:
+        _send(page, "post", api, title=other, **extra)
     if kind == "system":
         page.goto("/core?tab=tasks")
         page.locator(".core-tasks__card", has_text=title).click()
@@ -192,3 +194,234 @@ def test_a_contract_order_edit_keeps_its_new_status_and_customer(page):
         row.get_by_role("button", name="Save customer").click()
     expect(page.locator(".contracts-customer")).to_contain_text("Not taking new orders")
     expect(page.locator(".contracts-customer strong").first).to_have_text("Harbour Spirits Ltd")
+
+
+CARDS = {"system": ".core-tasks__card", "sales": ".tasks-card", "customer": ".crm-task-card"}
+
+
+class Held:
+    """Hold back the next save the page sends, and let it go when the test says."""
+
+    def __init__(self, page, pattern):
+        self.page, self.routes = page, []
+        page.route(pattern, self._hold)
+
+    def _hold(self, route):
+        if route.request.method in ("PUT", "PATCH") and not self.routes:
+            self.routes.append(route)
+        else:
+            route.continue_()
+
+    def wait(self):
+        for _ in range(100):
+            if self.routes:
+                return
+            self.page.wait_for_timeout(50)
+        raise AssertionError("the page sent no save")
+
+    def let_go(self):
+        with self.page.expect_response(lambda answer: answer.request == self.routes[0].request) as answer:
+            self.routes[0].continue_()
+        answer.value.finished()
+        self.page.wait_for_timeout(200)  # let the page act on the answer
+        return answer.value
+
+
+def _open_other(page, kind, form, fields, title):
+    form.get_by_role("button", name="Cancel").click()
+    expect(form).to_be_hidden()
+    page.locator(CARDS[kind], has_text=title).first.click()
+    expect(fields["title"]).to_have_value(title)
+
+
+@KINDS
+def test_a_late_refusal_for_one_task_does_not_touch_the_next_one_opened(page, kind):
+    form, fields, url, _saved = _open_task(page, kind, "Ring the bottle store", other="Send the price list")
+    save = form.get_by_role("button", name=re.compile("save", re.I))
+    _send(page, "put", url, status="completed")
+    held = Held(page, f"**{url}")
+    fields["status"].select_option("in_progress")
+    save.click()
+    held.wait()
+
+    _open_other(page, kind, form, fields, "Send the price list")
+    assert held.let_go().status == 409
+
+    expect(form).to_be_visible()
+    expect(fields["title"]).to_have_value("Send the price list")
+    expect(form.get_by_role("alert").filter(visible=True)).to_have_count(0)
+    # The first task's change was not saved, and nothing else on the page would say so.
+    expect(page.locator("#notification-modal").first).to_contain_text("“Ring the bottle store” was not saved")
+    page.evaluate("window.closeNotification()")
+
+    # A title fix sends the title alone: the first task's status must not have become this form's.
+    fields["title"].fill("Send the new price list")
+    with page.expect_request(lambda request: request.method == "PUT") as sent:
+        save.click()
+    assert sent.value.post_data_json == {"title": "Send the new price list", "seen": {"title": "Send the price list"}}
+    expect(form).to_be_hidden()
+
+
+@KINDS
+def test_a_late_success_does_not_close_the_next_task_opened(page, kind):
+    form, fields, url, saved = _open_task(page, kind, "Ring the bottle store", other="Send the price list")
+    held = Held(page, f"**{url}")
+    fields["title"].fill("Ring the bottle shop")
+    form.get_by_role("button", name=re.compile("save", re.I)).click()
+    held.wait()
+
+    _open_other(page, kind, form, fields, "Send the price list")
+    fields["title"].fill("Send the new price list")
+    assert held.let_go().ok
+
+    expect(form).to_be_visible()
+    expect(fields["title"]).to_have_value("Send the new price list")
+    assert saved()["title"] == "Ring the bottle shop"
+    expect(page.get_by_text("Ring the bottle shop").first).to_be_attached()  # the list still shows what was saved
+
+
+@KINDS
+def test_a_late_refusal_does_not_touch_the_same_task_opened_again(page, kind):
+    form, fields, url, saved = _open_task(page, kind, "Ring the bottle store")
+    _send(page, "put", url, title="Ring the bottle shop")
+    held = Held(page, f"**{url}")
+    save = form.get_by_role("button", name=re.compile("save", re.I))
+    fields["title"].fill("Ring the wine store")
+    save.click()
+    held.wait()
+
+    _open_other(page, kind, form, fields, "Ring the bottle store")
+    assert held.let_go().status == 409
+
+    expect(form.get_by_role("alert").filter(visible=True)).to_have_count(0)
+    fields["title"].fill("Ring the pub")
+    save.click()
+    # This opening never said the title had changed, so it still has to ask.
+    expect(form.get_by_role("alert")).to_contain_text("Title is now Ring the bottle shop")
+    assert saved()["title"] == "Ring the bottle shop"
+
+
+def test_a_late_supplier_refusal_does_not_touch_the_next_supplier(page):
+    first = _send(page, "post", "/api/core/suppliers", name="Davis Trading", phone="04 1")["supplier"]
+    _send(page, "post", "/api/core/suppliers", name="Moore Wilson", phone="04 7")
+    url = f"/api/core/suppliers/{first['id']}"
+    form = page.locator("[data-supplier-sheet]")
+
+    def open_form(name):
+        page.locator("[data-suppliers-page]").get_by_text(name).first.click()
+        page.locator("[data-supplier-edit]").first.click()
+        expect(form.get_by_label("Supplier name")).to_have_value(name)
+
+    page.goto("/core/suppliers")
+    open_form("Davis Trading")
+    _send(page, "put", url, phone="04 384 2210")
+    held = Held(page, f"**{url}")
+    form.get_by_label("Phone").fill("04 9")
+    form.get_by_role("button", name="Save changes").click()
+    held.wait()
+    form.get_by_role("button", name="Cancel").click()
+    open_form("Moore Wilson")
+    assert held.let_go().status == 409
+
+    expect(form.get_by_label("Phone")).to_have_value("04 7")
+    expect(form.get_by_role("alert").filter(visible=True)).to_have_count(0)
+    expect(page.locator("#notification-modal").first).to_contain_text("“Davis Trading” was not saved")
+
+
+@pytest.mark.parametrize("kind", ["system", "sales"])
+def test_a_refused_drag_keeps_the_lane_a_colleague_chose(page, kind):
+    api = "/api/core/tasks" if kind == "system" else "/api/crm/tasks"
+    task = _send(page, "post", api, title="Ring the bottle store")["task"]
+    lane = _send(page, "post", f"{api}/lanes", title="Waiting on others")["lane"]
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.goto("/core?tab=tasks" if kind == "system" else "/crm/tasks?style=1")
+    lanes = page.locator(".core-tasks__lane" if kind == "system" else ".tasks-lane")
+    card = page.locator(CARDS[kind], has_text=task["title"])
+    expect(card).to_be_visible()
+    _send(page, "put", f"{api}/{task['id']}", board_lane_id=lane["id"], status="in_progress")
+
+    target = lanes.filter(has=page.get_by_role("heading", name="Done" if kind == "system" else "In Progress"))
+    with page.expect_response(lambda answer: answer.request.method == "PUT") as answer:
+        card.drag_to(target.locator(".core-tasks__lane-body, .tasks-lane__cards"))
+
+    assert answer.value.status == 409
+    row = next(row for row in page.request.get(api).json()["tasks"] if row["id"] == task["id"])
+    assert (row["board_lane_id"], row["status"]) == (lane["id"], "in_progress")
+    # The board shows where the card really is.
+    expect(lanes.filter(has_text="Waiting on others").filter(has_text=task["title"])).to_have_count(1)
+
+
+def test_a_contract_line_retry_saves_the_pair_the_form_shows(page):
+    customer = _send(page, "post", "/api/core/contract-customers", name="Harbour Spirits Co.")["customer"]
+    order = _send(
+        page,
+        "post",
+        "/api/core/contract-orders",
+        customer_id=customer["id"],
+        reference="HS-1",
+        due_date=(date.today() + timedelta(days=30)).isoformat(),
+        status="draft",
+        duty_responsibility="producer_licensee",
+        lines=[{"product_name": "Gin", "quantity": "600", "unit": "bottles", "materials_source": "producer"}],
+    )["order"]
+    url = f"/api/core/contract-orders/{order['id']}/lines/{order['lines'][0]['id']}"
+    page.goto(f"/core/contracts/{order['id']}")
+    form = page.locator(f'form[data-contract-api="{url}"][data-method="PATCH"]')
+    _send(page, "patch", url, quantity="450", unit="litres")
+
+    form.get_by_label("Quantity").fill("700")
+    save = form.get_by_role("button", name="Save line")
+    save.click()
+
+    expect(page.locator(".contract-error")).to_contain_text(
+        "Quantity is now 450 litres (it was 600 bottles). Your version is 700 bottles."
+    )
+    expect(form.get_by_label("Unit")).to_have_value("bottles")
+    with page.expect_navigation():
+        save.click()
+    line = page.request.get(f"/api/core/contract-orders/{order['id']}").json()["order"]["lines"][0]
+    assert (float(line["quantity"]), line["unit"]) == (700, "bottles")
+
+
+# A tab open since before seen-edits.js existed has a shell without it, and in-app links never reload the shell.
+_FROM_OLD_SHELL = """(path) => {
+  delete window.BizeEdits;
+  window.__sameTab = true;
+  const link = document.createElement('a');
+  link.href = path;
+  document.querySelector('#page-content').prepend(link);
+  window.htmx.process(link);
+  link.click();
+}"""
+
+
+@pytest.mark.parametrize("path", ["/crm/tasks?style=1", "/core/suppliers", "/core/contracts"])
+def test_a_tab_opened_before_the_deploy_can_still_edit(page, path):
+    _send(page, "post", "/api/crm/tasks", title="Ring the bottle store")
+    _send(page, "post", "/api/core/suppliers", name="Davis Trading")
+    _send(page, "post", "/api/core/contract-customers", name="Harbour Spirits Co.")
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto("/core")
+    page.evaluate(_FROM_OLD_SHELL, path)
+
+    if "tasks" in path:
+        page.locator(".tasks-card", has_text="Ring the bottle store").click()
+        form = page.locator(".crm-task-sheet", has=page.locator("#task-title"))
+        field, save = form.locator("#task-title"), form.get_by_role("button", name=re.compile("save", re.I))
+    elif "suppliers" in path:
+        page.locator("[data-suppliers-page]").get_by_text("Davis Trading").first.click()
+        page.locator("[data-supplier-edit]").first.click()
+        form = page.locator("[data-supplier-sheet]")
+        field, save = form.get_by_label("Supplier name"), form.get_by_role("button", name="Save changes")
+    else:
+        form = page.locator(".contracts-customer", has_text="Harbour Spirits Co.")
+        form.locator("summary").click()
+        field, save = form.get_by_label("Name"), form.get_by_role("button", name="Save customer")
+    field.fill("Changed from an old tab")
+    assert page.evaluate("window.__sameTab"), "the page reloaded, so this proves nothing"
+    with page.expect_response(lambda answer: answer.request.method in ("PUT", "PATCH")) as answer:
+        save.click()
+    assert answer.value.ok
+    expect(page.get_by_text("Changed from an old tab").filter(visible=True).first).to_be_visible()
+    assert not errors

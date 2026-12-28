@@ -6,7 +6,7 @@ is saved and the answer (409, ``changed_elsewhere``) says what it is now, so tha
 side is ``app/ui/shared/seen-edits.js``. ``seen`` is optional: a caller that leaves it out is not checked.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -51,6 +51,13 @@ def plain(value: Any) -> Any:
     return value.replace("\r\n", "\n").strip() if isinstance(value, str) else value
 
 
+def _is_number(value: Any) -> bool:
+    try:
+        return Decimal(str(value)).is_finite()
+    except InvalidOperation:
+        return False
+
+
 def _same(current: Any, other: Any) -> bool:
     if isinstance(current, Decimal):
         try:
@@ -67,31 +74,49 @@ def refuse_if_changed(
     data: Mapping[str, Any],
     seen: Mapping[str, Any] | None,
     show: Callable[[str, Any], str | None] = lambda field, value: None,
+    pairs: Sequence[tuple[str, str]] = (),
 ) -> None:
     """Refuse when a field being saved isn't what ``seen`` says, unless it already holds what is being saved.
 
     ``labels`` names the fields that are checked. ``show`` gives a value's words where the stored value isn't what a
-    page shows, such as a status or a person.
+    page shows, such as a status or a person. ``pairs`` are fields that only mean something together, such as a
+    quantity and its unit: changing either is refused unless both are what ``seen`` says, and ``seen`` must hold both.
     """
     if seen is None:
         return
     if not isinstance(seen, Mapping) or any(not isinstance(v, str | int | bool | None) for v in seen.values()):
         raise InvalidInputError({"seen": "Send what each field showed."})
+    paired = {field for pair in pairs for field in pair}
     changed = [
         field
         for field in labels
-        if field in data
+        if field not in paired
+        and field in data
         and field in seen
         and not _same(current[field], seen[field])
         and not _same(current[field], data[field])
     ]
-    if not changed:
+    moved = []
+    for pair in pairs:
+        if not any(field in data for field in pair):
+            continue
+        if any(field not in seen for field in pair):
+            raise InvalidInputError({"seen": f"Send what both {' and '.join(pair)} showed."})
+        mine = {field: data.get(field, seen[field]) for field in pair}
+        if not any(all(_same(current[field], other[field]) for field in pair) for other in (seen, mine)):
+            moved.append((pair, mine))
+    if not changed and not moved:
         return
 
     def words(field: str, value: Any) -> str:
+        if isinstance(current[field], Decimal) and _is_number(value):
+            value = Decimal(str(value))
         return show(field, value) or str(plain(value)) or "empty"
 
     facts = []
+    for pair, mine in moved:
+        now, was, own = (" ".join(words(field, row[field]) for field in pair) for row in (current, seen, mine))
+        facts.append(f"{labels[pair[0]]} is now {now} (it was {was}). Your version is {own}.")
     for field in changed:
         now, was = words(field, current[field]), words(field, seen[field])
         short = len(now) <= _SHORT and len(was) <= _SHORT
@@ -100,7 +125,7 @@ def refuse_if_changed(
         )
     raise ChangedElsewhereError(
         f"This {thing} was changed while you had it open. {' '.join(facts)} Nothing was saved.",
-        {field: plain(current[field]) for field in changed},
+        {field: plain(current[field]) for field in [*(f for pair, _ in moved for f in pair), *changed]},
     )
 
 
