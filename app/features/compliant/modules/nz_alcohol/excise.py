@@ -2448,8 +2448,11 @@ def _finished_estimates(
     year_ago: date,
     current: dict,
     paid,
+    since: date | None = None,
 ):
     """Yield (period end, due date, duty) for finished entries still to be lodged.
+
+    One too old for the year's duty is still owed: it comes with no duty, back to ``since``.
 
     A late adjustment not yet carried shows on every unlodged later draft, because whichever is
     lodged first carries it. Over the year it is one amount, so it is counted once: in the
@@ -2468,17 +2471,22 @@ def _finished_estimates(
 
     # Not only earlier periods: a month missed before the last lodged entry is finished inside the current one.
     windows = [period_for(today, frequency)]
-    while windows[-1][0] > year_ago:
+    reach = min(since or year_ago, year_ago)
+    while windows[-1][0] > reach and windows[-1][0].year > 1:
         windows.append(previous_period(windows[-1][0], frequency))
     # Oldest first, so a repeated adjustment stays in the entry that would carry it first.
-    pending = [
+    waiting = [
         (start, end, licence)
         for window, _ in reversed(windows)
         for start, end, licence, entry in entry_periods(session, org_id, window, frequency, paid)
-        if entry is None and end <= today and _year_entry(start, end, frequency, year_ago)
+        if entry is None and end <= today
     ]
+    pending = [p for p in waiting if _year_entry(p[0], p[1], frequency, year_ago)]
     # Owed until it is lodged, however long ago the licence ended.
     pending += [p for p in closing_periods(session, org_id, frequency, paid) if p not in pending and p[1] <= today]
+    for period in waiting:
+        if period not in pending and period[1] > (since or year_ago):
+            yield period[1], entry_due(period[1]), Decimal("0")
 
     # Licence allocation depends on the register in force on each removal date.
     # Keep using the full draft for that path and when no batching is possible.
@@ -2550,7 +2558,7 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
     currents = currents or [draft(session, org_id, today, frequency, today=today, paid=paid)]
     current = currents[0]
     since = date.fromisoformat(cfg["reminders_from"]) if cfg["reminders_from"] else None
-    for p_end, due, duty in _finished_estimates(session, org_id, frequency, today, year_ago, current, paid):
+    for p_end, due, duty in _finished_estimates(session, org_id, frequency, today, year_ago, current, paid, since):
         estimated_duty += Decimal(str(duty or 0))
         if since is None or p_end > since:
             unlodged += 1
