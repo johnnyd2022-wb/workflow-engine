@@ -5,6 +5,7 @@ saved (S2S-SITES-STAFF-NARROWED). Nothing they were saving about a site's stock 
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import UUID
@@ -22,16 +23,28 @@ from app.core.db.models.lot_hold import LotHold
 from app.core.db.models.org_role import OrgRole
 from app.core.db.models.site_transfer import SiteStockReceipt, SiteStockTransfer
 from app.core.db.models.stock_location import StockLocation, StockTransfer
-from app.core.db.models.stocktake import Stocktake, StocktakeLine
-from app.core.db.models.user import User
+from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
+from app.core.db.models.user import User, UserRole
 from app.core.security.staff_site_recheck import site_tables, still_allowed
 from app.core.security.staff_site_roles import lock_role_administration, replace_site_config
 from app.core.security.staff_site_scope import load_staff_site_scope
+from app.features.compliant.models import ComplianceProfile
+from app.features.execution.evidence.evidence_storage import get_storage_root
 from tests.factories import InventoryItemFactory
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_custom_roles import _login, org  # noqa: F401
 from tests.test_staff_site_moves import _change_once_let_in
-from tests.test_staff_site_production import _books, _ids, _made, _record, _start, _upload, _used, floor  # noqa: F401
+from tests.test_staff_site_production import (  # noqa: F401
+    PNG,
+    _books,
+    _ids,
+    _made,
+    _record,
+    _start,
+    _upload,
+    _used,
+    floor,
+)
 from tests.test_staff_site_roles import _person, _role
 from tests.test_staff_site_stock import switched_on, two_sites  # noqa: F401
 from tests.test_staff_site_transfers import _receive, _send
@@ -54,6 +67,7 @@ def everywhere(floor, db, flask_app):
     yield SimpleNamespace(
         **vars(floor), role_id=UUID(role["id"]), user_id=person["id"], staff=_login(flask_app, email),
         coming=coming.get_json()["transfer"]["id"], there_step=_ids(db, floor.there)[0], vault=vault.id,
+        shows={"quantity_seen": "20", "unit_seen": "kg"},  # what their page has for the lot at the bond store
     )  # fmt: skip
     db.rollback()
     db.execute(text("SELECT set_config('app.migration_mode','1',true)"))  # receipts are otherwise immutable
@@ -67,8 +81,10 @@ def everywhere(floor, db, flask_app):
         SiteStockReceipt,
         SiteStockTransfer,
         LotHold,
+        StocktakeResolution,
         StocktakeLine,
         Stocktake,
+        ComplianceProfile,
         StockTransfer,
     ):
         db.query(model).filter(model.org_id == floor.org_id).delete(synchronize_session=False)
@@ -77,9 +93,10 @@ def everywhere(floor, db, flask_app):
 
 # Each acts at the bond store, which is not the site they are left with.
 WRITES = {
-    "correct a count": lambda w: w.staff.post(f"{STOCK}/{w.theirs}/adjust", json={"new_quantity": "7"}),
+    "correct a count": lambda w: w.staff.post(f"{STOCK}/{w.theirs}/adjust", json={"new_quantity": "7", **w.shows}),
     "edit a lot": lambda w: w.staff.put(
-        f"{STOCK}/{w.theirs}", json={"name": "Secret bond gin", "unit": w.unit, "quantity": "7", "supplier": "New Farm"}
+        f"{STOCK}/{w.theirs}",
+        json={"name": "Secret bond gin", "unit": w.unit, "quantity": "7", "supplier": "New Farm", **w.shows},
     ),
     "delete a lot": lambda w: w.staff.delete(f"{STOCK}/{w.theirs}"),
     "add a delivery": lambda w: w.staff.post(
@@ -180,6 +197,137 @@ def test_more_access_mid_request_is_no_reason_to_refuse(everywhere, db, switched
     assert WRITES["correct a count"](everywhere).status_code == 200
 
 
+# ---- a built-in role, and every write in stocktakes -----------------------------------------------------------------
+
+
+def _count_under_way(w, counted=True):
+    """A stocktake of the bond store with every line counted, one of them 2 short."""
+    started = w.admin.post("/api/core/stocktakes", json={"site_id": str(w.bond.id)})
+    assert started.status_code == 201, started.get_json()
+    count = started.get_json()
+    lines = count["lines"]
+    short = next(line for line in lines if Decimal(line["expected"]) == 9)
+    for line in lines if counted else ():
+        value = "7" if line is short else line["expected"]
+        body = {"counted": value}
+        assert w.admin.put(f"/api/core/stocktakes/{count['id']}/lines/{line['id']}", json=body).status_code == 200
+    return f"/api/core/stocktakes/{count['id']}", f"/api/core/stocktakes/{count['id']}/lines/{short['id']}"
+
+
+def _explain(client, line):
+    return client.post(f"{line}/resolve", json={"reasons": [{"reason": "unexplained_loss", "quantity": "2"}]})
+
+
+def _explained(w):
+    count, line = _count_under_way(w)
+    assert _explain(w.admin, line).status_code == 200
+    return count, line
+
+
+# Each: who may, who they become, what is there first, and the request.
+STOCKTAKE_WRITES = {
+    "stocktake.create_stocktake": (
+        UserRole.MEMBER,
+        UserRole.SALES,
+        lambda w: None,
+        lambda c, w, _: c.post("/api/core/stocktakes", json={"site_id": str(w.bond.id)}),
+    ),
+    "stocktake.count_stocktake_line": (
+        UserRole.MEMBER,
+        UserRole.SALES,
+        lambda w: _count_under_way(w, counted=False),
+        lambda c, _, made: c.put(made[1], json={"counted": "7"}),
+    ),
+    "stocktake.resolve_stocktake_line": (
+        UserRole.MEMBER,
+        UserRole.SALES,
+        _count_under_way,
+        lambda c, _, made: _explain(c, made[1]),
+    ),
+    "stocktake.complete_stocktake": (
+        UserRole.MEMBER,
+        UserRole.SALES,
+        _explained,
+        lambda c, _, made: c.post(f"{made[0]}/complete"),
+    ),
+    "stocktake.update_stocktake_settings": (
+        UserRole.COMPLIANCE,
+        UserRole.MEMBER,
+        lambda w: None,
+        lambda c, *_: c.put(
+            "/api/core/stocktake-settings", json={"frequency": "quarterly", "bulk_tolerance_percent": "1"}
+        ),
+    ),
+}
+
+
+def test_every_write_in_stocktakes_is_tried_here(flask_app):
+    """A new one has to be added above, and so be shown to check the role again."""
+    rules = [rule for rule in flask_app.url_map.iter_rules() if rule.endpoint.startswith("stocktake.")]
+    assert {rule.endpoint for rule in rules if rule.methods - {"GET", "HEAD", "OPTIONS"}} == set(STOCKTAKE_WRITES)
+
+
+def _stocktakes(db, org_id):
+    db.rollback()
+    db.expire_all()
+    return (
+        set(db.query(Stocktake.id, Stocktake.status).filter_by(org_id=org_id)),
+        set(db.query(StocktakeLine.id, StocktakeLine.counted_quantity, StocktakeLine.status).filter_by(org_id=org_id)),
+        db.query(StocktakeResolution).filter_by(org_id=org_id).count(),
+        set(db.query(InventoryItem.id, InventoryItem.quantity).filter_by(org_id=org_id)),
+        db.query(ComplianceProfile.settings).filter_by(org_id=org_id).scalar(),
+    )
+
+
+@pytest.mark.parametrize("demoted", [True, False])
+@pytest.mark.parametrize("what", STOCKTAKE_WRITES)
+def test_a_stocktake_write_is_refused_when_a_built_in_role_is_changed(
+    everywhere, db, flask_app, switched_on, monkeypatch, what, demoted
+):
+    """Not only roles somebody made: a Compliance person made Staff may no longer set how often to count."""
+    w = everywhere
+    role, becomes, prepare, write = STOCKTAKE_WRITES[what]
+    db.add(ComplianceProfile(org_id=w.org_id, settings={"stocktake_frequency": "annual"}))
+    db.commit()
+    made = prepare(w)
+    person, email = _person(w.admin, role.value)
+    client = _login(flask_app, email)
+    before = _stocktakes(db, w.org_id)
+    db.commit()
+
+    def demote(admin):
+        admin.get(User, UUID(person["id"])).role = becomes
+
+    if demoted:
+        _change_once_let_in(monkeypatch, db, w.org_id, demote)
+    answer = write(client, w, made)
+    if demoted:
+        assert (answer.status_code, answer.get_json()) == CHANGED
+        assert _stocktakes(db, w.org_id) == before
+    else:
+        assert answer.status_code in (200, 201), answer.get_json()
+        assert _stocktakes(db, w.org_id) != before
+
+
+# ---- a file is not lost with a refused request ----------------------------------------------------------------------
+
+
+def test_a_refused_deletion_keeps_the_file(everywhere, db, switched_on, monkeypatch):
+    """Codex on !1054: the record came back, but its file was already gone."""
+    w = everywhere
+    evidence = _upload(w.admin, w.there).get_json()["id"]
+    url = f"/api/core/evidence/{evidence}"
+    with monkeypatch.context() as patch:
+        _change_once_let_in(patch, db, w.org_id, lambda admin: _narrow(admin, w.org_id, w.role_id, w.shed.id))
+        refused = w.staff.delete(url)
+    assert (refused.status_code, refused.get_json()) == CHANGED
+    kept = w.admin.get(f"{url}/download")
+    assert (kept.status_code, kept.data) == (200, PNG)
+    assert w.admin.delete(url).status_code == 200
+    assert not list(get_storage_root().glob(f"*/{w.there}/*")), "and a deletion that is saved still removes it"
+    assert w.admin.get(f"{url}/download").status_code == 404
+
+
 # ---- taking turns ----------------------------------------------------------------------------------------------
 
 
@@ -254,6 +402,7 @@ def test_switched_off_it_asks_the_database_nothing(everywhere, db, monkeypatch):
         assert WRITES["correct a count"](everywhere).status_code == 200
         with_it = list(asked)
         asked.clear()
+        everywhere.shows["quantity_seen"] = "7"
         event.remove(Session, "before_commit", staff_site_recheck._before_commit)
         try:
             assert WRITES["correct a count"](everywhere).status_code == 200

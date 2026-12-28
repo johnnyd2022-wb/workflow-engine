@@ -5,6 +5,7 @@ request saves. This reads both again, for any route, just before the transaction
 limited to some sites also check those sites themselves, earlier, to choose what the person may touch.
 
 - What counts: SQL that writes a table belonging to a site or its stock (``site_tables``), by the ORM or by hand.
+- A write that belongs to the whole business but needs the same care asks for it: ``recheck_this_save``.
 - The lock: the person's own row and their role's, shared, for the instant it takes to commit. Changing a person's
   role or a role's sites updates one of those rows, so it either came first and is seen, or waits.
 - Lock order: nothing is locked after these two, and they are taken once every stock row is already held. So the
@@ -69,6 +70,13 @@ def _note_write(conn, _cursor, statement, _parameters, _context, _executemany):
     if _scope_let_in() is None or statement.lstrip()[:6].upper() == "SELECT":
         return
     if not site_tables().isdisjoint(name.lower() for name in _WRITTEN.findall(statement)):
+        conn.info[_KEY] = conn.get_transaction()
+
+
+def recheck_this_save(session) -> None:
+    """Check this transaction too, though it writes no table about a site: call it before the change is saved."""
+    if _scope_let_in() is not None:
+        conn = session.connection()
         conn.info[_KEY] = conn.get_transaction()
 
 

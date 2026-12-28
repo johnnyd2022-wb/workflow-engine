@@ -81,6 +81,7 @@ from app.core.db.site_guard import SiteScopeError
 from app.core.db.site_operations import resolve_site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_recheck import recheck_this_save
 from app.core.security.staff_site_scope import selected_scope
 from app.core.services.product_identity import output_labels
 from app.core.utils.inventory_quantity import coerce_stored_quantity
@@ -1478,6 +1479,7 @@ def update_stocktake_settings():
         "stocktake_frequency": frequency,
         "stocktake_bulk_tolerance_percent": _s(tolerance),
     }
+    recheck_this_save(db_session)  # the profile belongs to no site, so saving it isn't checked by itself
     service.upsert_profile(_org(), {"settings": settings})
     log_action("update", "compliance_profile", profile.id, {"stocktake_frequency": frequency})
     return jsonify({"schedule": schedule(db_session, _org(), settings, date.today())}), 200
