@@ -150,8 +150,9 @@ def test_a_sale_over_both_batches_and_a_move_both_happen(st, pair, sale_first, f
     assert sum(q for (q,) in st["db"].query(InventoryItem.quantity).filter_by(org_id=org_id)) == before - 5
 
 
-def test_a_write_off_and_a_return_of_one_batch_both_happen(st, pair):
-    """The write-off place keeps a batch of its own, which counts as linked to both."""
+def test_a_return_waits_for_a_write_off_of_the_same_bottle_and_is_refused(st, pair):
+    """The write-off place keeps a batch of its own, which counts as linked to both. The bottle missing from the car
+    is written off first, so it can't also be the one that came back."""
     batch, main, car = pair
     org_id = st["org"].id
     first = _counted(st, batch, "9")
@@ -160,12 +161,13 @@ def test_a_write_off_and_a_return_of_one_batch_both_happen(st, pair):
         session.commit()
     lost = _counted(st, batch, "2", CAR)
     back = _counted(st, batch, "10")
-    _together(
-        st["db"],
-        _resolve(org_id, lost, "unexplained_loss", "1"),
-        _resolve(org_id, back, "returned", "1", location_id=str(st["car"].id)),
-    )
-    assert _left(st, main, car) == (10, 1)
+    with pytest.raises(ValueError, match="already explained"):
+        _together(
+            st["db"],
+            _resolve(org_id, lost, "unexplained_loss", "1"),
+            _resolve(org_id, back, "returned", "1", location_id=str(st["car"].id)),
+        )
+    assert _left(st, main, car) == (9, 2), "the car holds what was counted there"
 
 
 def test_a_batch_that_reaches_the_destination_while_a_move_waits_is_added_to(st):

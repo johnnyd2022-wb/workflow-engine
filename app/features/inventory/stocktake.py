@@ -446,22 +446,27 @@ def _lock_line(session, org_id: UUID, line: StocktakeLine) -> tuple[Stocktake, S
     return count, current
 
 
-def _corrected_since_counted(session, org_id: UUID, line: StocktakeLine) -> bool:
-    """Whether someone corrected this line's lot after it was counted, so the difference may be explained already.
+def _corrected_since_counted(session, org_id: UUID, line: StocktakeLine, other: UUID | None = None) -> bool:
+    """Whether someone corrected this line's lot (or the ``other`` one) after the line was counted, so the difference
+    may be explained already.
 
     A correction is a stocktake's own, or a quantity typed in by hand. Sales, production, moves and wastage are not:
     they are real changes, and the difference still stands beside them. The lot must be locked, which makes the event
     order safe: a correction takes the lot first and its ``seq`` after, and ``seq`` is handed out in commit order. A
     time can't do this, because one transaction can start before a count and finish after it.
+
+    A move saved by the version before this one has no id on its event, so nothing says which reason made it. After the
+    count it is taken for a correction: a recount that wasn't needed is cheap, and a shortage written off twice isn't.
     """
-    lot, since = line.inventory_item_id, line.counted_after_seq
+    lot, since = other or line.inventory_item_id, line.counted_after_seq
+    adjusted = EntityEvent.event_type == "inventory_item.quantity_adjusted"  # its reason is a code; others hold text
     pairs = (
         session.query(StockTransfer.id, StockTransfer.from_item_id, StockTransfer.to_item_id)
         .filter(StockTransfer.org_id == org_id, or_(StockTransfer.from_item_id == lot, StockTransfer.to_item_id == lot))
         .all()
     )
     events = (
-        session.query(EntityEvent.payload, EntityEvent.diff)
+        session.query(EntityEvent.event_type, EntityEvent.payload, EntityEvent.diff)
         .filter(
             EntityEvent.org_id == org_id,
             EntityEvent.entity_type == "inventory_item",
@@ -474,27 +479,35 @@ def _corrected_since_counted(session, org_id: UUID, line: StocktakeLine) -> bool
                     EntityEvent.entity_id == lot,
                     or_(
                         EntityEvent.payload.has_key("wastage_id"),
-                        EntityEvent.payload["reason"].astext.in_(("manual_correction", "manual_edit")),
+                        and_(adjusted, EntityEvent.payload["reason"].astext == "manual_correction"),
+                        EntityEvent.event_type == "inventory_item.updated",
                     ),
+                ),
+                and_(
+                    adjusted,
+                    EntityEvent.payload["reason"].astext == "stock_transfer",
+                    ~EntityEvent.payload.has_key("transfer_id"),
+                    or_(EntityEvent.entity_id == lot, EntityEvent.payload["reference"].astext == f"moved to {lot}"),
                 ),
             ),
         )
         .all()
     )
-    if any(
-        payload.get("reason") == "manual_correction"
-        or (payload.get("reason") == "manual_edit" and "quantity" in (diff or {}))
-        for payload, diff in events
-    ):
-        return True
+    for kind, payload, diff in events:
+        if kind == "inventory_item.updated":
+            if payload.get("reason") == "manual_edit" and "quantity" in (diff or {}):
+                return True
+        elif kind == "inventory_item.quantity_adjusted" and "transfer_id" not in payload:
+            if payload["reason"] == "manual_correction" or since is not None:
+                return True
     corrections = session.query(StocktakeResolution.id).filter(
         StocktakeResolution.org_id == org_id,
         StocktakeResolution.line_id != line.id,
         StocktakeResolution.reason != "investigating",
     )
     if since is not None:
-        records = {f"move:{p['transfer_id']}" for p, _ in events if "transfer_id" in p}
-        records |= {f"wastage:{p['wastage_id']}" for p, _ in events if "wastage_id" in p}
+        records = {f"move:{p['transfer_id']}" for _, p, _ in events if "transfer_id" in p}
+        records |= {f"wastage:{p['wastage_id']}" for _, p, _ in events if "wastage_id" in p}
         corrections = corrections.filter(StocktakeResolution.stock_records.overlap(sorted(records)))
         return bool(records) and corrections.first() is not None
     # Counted before the position was kept, so nothing says which came first. Any correction of this lot, or of one
@@ -502,6 +515,41 @@ def _corrected_since_counted(session, org_id: UUID, line: StocktakeLine) -> bool
     near = {lot, *(item_id for _, *ends in pairs for item_id in ends)}
     corrections = corrections.join(StocktakeLine, StocktakeLine.id == StocktakeResolution.line_id)
     return corrections.filter(StocktakeLine.inventory_item_id.in_(near)).first() is not None
+
+
+def _refuse_explained_twice(session, org_id: UUID, line: StocktakeLine, item, places: dict[UUID, str], lots) -> None:
+    """A reason that moves stock between two places changes both, so neither may have had its difference explained.
+
+    Say the car is 1 short and that was written off. Bringing 1 back from the car for a surplus here would take it off
+    the car again, below what was counted there. While the stocktake that explained it is open, a recount here wouldn't
+    help: the car still holds what was counted.
+    """
+    lots = lots.all()
+    explained = {
+        lot_id
+        for (lot_id,) in session.query(StocktakeLine.inventory_item_id)
+        .join(StocktakeResolution, StocktakeResolution.line_id == StocktakeLine.id)
+        .join(Stocktake, Stocktake.id == StocktakeLine.stocktake_id)
+        .filter(
+            Stocktake.org_id == org_id,
+            Stocktake.status == "counting",
+            StocktakeLine.id != line.id,
+            StocktakeLine.inventory_item_id.in_([other.id for other in lots]),
+            StocktakeResolution.reason != "investigating",
+        )
+    }
+    for other in lots:
+        where = places[other.location_id]
+        if other.id in explained:
+            raise ValueError(
+                f"The difference in {item.name} at {where} is already explained in a stocktake that's still open, so "
+                "it can't be this stock as well. Choose another reason"
+            )
+        if _corrected_since_counted(session, org_id, line, other.id):
+            raise ValueError(
+                f"The stock of {item.name} at {where} was corrected after you counted this, so this difference may "
+                "already be explained. Count it again first"
+            )
 
 
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
@@ -666,6 +714,14 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             f"The stock of {item.name} was corrected after you counted it, so this difference may already be "
             f"explained. It holds {_s(item.quantity)} {item.unit} now. Count it again first"
         )
+    moves_with = {loc_id for reason, _, _, loc_id, _ in cleaned if reason in ("found_elsewhere", "returned")} & set(
+        known
+    )
+    if moves_with:
+        others = session.query(InventoryItem).filter(
+            InventoryItem.org_id == org_id, InventoryItem.id.in_(linked), InventoryItem.location_id.in_(moves_with)
+        )
+        _refuse_explained_twice(session, org_id, line, item, {place: known[place].name for place in moves_with}, others)
     if return_places:
         lots = (
             session.query(InventoryItem)
