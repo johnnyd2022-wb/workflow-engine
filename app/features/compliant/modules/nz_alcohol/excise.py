@@ -1150,6 +1150,7 @@ def entry_lines(lines: list[dict], rates: list[ExciseRate], rate_date: date) -> 
                 "line": number,
                 "excise_item": tariff,
                 "description": item["product"],
+                "output_id": item.get("output_id"),
                 "units": _s(item["units"]),
                 "unit": item["unit"],
                 "supplementary_litres": f"{litres:f}",

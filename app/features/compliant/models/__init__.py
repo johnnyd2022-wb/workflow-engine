@@ -1,5 +1,7 @@
 """Database models owned by the Compliant product area."""
 
+# Every change to a product's Customs setup is recorded from here on, whichever path makes it.
+import app.features.compliant.product_setup_history  # noqa: E402, F401, I001 -- needs the models above
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.cca_transfers import CcaDeparture, CcaDestination
 from app.features.compliant.models.compliance_profile import ComplianceProfile

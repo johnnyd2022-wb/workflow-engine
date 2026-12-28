@@ -21,7 +21,7 @@ FIELDS = {
 _UNITS = {"pack_volume_ml": " mL", "abv_fallback": "%"}
 
 
-def _words(field: str, value: Any) -> str | None:
+def words(field: str, value: Any) -> str | None:
     """A value as the page shows it, never the stored key of a product type."""
     if not plain(value):
         return None
@@ -46,4 +46,4 @@ def check(profile: AlcoholProductProfile | None, changes: dict[str, Any], seen: 
             {},
             "reload_needed",
         )
-    refuse_if_changed("product's setup", labels, current, changes, seen, show=_words)
+    refuse_if_changed("product's setup", labels, current, changes, seen, show=words)

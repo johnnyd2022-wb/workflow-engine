@@ -40,6 +40,16 @@
       return el('label', { className: 'customs-field' }, [el('span', { className: 'customs-field__label', text: label }), suffix ? el('span', { className: 'customs-field__with' }, [input, el('span', { className: 'customs-field__suffix', text: suffix })]) : input]);
     }
 
+    // Who changed the setup, when, and from what to what: an auditor asks why a product's duty moved.
+    function addHistory(f, p) {
+      if (!p.history.length) return;
+      f.append(el('details', { className: 'customs-inline-details customs-product__history', 'data-setup-history': '' }, [
+        el('summary', { text: 'Setup history · ' + U.plural(p.history.length, 'change') }),
+        el('ul', {}, p.history.map(function (change) { return el('li', { text: U.setupChange(change) }); })),
+        el('p', { className: 'excise-hint', text: 'Changes made before biz-e kept this history aren\'t listed. A lodged entry keeps the setup it was lodged with.' }),
+      ]));
+    }
+
     async function loadProducts(savedProfileId) {
       if (categories === null) {
         var cat = await api('GET', '/api/compliant/nz-alcohol/excise/categories');
@@ -95,6 +105,7 @@
           });
           var when = new Date(p.not_alcohol.marked_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
           f.append(who, el('p', { className: 'customs-product__note', text: 'Left out of excise. Marked by ' + (p.not_alcohol.marked_by || 'someone who has left') + ' on ' + when + '.' }), el('div', { className: 'customs-product__actions' }, [undo]));
+          addHistory(f, p);
           wrap.append(f);
           return;
         }
@@ -117,6 +128,7 @@
         }
         var said = el('p', { className: 'customs-product__said', role: 'alert', hidden: '' });
         f.append(who, fields, actions, said);
+        addHistory(f, p);
         // A save sends only what was changed here, so it can't undo what somebody else saved meanwhile.
         function setup() {
           return { excise_category: type.value, pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value };

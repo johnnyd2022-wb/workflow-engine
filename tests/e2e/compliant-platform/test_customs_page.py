@@ -255,6 +255,33 @@ def test_saving_a_product_from_an_old_page_keeps_a_colleagues_change(browser, ap
     page.context.close()
 
 
+@pytest.mark.parametrize("viewport", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_a_setup_change_is_kept_and_said_beside_the_entry_line(browser, app_url, excise_org, viewport):
+    size = {"width": viewport[0], "height": viewport[1]}
+    page = _open(browser, app_url, excise_org, size, path=PAGE + "/settings", ready=".customs-product")
+    product = page.locator(".customs-product", has_text=GIN)
+    product.locator("[name=pack_volume_ml]").fill("750")
+    product.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved")).to_be_visible()
+
+    history = product.locator("[data-setup-history]")
+    history.locator("summary").click()
+    change = re.compile(r"\d{4}, .+: Pack size changed from 700 mL to 750 mL\.$")
+    expect(history.locator("li").first).to_have_text(change)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+    page.goto(PAGE)
+    note = page.locator(".customs-entry-table tbody tr").first.locator("[data-setup-change]").first
+    expect(note).to_have_text(change)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    assert_clean_page(page)
+
+    page.get_by_role("button", name="Record as lodged").click()
+    expect(page.locator(".customs-entry-head .customs-status")).to_contain_text("Lodged")
+    expect(page.locator("[data-setup-change]")).to_have_count(0)
+    page.context.close()
+
+
 def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser, app_url, excise_org):
     page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready="[data-lodging-eligibility]:not(:empty)")
     # The fixture's gin is its workflow output's product (NAMEID-EXCISE), already set up.

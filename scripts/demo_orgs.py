@@ -255,9 +255,9 @@ def _seed_prices(db, org_id) -> None:
         db.query(ProductMapping).filter_by(org_id=org_id, biz_e_product_name=f"{BRAND} Limoncello 500 mL").one()
     )
     limoncello.biz_e_source_output_id = ui_shots.product_output(db, org_id, limoncello.biz_e_product_name)
-    db.query(AlcoholProductProfile).filter_by(org_id=org_id, inventory_name=limoncello.biz_e_product_name).update(
-        {"output_id": limoncello.biz_e_source_output_id}
-    )
+    setups = db.query(AlcoholProductProfile).filter_by(org_id=org_id, inventory_name=limoncello.biz_e_product_name)
+    for setup in setups:  # loaded, not a bulk update: a change to a setup is recorded
+        setup.output_id = limoncello.biz_e_source_output_id
     InventoryRepository(db).create_inventory_item(
         org_id,
         name=limoncello.biz_e_product_name,
