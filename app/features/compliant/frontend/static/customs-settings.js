@@ -115,18 +115,35 @@
           });
           actions.append(mark);
         }
-        f.append(who, fields, actions);
+        var said = el('p', { className: 'customs-product__said', role: 'alert', hidden: '' });
+        f.append(who, fields, actions, said);
+        // A save sends only what was changed here, so it can't undo what somebody else saved meanwhile.
+        function setup() {
+          return { excise_category: type.value, pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value };
+        }
+        var shown = window.BizeEdits.open(setup());
+        function say(words) { said.textContent = words; said.hidden = false; }
         f.addEventListener('submit', async function (e) {
-          e.preventDefault(); fail(''); save.disabled = true;
-          try {
-            var selection = madeBy ? p.workflows[madeBy.value] : p;
-            var saved = await api('PUT', '/api/compliant/nz-alcohol/excise/products', {
-              profile_id: p.profile_id, process_id: selection ? selection.process_id : null,
-              output_id: selection ? selection.output_id : null, excise_category: type.value,
-              pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value,
-            });
-            await loadProducts(saved.saved_profile_id);
-          } catch (err) { fail(err.message); save.disabled = false; }
+          e.preventDefault(); fail(''); said.hidden = true;
+          var selection = madeBy ? p.workflows[madeBy.value] : p;
+          var linking = Boolean(madeBy && selection);
+          save.disabled = true;
+          var out = await window.BizeEdits.save({
+            shown: shown, on: f, name: p.name, leave: 'reload the page',
+            // Only linking it to its workflow output is a change too.
+            form: linking && !window.BizeEdits.changes(shown, setup()) ? undefined : setup(),
+            send: function (body) {
+              return api('PUT', '/api/compliant/nz-alcohol/excise/products', Object.assign({
+                profile_id: p.profile_id, process_id: selection ? selection.process_id : null,
+                output_id: selection ? selection.output_id : null,
+              }, body));
+            },
+          });
+          if (out.late) return;
+          save.disabled = false;
+          if (out.unchanged) return say('You haven\'t changed anything for this product.');
+          if (out.error) return say(out.error);
+          loadProducts(out.saved.saved_profile_id).catch(function (err) { fail(err.message); });
         });
         wrap.append(f);
       });

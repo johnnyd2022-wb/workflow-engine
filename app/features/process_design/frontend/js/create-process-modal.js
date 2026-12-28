@@ -67,7 +67,6 @@
     countNamedStepInputs,
     countNamedStepOutputs,
     mergeDraftCreatedStepsIntoApiSteps,
-    stepSortKey,
     sortStepsForDisplay
   } = window.ProcessModalStepData;
   const {

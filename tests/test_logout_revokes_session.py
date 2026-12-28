@@ -11,6 +11,7 @@ tests replay a pre-logout cookie deterministically, the way that race does.
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pyotp
 import pytest
 
 from app.core.db.models.audit_log import AuditLog
@@ -316,3 +317,26 @@ def test_logout_still_ends_the_session_when_the_pulse_disconnect_fails(app_and_o
 
     _put_back(client, flask_app, before_logout)
     assert client.get(SIGNED_IN_ONLY).status_code == 401
+
+
+def test_cancelling_the_code_can_keep_the_cookie_and_still_ends_that_attempt(app_and_org, db):
+    flask_app, org_id = app_and_org
+    client = _signed_in(flask_app, db, org_id)
+    email = client.get("/auth/me").get_json()["user"]["email"]
+    secret = pyotp.random_base32()
+    user = db.query(User).filter(User.org_id == org_id, User.email == email).one()
+    user.totp_secret, user.two_factor_enabled = secret, True
+    db.commit()
+    client = _client(flask_app)
+    assert client.post("/auth/login", json={"email": email, "password": PASSWORD}).get_json()["requires_2fa"]
+    with client.session_transaction() as session:
+        session["google_flow"] = {"state": "kept"}
+
+    answer = client.post("/auth/2fa/cancel", headers={"X-Keep-Cookie": "1"})
+
+    assert answer.get_json() == {"cancelled": True, "had_pending": True}
+    assert answer.headers.getlist("Set-Cookie") == []
+    with client.session_transaction() as session:
+        assert session["google_flow"] == {"state": "kept"}
+    late = client.post("/auth/verify-2fa", json={"token": pyotp.TOTP(secret).now()})
+    assert late.status_code == 401, "the code still finished the sign-in"

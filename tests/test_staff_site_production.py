@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -26,7 +27,7 @@ from app.core.db.models.site import Site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.staff_site_roles import lock_role_administration, replace_site_config
 from app.core.security.staff_site_scope import load_staff_site_scope
-from app.features.execution import site_production
+from app.features.execution import record_step, site_production
 from app.features.inventory.site_recording import chosen_site
 from tests.factories import InventoryItemFactory
 from tests.test_compliant_routes import flask_app  # noqa: F401
@@ -169,8 +170,12 @@ def test_no_batch_starts_at_a_site_that_is_not_theirs(floor, db, flask_app, swit
 # ---- a batch anywhere else -------------------------------------------------------------------------------------
 
 
-def test_a_batch_elsewhere_is_as_if_it_did_not_exist(floor, db, flask_app, switched_on):
+def test_a_batch_elsewhere_is_as_if_it_did_not_exist(floor, db, flask_app, switched_on, monkeypatch):
     """Another site's, one with no site, and an unknown id: one answer, and nothing written, wherever it is asked."""
+    # Their own batches say how many seconds they have waited, so a tick between two answers would tell them apart.
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = datetime.now(UTC)
+    monkeypatch.setattr(record_step, "datetime", clock)
     evidence = _upload(floor.admin, floor.there).get_json()["id"]
     loose = _upload(floor.admin, floor.nowhere).get_json()["id"]
     staff, _, _ = _staff(flask_app, floor.admin, floor.shed)

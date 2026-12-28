@@ -8,11 +8,15 @@ the stock comes off the lots the order's batches made, and nothing else.
 
 from datetime import date
 from decimal import Decimal
+from functools import partial
 from uuid import uuid4
 
 import pytest
 
+from app.core.db import SessionLocal
 from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.core.security.tenant_scope import unscoped
 from app.features.compliant.modules.nz_alcohol import cca_transfers, excise
 from app.features.contract_manufacturing.models import (
     ContractCustomer,
@@ -22,6 +26,9 @@ from app.features.contract_manufacturing.models import (
     ContractOrderExecution,
     ContractOrderLine,
 )
+from app.features.contract_manufacturing.services.dispatches import OrderError, dispatch
+from app.features.costing import actions as costing_actions
+from app.features.costing.service import CostingNotFoundError, get_lot
 from tests.factories import ExecutionFactory, ProcessFactory
 from tests.product_outputs import output_for
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
@@ -215,3 +222,33 @@ def test_dispatch_quantity_rejects_excess_precision():
 
     with pytest.raises(OrderError, match="four decimal places"):
         _quantity("1.00001")
+
+
+@pytest.mark.parametrize("locks_it", ["a dispatch", "a cost", "a cost link"])
+def test_a_lot_is_read_again_once_it_is_locked(contract, db, locks_it):
+    """Nothing loads the lot before these lock it today; if a caller ever does, another sale must not be lost."""
+    order, lot = contract["order"]()
+    org_id = contract["org"].id
+    with SessionLocal() as mine, SessionLocal() as sale, unscoped():
+        mine.get(InventoryItem, lot.id).barcode = "UNSAVED"
+        InventoryRepository(sale).consume_final_product_lot(org_id, lot.id, 100)
+        if locks_it == "a dispatch":
+            pick = {"inventory_item_id": str(lot.id), "quantity": "48"}
+            body = {"moved_at": "2026-08-12T10:00", "carrier": "Mainfreight", "lines": [pick]}
+            with pytest.raises(OrderError, match="only has 20 bottles"):
+                dispatch(mine, org_id, order.id, body, None)
+        else:
+            read = costing_actions._qualifying_lot if locks_it == "a cost link" else partial(get_lot, for_update=True)
+            assert read(mine, org_id, lot.id).quantity == 20
+        assert mine.get(InventoryItem, lot.id).barcode == "UNSAVED"
+        mine.rollback()
+
+
+@pytest.mark.parametrize("for_update", [True, False, "a cost link"])
+def test_a_cost_never_finds_a_lot_without_a_business(contract, for_update):
+    _order, lot = contract["order"]()
+    read = costing_actions._qualifying_lot if for_update == "a cost link" else partial(get_lot, for_update=for_update)
+    with SessionLocal() as session, unscoped():
+        assert read(session, contract["org"].id, lot.id).id == lot.id
+        with pytest.raises(CostingNotFoundError):
+            read(session, None, lot.id)

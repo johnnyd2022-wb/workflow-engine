@@ -29,11 +29,13 @@ def _same(sent: Any, now: Any) -> bool:
     return type(sent) is type(now) and sent == now
 
 
-def require_as_shown(shown: Any, now: dict[str, Any], message: str) -> None:
+def require_as_shown(
+    shown: Any, now: dict[str, Any], message: str, error: type[InvoiceConflictError] = InvoiceConflictError
+) -> None:
     """Refuse (409, ``message``) when a value in ``shown`` isn't what ``now`` holds."""
     if shown is None:
         return
     if not isinstance(shown, dict) or not set(shown) <= set(now):
         raise InvoiceError(f"shown may only hold {', '.join(sorted(now))}")
     if not all(_same(value, now[name]) for name, value in shown.items()):
-        raise InvoiceConflictError(message)
+        raise error(message)

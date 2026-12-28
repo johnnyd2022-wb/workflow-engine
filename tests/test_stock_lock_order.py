@@ -37,7 +37,12 @@ def _together(db, first, second):
 
                 @event.listens_for(connection, "after_cursor_execute")
                 def _pause(conn, cursor, statement, parameters, context, executemany):
-                    if "FROM inventory_items" in statement and "FOR UPDATE" in statement and not locked.is_set():
+                    looks = "SKIP LOCKED" in statement  # the guard's own (tests/lock_order.py), not the code's
+                    if (
+                        "FROM inventory_items" in statement
+                        and "FOR UPDATE" in statement
+                        and not (looks or locked.is_set())
+                    ):
                         locked.pid = conn.connection.dbapi_connection.info.backend_pid
                         locked.set()
                         assert go_on.wait(20)

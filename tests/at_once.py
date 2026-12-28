@@ -10,14 +10,15 @@ _WAITING = text("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE :pid = ANY(pg
 
 
 def at_once(db, first, second) -> tuple:
-    """What each returned. Fails if the second neither waits nor finishes."""
+    """What each returned. Fails if the second finishes without waiting for the first's batch, or does neither."""
     engine = db.get_bind().engine
     locked, go_on, paused = threading.Event(), threading.Event(), {}
 
     def pause(conn, _cursor, statement, _parameters, _context, _many):
         if threading.get_ident() != paused.get("thread") or locked.is_set():
             return
-        if "FROM inventory_items" in statement and "FOR UPDATE" in statement:
+        # Not the look tests/lock_order.py takes first: it holds a Python lock then, which the second would wait for.
+        if "FROM inventory_items" in statement and "FOR UPDATE" in statement and "SKIP LOCKED" not in statement:
             paused["pid"] = conn.connection.dbapi_connection.info.backend_pid
             locked.set()
             assert go_on.wait(20)
@@ -37,8 +38,9 @@ def at_once(db, first, second) -> tuple:
                     assert not one.done(), f"never locked a batch: {one.result()}"
                 two = pool.submit(second)
                 for _ in range(1000):
-                    if two.done() or watch.scalar(_WAITING, {"pid": paused["pid"]}):
+                    if watch.scalar(_WAITING, {"pid": paused["pid"]}):
                         break
+                    assert not two.done(), f"it never waited for the first: {two.result()}"
                     threading.Event().wait(0.02)
                 else:
                     pytest.fail("the second request neither waited nor finished")

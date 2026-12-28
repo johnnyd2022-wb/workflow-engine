@@ -37,6 +37,7 @@ from app.features.crm.routes.crm_payloads import (
     CreateMappingInput,
     CreateTaskInput,
     CreditedSaleInput,
+    EditTaskInput,
     LineRefInput,
     NoReturnNoteInput,
     NoteInput,
@@ -44,7 +45,6 @@ from app.features.crm.routes.crm_payloads import (
     ServicePayload,
     TraceabilitySettingsInput,
     UpdateMappingInput,
-    UpdateTaskInput,
 )
 from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.crm_service import CRMService
@@ -752,7 +752,8 @@ def _bize_invoice_call(action, status: int = 200):
         body = action(BizeInvoiceService(session))
     except InvoiceError as exc:
         session.rollback()
-        return jsonify({"error": exc.message}), exc.status
+        code = getattr(exc, "code", None)
+        return jsonify({"error": exc.message, **({"code": code} if code else {})}), exc.status
     except Exception:
         session.rollback()
         raise
@@ -1415,11 +1416,13 @@ def get_task(task_id: str):
 @requires_auth
 def update_task(task_id: str):
     org_id = UUID(g.org_id)
-    data = read_json(UpdateTaskInput).model_dump(mode="json", exclude_unset=True)
+    data = read_json(EditTaskInput).model_dump(mode="json", exclude_unset=True)
     if "title" in data and data["title"] is None:
         raise InvalidInputError({"title": "This field cannot be null."})
     try:
         task = _crm_service().update_task(UUID(task_id), org_id, data)
+    except InvalidInputError:
+        raise
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     if not task:

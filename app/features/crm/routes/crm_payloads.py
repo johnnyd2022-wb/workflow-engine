@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import ConfigDict, Field, JsonValue, StrictBool, StringConstraints
 
+from app.core.utils.seen_edits import SeenFields
 from app.utils.request_validation import CleanName, JsonInput
 
 NoteText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=20_000, pattern=r"^[^\x00]*$")]
@@ -50,6 +51,11 @@ class UpdateTaskInput(JsonInput):
     contact_id: OptionalId = None
     assigned_to_user_id: OptionalId = None
     due_date: date | None = None
+
+
+class EditTaskInput(UpdateTaskInput):
+    board_lane_id: OptionalId = None
+    seen: SeenFields | None = None
 
 
 class CreateTaskInput(UpdateTaskInput):

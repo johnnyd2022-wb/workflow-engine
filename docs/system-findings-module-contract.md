@@ -17,7 +17,8 @@ banner and Notifications, it may put these JSON-safe keys in `CheckResult.data`:
 ```python
 {
     "system_finding": {
-        "category": "Human-readable module category",
+        "category": "Human-readable module category",  # what the health bar says: always give one
+        "area": "Food safety",                 # optional: where Notifications and Home file its alerts
         "action": {"href": "/internal/path", "label": "Open workspace"},
         "details": [
             {
@@ -34,6 +35,7 @@ banner and Notifications, it may put these JSON-safe keys in `CheckResult.data`:
             "title": "One clear action",
             "description": "The useful context for an operator.",
             "due_date": "2026-09-12",                  # optional ISO date/datetime
+            "area": "Food safety",                     # optional, else the finding's area, then its category
             "href": "/internal/path/to/action",        # optional
             "action_label": "Open action",             # optional
         },

@@ -257,7 +257,8 @@ def test_leaving_the_2fa_step_ends_the_half_finished_sign_in(page: Page, app_url
     assert not re.search(r"/(core/)?dashboard", page.url), "signed in after cancelling"
 
 
-def test_a_new_sign_in_after_leaving_the_2fa_step_stays_signed_in(page: Page, app_url: str, fresh_user):
+@pytest.mark.parametrize("dismiss_early", [False, True], ids=["challenge", "password-in-flight"])
+def test_a_new_sign_in_after_leaving_the_2fa_step_stays_signed_in(page: Page, app_url: str, fresh_user, dismiss_early):
     """Cancelling clears the session cookie. It must not clear the one a sign-in straight after it gets."""
     first, second = fresh_user(), fresh_user()
     login_through_ui(page, first["email"], first["password"])
@@ -271,21 +272,55 @@ def test_a_new_sign_in_after_leaving_the_2fa_step_stays_signed_in(page: Page, ap
     page.get_by_role("button", name="Sign In").first.click()
     page.locator("#login-email").fill(first["email"])
     page.locator("#login-password").fill(first["password"])
-    page.locator("#login-submit-btn").click()
-    expect(page.locator("#login-2fa-section")).to_be_visible()
+    delayed = []
+    if dismiss_early:
+        page.route("**/auth/login", lambda route: delayed.append(route), times=1)
+    with page.expect_request("**/auth/login"):
+        page.locator("#login-submit-btn").click()
+    if not dismiss_early:
+        expect(page.locator("#login-2fa-section")).to_be_visible()
 
-    # The cancel is still on its way when the next person signs in.
+    # The cancel is still on its way when the next person signs in. A sign-in dismissed before its answer
+    # came may have got further than a challenge, so it ends with a logout.
+    ends = "**/auth/logout" if dismiss_early else "**/auth/2fa/cancel"
     held, sign_ins = [], []
-    page.route("**/auth/2fa/cancel", lambda route: held.append(route))
+    page.route(ends, lambda route: held.append(route))
     page.on("request", lambda r: sign_ins.append(r.url) if r.url.endswith("/auth/login") else None)
     page.keyboard.press("Escape")
     page.get_by_role("button", name="Sign In").first.click()
     page.locator("#login-email").fill(second["email"])
     page.locator("#login-password").fill(second["password"])
     page.locator("#login-submit-btn").click()
+    if dismiss_early:
+        assert not sign_ins
+        with page.expect_request(ends, timeout=5000):
+            delayed[0].continue_()
+        expect(page.locator("#login-2fa-section")).to_be_hidden()
     page.wait_for_timeout(500)
     assert len(held) == 1 and sign_ins == [], "the new sign-in didn't wait for the cancel"
     held[0].continue_()
     page.wait_for_url(re.compile(r"/(core/)?dashboard"), timeout=15_000)
     assert page.goto("/core/settings").ok
     assert "/core/settings" in page.url, "the late cancel signed the new person out"
+
+
+def test_leaving_before_a_sign_in_succeeds_ends_its_session(page: Page, fresh_user):
+    """No code to wait for: the server signs the person in at once, after they closed the form. Left alone, the
+    page looks signed out while the next person at this browser can open their account."""
+    user = fresh_user()
+    page.goto("/")
+    page.get_by_role("button", name="Sign In").first.click()
+    page.locator("#login-email").fill(user["email"])
+    page.locator("#login-password").fill(user["password"])
+    delayed = []
+    page.route("**/auth/login", lambda route: delayed.append(route), times=1)
+    with page.expect_request("**/auth/login"):
+        page.locator("#login-submit-btn").click()
+    page.keyboard.press("Escape")
+    expect(page.locator("#loginModal")).to_be_hidden()
+    with page.expect_response("**/auth/login") as login, page.expect_response("**/auth/logout", timeout=5000) as logout:
+        delayed[0].continue_()
+    assert login.value.ok and logout.value.ok
+    assert page.request.get("/auth/me").json()["user"] is None
+    page.goto("/dashboard")
+    assert not re.search(r"/(core/)?dashboard", page.url), "the closed sign-in still opens their account"

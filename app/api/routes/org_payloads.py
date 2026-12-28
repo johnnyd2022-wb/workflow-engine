@@ -32,13 +32,28 @@ class CreateUserInput(JsonInput):
     access_expires_at: EndDateText | None = None
 
 
+class SeenPersonInput(JsonInput):
+    role: Annotated[str, StringConstraints(max_length=64)]
+
+
 class UpdateUserInput(JsonInput):
     role: RoleChoice = UserRole.MEMBER.value
     is_active: bool | None = None
     access_expires_at: EndDateText | None = None
+    seen: SeenPersonInput | None = None
 
 
-class UpdateRoleInput(JsonInput):
+class SeenRoleInput(JsonInput):
+    """What the role form showed when it opened (``app/core/security/role_edits.py``)."""
+
+    name: Annotated[str, StringConstraints(max_length=100)] | None = None
+    description: Annotated[str, StringConstraints(max_length=500)] | None = None
+    permissions: Annotated[list[Annotated[str, StringConstraints(max_length=100)]], Field(max_length=250)] | None = None
+    site_access_mode: Literal["all", "selected"] | None = None
+    site_ids: Annotated[list[SiteId], Field(max_length=250)] | None = None
+
+
+class RoleInput(JsonInput):
     name: RoleName | None = None
     description: Annotated[CleanText, StringConstraints(max_length=500)] | None = None
     permissions: Annotated[list[Permission], Field(max_length=len(PERMISSIONS))] | None = None
@@ -46,6 +61,10 @@ class UpdateRoleInput(JsonInput):
     site_ids: Annotated[list[SiteId], Field(max_length=250)] = Field(default_factory=list)
 
 
-class CreateRoleInput(UpdateRoleInput):
+class UpdateRoleInput(RoleInput):
+    seen: SeenRoleInput | None = None
+
+
+class CreateRoleInput(RoleInput):
     name: RoleName
     base_role: UserRole

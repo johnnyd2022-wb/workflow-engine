@@ -11,7 +11,7 @@
     if (method !== 'GET') headers['X-CSRFToken'] = csrf();
     var res = await fetch(url, { method: method, credentials: 'include', headers: headers, body: body === undefined ? undefined : JSON.stringify(body) });
     var data = {}; try { data = await res.json(); } catch (_) {}
-    if (!res.ok) { var err = new Error(data.error || ('Request failed (' + res.status + ')')); err.status = res.status; err.data = data; throw err; }
+    if (!res.ok) { var err = new Error(data.error || ('Request failed (' + res.status + ')')); err.status = res.status; err.data = err.body = data; throw err; }
     return data;
   }
 
