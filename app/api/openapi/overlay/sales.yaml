@@ -162,6 +162,13 @@ schemas:
       invoice_date: {type: string, format: date, description: "Default today."}
       due_date: {type: [string, "null"], format: date, description: "Default from the customer's or the organisation's terms."}
       reference: {type: [string, "null"], maxLength: 255}
+      seen:
+        type: object
+        description: "Edit only: the invoice as the page showed it. If either has changed since, nothing is saved (409, `changed_elsewhere`)."
+        additionalProperties: false
+        properties:
+          updated_at: {type: string, format: date-time}
+          gst_registered: {type: boolean, description: "For a draft, whose GST follows the invoice settings."}
       line_items:
         type: array
         items:
@@ -173,6 +180,7 @@ schemas:
             unit_amount: {type: [number, string], description: "Ex GST, up to 4 decimal places."}
             gst: {type: boolean, description: "true adds 15% GST; false adds none. Left out, a kept line keeps its GST and a new line adds GST."}
             product_mapping_id: {type: [string, "null"], format: uuid, description: "The product whose stock the line takes; omit for a free-text line."}
+            no_product: {type: boolean, description: "true: the line takes no stock, even if its invoice item has a product. Not with product_mapping_id."}
             invoice_item_id: {type: string, format: uuid, description: "Pick the line from an invoice item: a new line takes the item's description, price, GST and product for what it leaves out; a kept line still naming its item keeps what it was saved with."}
   SiteQuestion:
     type: object

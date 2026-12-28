@@ -289,7 +289,9 @@ class BizeInvoiceService:
         (``invoice``), a kept line (its ``id``) still naming the item it was saved with takes those
         blanks, and its code, from its saved row instead: the catalog fills only a new line or an
         item change, so editing the item never rewrites a line already on an invoice. A kept line
-        that leaves ``gst`` out keeps the GST it was saved with."""
+        that leaves ``gst`` out keeps the GST it was saved with. ``no_product`` says a line takes no stock
+        on purpose, so its item's product isn't filled in: a saved line put back after somebody removed it
+        mustn't start taking stock because the item has been linked since."""
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
@@ -298,6 +300,10 @@ class BizeInvoiceService:
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 raise InvoiceError(f"line_items[{idx}] must be an object")
+            if not isinstance(row.get("no_product", False), bool) or (
+                row.get("no_product") and row.get("product_mapping_id")
+            ):
+                raise InvoiceError(f"line_items[{idx}].no_product must be true or false, and true only without a product")
         saved = {row.id: row for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
         items = self._items(org_id, rows, saved)
         wanted_ids = set()
@@ -326,6 +332,8 @@ class BizeInvoiceService:
                     codes[idx] = item.code
                 row = {**row}
                 for key, value in defaults.items():
+                    if key == "product_mapping_id" and row.get("no_product"):
+                        continue
                     if row.get(key) in (None, ""):
                         row[key] = value
             elif prior is not None and row.get("gst") is None:
@@ -579,7 +587,7 @@ class BizeInvoiceService:
         approved invoice the lines whose product or quantity changed, and lines removed, give their
         stock back and are matched again, under the org's sync lock as approving is. Editing an approved
         invoice moves stock, so it needs ``can_approve`` (founder, 2026-12-22). ``seen`` is
-        ``{updated_at}`` of the invoice the page was editing: if it has changed since, nothing is saved."""
+        ``{updated_at, gst_registered}`` as the page showed them: if either has changed since, nothing is saved."""
         from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService, require_held
         from app.features.crm.services.shown import require_as_shown
@@ -596,7 +604,13 @@ class BizeInvoiceService:
         if (invoice.status == "AUTHORISED") != approved:
             raise InvoiceChangedError("This invoice changed while you were editing it. Reload it and try again.")
         if "seen" in data:  # what the page showed when Edit was pressed: a save can't undo what it never showed
-            require_as_shown(data["seen"], {"updated_at": invoice.updated_at}, self.CHANGED, InvoiceChangedError)
+            seen = data["seen"]
+            if isinstance(seen, dict) and "gst_registered" in seen:
+                # It decides the total the person saw, and a draft follows the settings.
+                seen = dict(seen)
+                was, now = seen.pop("gst_registered"), self._gst_registered(org_id, invoice) is not False
+                require_as_shown({"gst_registered": was}, {"gst_registered": now}, self.GST_CHANGED, InvoiceChangedError)
+            require_as_shown(seen, {"updated_at": invoice.updated_at}, self.CHANGED, InvoiceChangedError)
         credited = approved and self._has_active_credit(invoice)
         if "contact_id" in data:
             new_contact = _uuid(data.get("contact_id"), "contact_id")
@@ -692,6 +706,7 @@ class BizeInvoiceService:
     )
 
     CHANGED = "Someone changed this invoice while you had it open. Nothing was saved."
+    GST_CHANGED = "Your GST registration changed while you had this invoice open. Nothing was saved."
 
     def _has_active_credit(self, invoice: XeroInvoice) -> bool:
         from app.features.crm.services.bize_credit_notes import has_active_credit

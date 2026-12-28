@@ -68,11 +68,11 @@ const SAVED = {
   line_items: [{ id: 'l1', description: 'Gin', quantity: 2, unit_amount: 10, tax_type: 'OUTPUT2' }],
 };
 
-async function editing(now, extra = {}) {
+async function editing(now, extra = {}, gst = { registered: true }) {
   const sent = [];
   const refuse = Object.assign(new Error('Someone changed it.'), { status: 409, body: { code: 'changed_elsewhere' } });
   const made = sheet({
-    getInvoice: async () => ({ invoice: now }), getInvoiceSettings: async () => ({ settings: { gst_registered: true } }),
+    getInvoice: async () => ({ invoice: now }), getInvoiceSettings: async () => ({ settings: { gst_registered: gst.registered } }),
     getInvoiceDestination: async () => ({}), getInvoiceItems: async () => ({ items: [] }),
     updateInvoice: async (id, body) => {
       sent.push(JSON.parse(JSON.stringify(body)));
@@ -89,7 +89,7 @@ test('an edit sends only the parts that changed, and the invoice it was made on'
   const { s, sent } = await editing(SAVED);
   s.form.reference = 'PO 2';
   await s.save();
-  assert.deepEqual(sent, [{ reference: 'PO 2', seen: { updated_at: 't1' } }]);
+  assert.deepEqual(sent, [{ reference: 'PO 2', seen: { updated_at: 't1', gst_registered: true } }]);
   assert.equal(s.mode, 'view');
   await s.startEdit();
   await s.save();
@@ -107,7 +107,7 @@ test('changes to different parts are both kept, once the person has seen theirs'
   assert.deepEqual([s.form.reference, s.form.lines[0].quantity, s.total], ['PO 2', '5', 57.5]);
   assert.equal(s.isDirty, true);
   await s.save();
-  assert.deepEqual(sent[1], { reference: 'PO 2', seen: { updated_at: 't2' } });
+  assert.deepEqual(sent[1], { reference: 'PO 2', seen: { updated_at: 't2', gst_registered: true } });
 });
 
 test('lines changed by both are said with their total, and a line they removed is sent as a new one', async () => {
@@ -124,6 +124,65 @@ test('lines changed by both are said with their total, and a line they removed i
   await s.save();
   assert.deepEqual(Object.keys(sent[1]), ['line_items', 'seen']);
   assert.equal(sent[1].line_items[0].id, undefined);
+});
+
+test('a saved line with an item and no product says so, also when it is put back as a new line', async () => {
+  const line = { ...SAVED.line_items[0], invoice_item_id: 'item', product_mapping_id: null };
+  const now = { ...SAVED, updated_at: 't2', line_items: [{ ...SAVED.line_items[0], id: 'other', description: 'Freight' }] };
+  const { s, sent } = await editing(now, { invoice: { ...SAVED, line_items: [line] } });
+  const item = { id: 'item', code: 'GIN', description: 'Gin', unit_price: 10, product_mapping_id: 'linked since' };
+  s.form.lines[0].quantity = '3';
+  await s.save();
+  await s.save();
+  const [back] = sent[1].line_items;
+  assert.deepEqual([back.id, back.invoice_item_id, back.product_mapping_id, back.no_product], [undefined, 'item', null, true]);
+  await s.startEdit();
+  s.items = [item];
+  await s.pickItem(s.form.lines[0], 'item');
+  const [picked] = JSON.parse(JSON.stringify(s.payload())).line_items;
+  assert.deepEqual([picked.product_mapping_id, picked.no_product], ['linked since', undefined], 'choosing the item is a fresh choice');
+});
+
+test('what is typed while the invoice loads again is kept', async () => {
+  const { s, sent, context } = await editing({ ...SAVED, updated_at: 't2' });
+  let answer;
+  context.CRMAPI.getInvoice = () => new Promise((resolve) => { answer = resolve; });
+  s.form.reference = 'PO 2';
+  const saving = s.save();
+  while (!answer) await new Promise((resolve) => setImmediate(resolve));
+  s.form.reference = 'PO 23';
+  s.form.due_date = '2026-12-31';
+  s.form.lines[0].quantity = '4';
+  answer({ invoice: { ...SAVED, updated_at: 't2' } });
+  await saving;
+  assert.deepEqual([s.form.reference, s.form.due_date, s.form.lines[0].quantity], ['PO 23', '2026-12-31', '4']);
+  await s.save();
+  assert.deepEqual([sent[1].reference, sent[1].due_date, sent[1].line_items[0].quantity], ['PO 23', '2026-12-31', '4']);
+});
+
+test('the total saved is the one on screen after GST registration changed', async () => {
+  const draft = { ...SAVED, total: 23, total_tax: 3 };
+  const off = await editing(draft, { invoice: draft }, { registered: false });
+  assert.equal(off.s.total, 20);
+  off.s.form.reference = 'PO 2';
+  await off.s.save();
+  assert.deepEqual([Object.keys(off.sent[0]), off.sent[0].seen], [['reference', 'line_items', 'seen'], { updated_at: 't1', gst_registered: false }]);
+
+  // Changed after the form opened: the server refuses, and the form shows the new total before saving again.
+  const gst = { registered: true };
+  const later = await editing(draft, { invoice: draft }, gst);
+  const save = later.context.CRMAPI.updateInvoice;
+  later.context.CRMAPI.updateInvoice = async (id, body) => {
+    if (body.seen.gst_registered !== gst.registered) throw Object.assign(new Error('Refused.'), { body: { code: 'changed_elsewhere' } });
+    return save(id, body);
+  };
+  gst.registered = false;
+  later.s.form.reference = 'PO 2';
+  await later.s.save();
+  assert.equal(later.s.error, 'Your GST registration changed while you had it open. Nothing was saved. You are no longer GST registered, '
+    + 'so this invoice comes to $20.00. What you typed is still here. Check the invoice, then save again.');
+  await later.s.save();
+  assert.deepEqual(Object.keys(later.sent[0]), ['reference', 'line_items', 'seen']);
 });
 
 test('an invoice that can no longer be edited goes back to being shown', async () => {

@@ -63,6 +63,7 @@ def db():
 def _drop_org(db, org_id):
     db.rollback()
     from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
+    from app.features.crm.models.sales_invoice_item import SalesInvoiceItem
     from app.features.crm.models.sales_return import SalesReturn
 
     db.query(ApiIdempotencyKey).filter(ApiIdempotencyKey.org_id == org_id).delete(synchronize_session=False)
@@ -71,6 +72,7 @@ def _drop_org(db, org_id):
     db.query(InventoryMovement).filter(InventoryMovement.org_id == org_id).delete(synchronize_session=False)
     db.query(EntityEvent).filter(EntityEvent.org_id == org_id).delete(synchronize_session=False)
     db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id).delete(synchronize_session=False)
+    db.query(SalesInvoiceItem).filter(SalesInvoiceItem.org_id == org_id).delete(synchronize_session=False)
     db.query(InventoryItem).filter(InventoryItem.org_id == org_id).delete(synchronize_session=False)
     db.query(ProductMapping).filter(ProductMapping.org_id == org_id).delete(synchronize_session=False)
     db.commit()
@@ -285,6 +287,60 @@ def test_an_edit_from_an_old_page_is_refused_and_changes_nothing(db, shop):
         ["line_items"],
         ["reference"],
     ]
+
+
+def test_a_line_put_back_does_not_start_taking_stock_because_its_item_was_linked_since(db, shop):
+    """Codex on !1080: A's page has a line whose item takes no stock, B removes the line and links the item, A saves."""
+    item = shop.client.post(
+        "/api/crm/invoice-items",
+        json={"code": "TASTE", "description": "Tasting", "unit_price": "10.00", "gst": True},
+        headers={"Idempotency-Key": str(uuid4())},
+    ).get_json()["item"]
+    mine = {"invoice_item_id": item["id"], "description": "Tasting", "quantity": 2, "unit_amount": "10.00", "gst": True}
+    draft = _draft(shop, lines=[mine])
+    url = f"/api/crm/invoices/{draft['id']}"
+    linked = shop.client.patch(
+        f"/api/crm/invoice-items/{item['id']}", json={"product": {"product_mapping_id": str(shop.mapping.id)}}
+    )
+    assert linked.get_json()["item"]["product_mapping_id"] == str(shop.mapping.id)
+    left = _stock(db, shop)
+
+    back = {**mine, "product_mapping_id": None, "no_product": True}
+    saved = shop.client.patch(url, json={"line_items": [back], "seen": _seen(shop, draft)})
+    assert saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["invoice"]["line_items"][0]["product_mapping_id"] is None
+    assert shop.client.post(f"{url}/approve", json={}).status_code == 200
+    assert (_stock(db, shop), _allocations(db, shop.org_id)) == (left, [])
+
+    for wrong in ({"no_product": "yes"}, {"no_product": True, "product_mapping_id": str(shop.mapping.id)}):
+        assert shop.client.patch(url, json={"line_items": [{**mine, **wrong}]}).status_code == 400
+    assert _draft(shop, lines=[mine])["line_items"][0]["product_mapping_id"] == str(shop.mapping.id), "a new line"
+
+
+def test_an_edit_is_refused_when_gst_registration_changed_since_the_page_showed_its_total(db, shop):
+    draft = _draft(shop, lines=[_line(shop, quantity=10)])
+    url = f"/api/crm/invoices/{draft['id']}"
+    before = shop.client.get(url).get_json()
+    assert before["invoice"]["total"] == 115
+    seen = _seen(shop, draft)
+    settings = db.query(SalesInvoiceSettings).filter_by(org_id=shop.org_id).one()
+    settings.gst_registered, settings.gst_number = False, None
+    db.commit()
+
+    lines = [{**_line(shop, quantity=10), "id": draft["line_items"][0]["id"], "gst": True}]
+    edit = {"reference": "PO 9", "line_items": lines}
+    refused = shop.client.patch(url, json={**edit, "seen": {**seen, "gst_registered": True}})
+    assert (refused.status_code, refused.get_json()) == (
+        409,
+        {
+            "error": "Your GST registration changed while you had this invoice open. Nothing was saved.",
+            "code": "changed_elsewhere",
+        },
+    )
+    assert shop.client.get(url).get_json() == before
+    saved = shop.client.patch(url, json={**edit, "seen": {**seen, "gst_registered": False}})
+    assert saved.status_code == 200, saved.get_json()
+    assert (saved.get_json()["invoice"]["total"], saved.get_json()["invoice"]["reference"]) == (100, "PO 9")
 
 
 def test_an_old_draft_page_cannot_move_the_stock_of_an_invoice_approved_since(db, shop):

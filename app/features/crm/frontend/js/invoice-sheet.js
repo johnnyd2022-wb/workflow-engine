@@ -78,6 +78,7 @@ function invoiceDate(value) {
 function newInvoiceLine(values = {}) {
   return {
     key: crypto.randomUUID(), id: null, item_id: '', product_mapping_id: null,
+    no_product: false,     // the saved line has an item and takes no stock: say so, or the item's product is filled in
     description: '', quantity: '1', unit_amount: '', gst: true, last_price: null, last_date: '',
     ...values,
   };
@@ -567,7 +568,8 @@ function crmInvoiceSheet() {
         customer: { id: inv.contact_id, name: inv.contact_name },
         invoice_date: inv.date || '', due_date: inv.due_date || '', reference: inv.reference || '',
         lines: (inv.line_items || []).map((l) => newInvoiceLine({
-          id: l.id, item_id: l.invoice_item_id || '', product_mapping_id: l.product_mapping_id, description: l.description || '',
+          id: l.id, item_id: l.invoice_item_id || '', product_mapping_id: l.product_mapping_id,
+          no_product: Boolean(l.invoice_item_id && !l.product_mapping_id), description: l.description || '',
           quantity: String(l.quantity ?? ''), unit_amount: String(l.unit_amount ?? ''), gst: l.tax_type !== 'NONE',
         })),
       };
@@ -585,8 +587,9 @@ function crmInvoiceSheet() {
     // Someone saved this invoice while it was being edited. The form takes on what they changed, keeps what was
     // changed here, and says both, so that saving again is a choice.
     async takeOnTheirChanges() {
-      const [mine, before, wasDraft] = [this.payload(), editing, this.isDraft];
+      const [before, wasDraft, hadGst] = [editing, this.isDraft, this.gstRegistered];
       if (!(await this.reload())) return '';
+      const mine = this.payload(); // read now: the form could still be typed in while the invoice loaded
       if (!this.canEdit) {
         this.mode = 'view';
         return `This invoice is now ${this.statusWords(this.invoice).toLowerCase()}, so your changes weren’t saved.`;
@@ -605,7 +608,10 @@ function crmInvoiceSheet() {
         const saved = this.form.lines.map((line) => line.id);
         this.form.lines = typed.lines.map((line) => (saved.includes(line.id) ? line : { ...line, id: null }));
       }
-      const words = [`Someone changed ${theirs.length ? `the ${invoicePartWords(theirs)}` : 'this invoice'} while you had it open. Nothing was saved.`];
+      const gstMoved = wasDraft && this.isDraft && hadGst !== this.gstRegistered;
+      const what = theirs.length || !gstMoved ? `Someone changed ${theirs.length ? `the ${invoicePartWords(theirs)}` : 'this invoice'}` : 'Your GST registration changed';
+      const words = [`${what} while you had it open. Nothing was saved.`];
+      if (gstMoved) words.push(`You ${this.gstRegistered ? 'are now' : 'are no longer'} GST registered, so this invoice comes to ${this.money(this.total, this.formCurrency)}.`);
       if (both.includes('line_items')) words.push(`Their lines come to ${this.money(this.invoice.total, this.invoice.currency_code)}.`);
       if (wasDraft && !this.isDraft) words.push('It has been approved too, so changing its lines moves stock.');
       words.push(both.length ? `Save again to use your ${invoicePartWords(both)}, or cancel to keep theirs.` : 'What you typed is still here. Check the invoice, then save again.');
@@ -658,6 +664,7 @@ function crmInvoiceSheet() {
       line.last_price = null;
       const item = this.items.find((it) => it.id === itemId);
       line.product_mapping_id = item ? item.product_mapping_id || null : null;
+      line.no_product = false;
       if (!item) return;
       line.description = item.description;
       line.unit_amount = String(item.unit_price ?? '');
@@ -877,6 +884,7 @@ function crmInvoiceSheet() {
           ...(l.id ? { id: l.id } : {}),
           invoice_item_id: l.item_id || null,
           product_mapping_id: l.product_mapping_id || null,
+          ...(l.no_product ? { no_product: true } : {}),
           description: l.description.trim(),
           quantity: String(l.quantity),
           unit_amount: String(l.unit_amount),
@@ -897,8 +905,10 @@ function crmInvoiceSheet() {
       if (this.invoice) {
         const parts = invoicePartsChanged(editing, this.payload());
         if (!parts.length) { this.mode = 'view'; return; }
+        // The total on screen has no GST, and the saved lines still charge it: save the lines too, so it is what's saved.
+        if (this.isDraft && !this.gstRegistered && Number(this.invoice.total_tax) > 0 && !parts.includes('line_items')) parts.push('line_items');
         changes = Object.fromEntries(parts.map((part) => [part, this.payload()[part]]));
-        changes.seen = { updated_at: this.invoice.updated_at };
+        changes.seen = { updated_at: this.invoice.updated_at, ...(this.isDraft ? { gst_registered: this.gstRegistered } : {}) };
       }
       this.saving = true;
       try {
