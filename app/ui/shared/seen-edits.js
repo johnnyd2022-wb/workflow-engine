@@ -12,6 +12,7 @@
      });
      out.late        the form was closed or opened again meanwhile, so leave whatever is on screen alone
      out.saved       what send() answered      out.unchanged   nothing to save, nothing sent
+     out.answer      what the server said with a refusal
      out.error       words for the form        out.now         the record as it is now, if that is why it was refused
    After a refusal `shown` holds what is saved now, so saving again goes through.
    base_spa.html loads this with every page change too, so a tab open since before it existed has it. */
@@ -59,7 +60,7 @@
         var saved = await edit.send(body);
         return { late: late(), saved: saved };
       } catch (err) {
-        var out = { late: late(), now: this.now(err), error: (err && err.message) || 'Could not save. Try again.' };
+        var out = { late: late(), now: this.now(err), answer: err && err.body, error: (err && err.message) || 'Could not save. Try again.' };
         // Its form has gone, so nothing else would say that what they typed was not saved.
         if (out.late && window.showNotification) {
           window.showNotification('error', (edit.name ? '“' + edit.name + '”' : 'Your last change') + ' was not saved', out.error);

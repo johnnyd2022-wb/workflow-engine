@@ -10,6 +10,8 @@ import pytest
 from playwright.sync_api import expect
 
 from app.core.db.models.org_role import OrgRole
+from app.core.db.models.org_role_site import OrgRoleSite
+from app.core.db.models.site import Site
 from app.core.db.models.user import User, UserRole
 from tests.e2e.test_crm_contact_sync_ui import client, sales_page  # noqa: F401 -- fixture re-export
 from tests.factories import UserFactory
@@ -168,3 +170,192 @@ def test_the_page_fits_without_sideways_scroll(sales_page, cellar, width):  # no
     _open(sales_page, width=width)
     assert sales_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     expect(sales_page.locator("#people .pp-person")).to_have_count(1)
+
+
+# --- answers that come late, and lists that moved on (review of !1075) ---------------------------
+
+BATCHES = "See workflows, batches, steps and production history"
+
+
+@pytest.fixture()
+def bar(db, org):  # noqa: F811
+    role = OrgRole(
+        org_id=org.id, name="Bar team", base_role="sales", permissions=["inventory.view"], site_access_mode="all"
+    )
+    db.add(role)
+    db.commit()
+    return role
+
+
+@pytest.fixture()
+def give_site(cellar, db, org):  # noqa: F811
+    def give(name):
+        site = Site(org_id=org.id, name=name)
+        db.add(site)
+        db.flush()
+        db.add(OrgRoleSite(org_id=org.id, role_id=cellar.id, site_id=site.id))
+        db.commit()
+        return str(site.id)
+
+    yield give
+    db.rollback()
+    for model in (OrgRoleSite, OrgRole, Site):
+        db.query(model).filter(model.org_id == org.id).delete(synchronize_session=False)
+    db.commit()
+
+
+def _hold(page, url, method):
+    """Hold back the first such request. Returns what lets it go and waits for the page to have the answer."""
+    held = []
+
+    def answer(route):
+        if route.request.method == method and not held:
+            held.append(route)
+        else:
+            route.fallback()
+
+    page.route(url, answer)
+
+    def let_go():
+        with page.expect_response(lambda response: response.request == held[0].request) as response:
+            held[0].fallback()
+        page.wait_for_timeout(300)
+        return response.value.status
+
+    return let_go
+
+
+def test_a_site_added_meanwhile_is_not_dropped_by_the_retry(sales_page, cellar, give_site, db):  # noqa: F811
+    cellar.site_access_mode = "selected"
+    old = give_site("Old shed")
+    dialog = _edit_cellar(sales_page)
+    wanted = sorted([old, give_site("New shed")])  # another admin adds a site and gives it to the role
+
+    dialog.get_by_label(BATCHES).check()
+    dialog.get_by_role("button", name="Save role").click()
+    expect(dialog.locator("[data-role-error]")).to_contain_text("Its site access is different.")
+    expect(dialog.get_by_label("New shed")).to_be_checked()
+    dialog.get_by_label(BATCHES).check()
+    dialog.get_by_role("button", name="Save role").click()
+
+    expect(dialog).to_be_hidden()
+    db.expire_all()
+    granted = db.query(OrgRoleSite.site_id).filter(OrgRoleSite.role_id == cellar.id)
+    assert sorted(str(site_id) for (site_id,) in granted) == wanted
+
+
+def test_a_role_made_and_given_meanwhile_shows_by_name(sales_page, db, org):  # noqa: F811
+    person = db.get(User, UserFactory(org_id=org.id, role=UserRole.PRODUCTION, first_name="Rua", last_name="Hill").id)
+    db.commit()
+    _open(sales_page)
+    select = sales_page.get_by_label("Role for Rua Hill")
+    role = OrgRole(
+        org_id=org.id, name="Tour guide", base_role="sales", permissions=["sales.view"], site_access_mode="all"
+    )
+    db.add(role)
+    db.flush()
+    person.role, person.custom_role_id = UserRole.SALES, role.id
+    db.commit()
+
+    select.select_option("member")
+
+    expect(select.locator("option:checked")).to_have_text("Tour guide")
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Choose again")
+    select.select_option("member")
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Rua Hill is now Staff")
+
+
+def test_a_role_that_cannot_be_looked_up_is_never_shown_as_another(sales_page, db, org):  # noqa: F811
+    person = db.get(User, UserFactory(org_id=org.id, role=UserRole.PRODUCTION, first_name="Rua", last_name="Hill").id)
+    db.commit()
+    _open(sales_page)
+    select = sales_page.get_by_label("Role for Rua Hill")
+    role = OrgRole(
+        org_id=org.id, name="Tour guide", base_role="sales", permissions=["sales.view"], site_access_mode="all"
+    )
+    db.add(role)
+    db.flush()
+    person.role, person.custom_role_id = UserRole.SALES, role.id
+    db.commit()
+    sales_page.route("**/org/roles", lambda route: route.fulfill(status=503, json={"error": "Down"}))
+
+    select.select_option("member")
+
+    expect(select.locator("option:checked")).to_have_text("A newer role: reload")
+    expect(select).to_be_disabled()
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Reload the page before changing it.")
+
+
+def test_a_late_refusal_for_one_role_leaves_the_next_one_alone(sales_page, cellar, bar, db):  # noqa: F811
+    cellar.permissions = ["inventory.view", "sales.view"]
+    db.commit()
+    dialog = _edit_cellar(sales_page)
+    cellar.permissions = ["sales.view"]
+    db.commit()
+    let_go = _hold(sales_page, f"**/org/roles/{cellar.id}", "PATCH")
+    dialog.get_by_label(BATCHES).check()
+    dialog.get_by_role("button", name="Save role").click()
+    sales_page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    other = sales_page.get_by_role("dialog", name="Edit Bar team")
+
+    def shows_the_bar_team():
+        expect(other.get_by_label("Name")).to_have_value("Bar team")
+        expect(other.get_by_label(STOCK)).to_be_checked()
+        expect(other.get_by_label(SALES)).not_to_be_checked()
+        expect(other.locator("[data-role-error]")).to_be_hidden()
+
+    sales_page.get_by_role("button", name="Edit Bar team").click()
+    assert let_go() == 409
+    shows_the_bar_team()
+    expect(sales_page.locator("#notification-modal")).to_contain_text("“Cellar door” was not saved")
+    other.get_by_role("button", name="Cancel").click()
+    sales_page.get_by_role("button", name="Edit Bar team").click()
+    shows_the_bar_team()
+    other.get_by_label("Name").fill("Bar crew")
+    other.get_by_role("button", name="Save role").click()
+    expect(other).to_be_hidden()
+    db.expire_all()
+    assert (bar.name, bar.permissions, cellar.permissions) == ("Bar crew", ["inventory.view"], ["sales.view"])
+
+
+@pytest.mark.parametrize("action", ["save", "delete"])
+def test_a_late_success_does_not_close_the_next_role(sales_page, cellar, bar, action):  # noqa: F811
+    dialog = _edit_cellar(sales_page)
+    let_go = _hold(sales_page, f"**/org/roles/{cellar.id}", "PATCH" if action == "save" else "DELETE")
+    if action == "save":
+        dialog.get_by_label("Name").fill("Cellar team")
+        dialog.get_by_role("button", name="Save role").click()
+    else:
+        dialog.locator("[data-role-delete]").click()
+        dialog.locator("[data-role-delete]").click()
+    sales_page.keyboard.press("Escape")
+    sales_page.get_by_role("button", name="Edit Bar team").click()
+    other = sales_page.get_by_role("dialog", name="Edit Bar team")
+    other.get_by_label("Name").fill("Bar crew")
+
+    assert let_go() == 200
+
+    expect(other).to_be_visible()
+    expect(other.get_by_label("Name")).to_have_value("Bar crew")
+    said = "Cellar team saved." if action == "save" else "Cellar door deleted."
+    expect(sales_page.locator("[data-people-message]")).to_have_text(said)
+    expect(sales_page.locator("#roles")).not_to_contain_text("Cellar door")
+
+
+def test_a_late_invite_does_not_replace_the_next_one_being_typed(sales_page):  # noqa: F811
+    _open(sales_page)
+    dialog = sales_page.locator("[data-people-dialog]")
+    let_go = _hold(sales_page, "**/org/users", "POST")
+    sales_page.locator("[data-people-add]").click()
+    dialog.locator("#people-email").fill("first@example.test")
+    dialog.locator("[data-people-form] button[type=submit]").click()
+    sales_page.keyboard.press("Escape")
+    sales_page.locator("[data-people-add]").click()
+    dialog.locator("#people-email").fill("second@example.test")
+
+    assert let_go() == 201
+
+    expect(dialog.locator("#people-email")).to_be_visible()
+    expect(dialog.locator("#people-email")).to_have_value("second@example.test")
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Invite created for first@example.test.")
