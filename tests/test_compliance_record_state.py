@@ -16,7 +16,7 @@ from app.features.compliant.record_state import settle
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401
 
 TODAY = date(2026, 12, 28)
-PAST, AHEAD = TODAY - timedelta(days=1), TODAY + timedelta(days=90)
+PAST, AHEAD = date(2026, 12, 27), date(2027, 3, 28)
 NP3 = "np3-food-control"
 NP3_AUDIT = "/api/compliant/np3-audit"
 RECORDS = "/api/compliant/records"

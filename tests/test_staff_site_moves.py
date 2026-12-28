@@ -25,6 +25,7 @@ from app.features.compliant.models.compliance_profile import ComplianceProfile
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.modules.nz_alcohol import premises
 from app.features.inventory.site_places import BOUNDARY, NOT_HERE
+from tests.at_once import at_once
 from tests.factories import InventoryItemFactory, OrganisationFactory
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_custom_roles import _login, org  # noqa: F401
@@ -142,6 +143,44 @@ def test_they_do_not_move_more_than_there_is(places, db, flask_app, switched_on)
     before = _lots(db, places.org_id)
     assert _move(staff, places.inside, places.rack, "21").status_code == 400
     assert _lots(db, places.org_id) == before
+
+
+@pytest.mark.parametrize("roles", ["on", "off"])
+@pytest.mark.parametrize("staff_first", [True, False])
+@pytest.mark.parametrize("main_first", [True, False])
+def test_two_people_moving_a_batch_back_at_once_both_succeed(
+    places, db, flask_app, request, roles, staff_first, main_first
+):
+    """With roles on, one is limited to this site; with them off, both work everywhere. Each request stops after its
+    first batch lock until the other waits for it. ``main_first``: which of the two batches has the lower id."""
+    if roles == "on":
+        request.getfixturevalue("switched_on")
+        other, _, _ = _staff(flask_app, places.admin, places.shed)
+    else:
+        _, email = _person(places.admin, "admin")
+        other = _login(flask_app, email)
+    for number in range(60):
+        main = InventoryItemFactory(
+            org_id=places.org_id,
+            site_id=places.shed.id,
+            name="Batch gin",
+            supplier_batch_number=f"BG-{number}",
+            inventory_type="final_product",
+            quantity="13",
+            unit="bottles",
+        ).id
+        db.commit()
+        rack = UUID(_move(places.admin, main, places.rack, "3").get_json()["moved_item_id"])
+        if (main < rack) == main_first:
+            break
+    else:
+        pytest.fail("no batch had its ids in that order")
+
+    pair = [other, places.admin] if staff_first else [places.admin, other]
+    answers = at_once(db, *(lambda who=who: _move(who, rack, None, "1") for who in pair))
+    assert [a.status_code for a in answers] == [201, 201], [a.get_json() for a in answers]
+    left = {row[0]: row[3] for row in _lots(db, places.org_id)}
+    assert (left[main], left[rack]) == (12, 1)
 
 
 # ---- the boundary ----------------------------------------------------------------------------------------------

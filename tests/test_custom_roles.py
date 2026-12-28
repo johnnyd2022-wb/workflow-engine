@@ -40,6 +40,11 @@ def _login(flask_app, email):  # noqa: F811
     return client
 
 
+def seen(role):
+    """What the role form showed, which a change to what a role can do has to send."""
+    return {field: role[field] for field in ("name", "description", "permissions", "site_access_mode", "site_ids")}
+
+
 @pytest.fixture
 def org(db, flask_app):  # noqa: F811
     org, client = _admin_client(db, flask_app)
@@ -85,7 +90,9 @@ def test_a_custom_role_governs_what_its_people_can_do(org, db, flask_app):  # no
     assert staff.get("/org/roles").status_code == 403
 
     # Untick sales.record: everyone with the role loses it at once.
-    changed = admin.patch(f"/org/roles/{role['id']}", json={"permissions": ["sales.view", "inventory.view"]})
+    changed = admin.patch(
+        f"/org/roles/{role['id']}", json={"permissions": ["sales.view", "inventory.view"], "seen": seen(role)}
+    )
     assert changed.status_code == 200 and changed.get_json()["custom_roles"][0]["holders"] == 1
     db.expire_all()
     user = db.query(User).filter(User.email == email).one()
