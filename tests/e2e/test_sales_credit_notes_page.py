@@ -6,6 +6,7 @@ fails any test in which a Xero API client is built.
 
 from __future__ import annotations
 
+import os
 import re
 
 import pytest
@@ -224,3 +225,45 @@ def test_an_approved_credit_note_is_printed_and_downloaded_from_its_sheet(page, 
     page.goto(f"https://crm.test/crm/credit-notes/{note['id']}/print")
     expect(page.get_by_role("heading", name="Credit note", exact=True)).to_be_visible()
     expect(page.locator(".ip-facts")).to_contain_text("BZ-0001")
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_an_edit_from_an_old_page_keeps_what_somebody_else_saved(page, shop, size):
+    """The draft is being edited on one screen while its lines change on another, twice."""
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    invoice = _sold(shop, quantity=3)
+    draft = _credit(shop, invoice, [_credit_line(shop, quantity=1)])
+    url = f"/api/crm/credit-notes/{draft['id']}"
+    sheet = _open(page)
+    page.locator("[data-invoice-credits]").get_by_role("button", name=re.compile("Draft credit note")).click()
+    edit, save = sheet.get_by_role("button", name="Edit", exact=True), sheet.locator("[data-credit-save]")
+    said, quantity = sheet.locator("[data-credit-error]"), sheet.get_by_label(re.compile("^How many to credit"))
+    edit.click()
+    assert shop.client.patch(url, json={"line_items": [_credit_line(shop, quantity=3)]}).status_code == 200
+    sheet.get_by_label("Reference (optional)").fill("Broken in transit")
+    save.click()
+    expect(said).to_contain_text("Someone changed the lines while you had it open. Nothing was saved.")
+    expect(quantity).to_have_value(re.compile(r"^3(\.0+)?$"))
+    save.click()
+    expect(sheet.locator("[data-credit-totals]")).to_contain_text("$34.50")  # theirs
+    expect(sheet).to_contain_text("Reference Broken in transit")
+
+    edit.click()
+    assert shop.client.patch(url, json={"line_items": [_credit_line(shop, quantity=1)]}).status_code == 200
+    quantity.fill("2")
+    save.click()
+    if shots := os.environ.get("CREDIT_SHOTS"):
+        page.wait_for_timeout(1000)
+        for theme in ("light", "dark"):
+            page.evaluate("theme => document.documentElement.setAttribute('data-spa-theme', theme)", theme)
+            page.wait_for_timeout(300)
+            page.screenshot(path=f"{shots}-{size[0]}-{theme}.png")
+    expect(said).to_contain_text("Their lines come to $11.50. Save again to use your lines, or cancel to keep theirs.")
+    expect(said).to_be_in_viewport()
+    expect(quantity).to_have_value("2")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    assert shop.client.get(url).get_json()["credit_note"]["total"] == 11.5
+
+    page.on("dialog", lambda dialog: dialog.accept())
+    sheet.get_by_role("button", name="Cancel", exact=True).click()
+    expect(sheet.locator("[data-credit-totals]")).to_contain_text("$11.50")  # theirs, without opening it again

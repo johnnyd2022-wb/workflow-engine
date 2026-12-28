@@ -96,9 +96,13 @@ function extraCreditRow(values = {}) {
   };
 }
 
+// The parts a draft's edit is saved in, as an invoice's are.
+var CREDIT_PARTS = { date: 'date', reference: 'reference', line_items: 'lines' };
+
 function crmCreditNoteSheet() {
   let root = null;
   let openedAs = '';
+  let editing = null;    // the saved draft as the form showed it: an edit sends only what differs
   let openedFrom = null;
   let requestKey = '';
 
@@ -180,8 +184,27 @@ function crmCreditNoteSheet() {
     // ── the form ─────────────────────────────────────────────────
     write() {
       if (this.saving) return; // the approve question is still being checked
+      this.openForm();
+      requestKey = crypto.randomUUID();
+      this.error = '';
+      this.notice = '';
+      this.mode = 'edit';
+    },
+
+    openForm() {
+      const today = invoiceToday();
+      this.form = {
+        date: this.credit?.date || (this.invoice.date > today ? this.invoice.date : today),
+        reference: this.credit?.reference || '', rows: this.rowsFor(this.credit?.line_items || []),
+      };
+      openedAs = this.snapshot();
+      editing = this.payload();
+    },
+
+    // The invoice's lines with what these credit of each, then anything else they credit as its own amount.
+    rowsFor(lines) {
       const rows = creditRows(this.invoice, this.credits);
-      for (const line of this.credit?.line_items || []) {
+      for (const line of lines) {
         const same = rows.find((row) => !row.extra && row.quantity === '' && row.product_mapping_id === (line.product_mapping_id || null)
           && row.description === line.description && Number(row.unit_amount) === Number(line.unit_amount) && row.gst === line.gst);
         if (same) same.quantity = String(line.quantity);
@@ -191,16 +214,35 @@ function crmCreditNoteSheet() {
           quantity: String(line.quantity), unit_amount: String(line.unit_amount), gst: line.gst,
         }));
       }
-      const today = invoiceToday();
-      this.form = {
-        date: this.credit?.date || (this.invoice.date > today ? this.invoice.date : today),
-        reference: this.credit?.reference || '', rows,
-      };
-      openedAs = this.snapshot();
-      requestKey = crypto.randomUUID();
-      this.error = '';
-      this.notice = '';
-      this.mode = 'edit';
+      return rows;
+    },
+
+    // Someone saved this draft while it was being edited. The form takes on what they changed, keeps what was
+    // changed here, and says both, so that saving again is a choice. As on an invoice (invoice-sheet.js).
+    async takeOnTheirChanges() {
+      const [before, hadGst] = [editing, this.gstRegistered];
+      if (!(await this.reload())) return '';
+      const mine = this.payload(); // read now: the form could still be typed in while the draft loaded
+      if (!this.isDraft) {
+        this.mode = 'view';
+        return `This credit note is now ${this.statusWords.toLowerCase()}, so your changes weren’t saved.`;
+      }
+      this.openForm();
+      const theirs = invoicePartsChanged(before, editing, CREDIT_PARTS);
+      const ours = invoicePartsChanged(before, mine, CREDIT_PARTS);
+      const both = ours.filter((part) => theirs.includes(part));
+      if (ours.includes('date')) this.form.date = mine.date;
+      if (ours.includes('reference')) this.form.reference = mine.reference || '';
+      if (ours.includes('line_items')) this.form.rows = this.rowsFor(mine.line_items);
+      const gstMoved = hadGst !== this.gstRegistered;
+      const what = theirs.length || !gstMoved
+        ? `Someone changed ${theirs.length ? `the ${invoicePartWords(theirs, CREDIT_PARTS)}` : 'this credit note'}`
+        : `Whether ${this.invoiceNumber} has GST changed`;
+      const words = [`${what} while you had it open. Nothing was saved.`];
+      if (gstMoved) words.push(`${this.invoiceNumber} ${this.gstRegistered ? 'now has' : 'no longer has'} GST, so this credit note comes to ${this.money(this.total)}.`);
+      if (both.includes('line_items')) words.push(`Their lines come to ${this.money(this.credit.total)}.`);
+      words.push(both.length ? `Save again to use your ${invoicePartWords(both, CREDIT_PARTS)}, or cancel to keep theirs.` : 'What you typed is still here. Check the credit note, then save again.');
+      return words.join(' ');
     },
 
     // A credit gives back GST when its invoice could charge it, whatever the settings say now. An invoice from
@@ -260,19 +302,39 @@ function crmCreditNoteSheet() {
       return null;
     },
 
-    async save() {
-      if (this.saving) return;
-      const wrong = this.problem();
-      this.error = wrong ? wrong[0] : '';
-      if (wrong) { if (wrong[1]) root.querySelector(wrong[1])?.focus(); return; }
-      this.saving = true;
-      const body = {
+    payload() {
+      return {
         date: this.form.date, reference: this.form.reference.trim() || null,
         line_items: this.chosen.map((row) => ({
           product_mapping_id: row.product_mapping_id, description: row.description.trim(), quantity: String(row.quantity),
           unit_amount: String(row.unit_amount), gst: row.gst,
         })),
       };
+    },
+
+    // Whether the saved lines still suit the invoice. If they now come to another total than the one on screen, or
+    // credit a product the invoice has since lost, any save sends them, so that what's saved is what was seen.
+    get linesFit() {
+      const sold = (this.invoice.line_items || []).map((line) => line.product_mapping_id);
+      return this.approvedTotal === Number(this.credit.total)
+        && (this.credit.line_items || []).every((line) => !line.product_mapping_id || sold.includes(line.product_mapping_id));
+    },
+
+    async save() {
+      if (this.saving) return;
+      const wrong = this.problem();
+      this.error = wrong ? wrong[0] : '';
+      if (wrong) { if (wrong[1]) root.querySelector(wrong[1])?.focus(); return; }
+      let body = this.payload();
+      if (this.credit) {
+        const parts = invoicePartsChanged(editing, body, CREDIT_PARTS);
+        if (!parts.includes('line_items') && !this.linesFit) parts.push('line_items');
+        // Saving also moves a draft to its invoice's customer, so that is a reason to save with nothing typed.
+        if (!parts.length && this.credit.contact_id === this.invoice.contact_id) { this.mode = 'view'; return; }
+        body = Object.fromEntries(parts.map((part) => [part, body[part]]));
+        body.seen = { updated_at: this.credit.updated_at, gst_registered: this.gstRegistered };
+      }
+      this.saving = true;
       try {
         const data = this.credit
           ? await CRMAPI.updateCreditNote(this.credit.id, body, requestKey)
@@ -283,6 +345,10 @@ function crmCreditNoteSheet() {
         this.changed();
       } catch (e) {
         this.error = e.message || 'The credit note could not be saved. Try again.';
+        if (e.body?.code === 'changed_elsewhere') {
+          try { this.error = (await this.takeOnTheirChanges()) || this.error; } catch (_) { /* the reason is already on screen */ }
+          this.changed();
+        }
       } finally {
         this.saving = false;
       }

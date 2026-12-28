@@ -139,6 +139,92 @@ test('a saved draft opens on the lines it credits, and anything else as its own 
   assert.equal(s.total, 91.9);
 });
 
+// ── an edit saves only what changed, and only on the draft it was made on (EDIT-FORMS-CREDIT-NOTES) ──
+const SAVED = {
+  id: 'c', status: 'DRAFT', date: '2026-12-05', reference: 'PO 1', total: 46, contact_id: 'k', updated_at: 't1',
+  line_items: [{ product_mapping_id: 'm1', description: 'Gin', quantity: 1, unit_amount: 40, tax_type: 'GST15', gst: true }],
+};
+const SOLD = { ...INVOICE, contact_id: 'k' };
+function editing(now, { credit = SAVED, invoice = SOLD } = {}) {
+  const sent = [];
+  const api = serverHas({ credit: now, invoice, updateCreditNote: async (id, body) => {
+    sent.push(JSON.parse(JSON.stringify(body)));
+    if (body.seen.updated_at !== now.updated_at) throw Object.assign(new Error('Someone changed it.'), { status: 409, body: { code: 'changed_elsewhere' } });
+    return { credit_note: now };
+  } });
+  const s = sheet({ credit, invoice, api });
+  s.write();
+  return { s, sent, api };
+}
+
+test('an edit sends only the parts that changed, and the draft it was made on', async () => {
+  const { s, sent } = editing(SAVED);
+  await s.save();
+  assert.deepEqual([s.mode, sent], ['view', []], 'nothing changed, so nothing is sent');
+  s.write();
+  s.form.reference = ' PO 7 ';
+  await s.save();
+  assert.deepEqual(sent, [{ reference: 'PO 7', seen: { updated_at: 't1', gst_registered: true } }]);
+  assert.equal(s.mode, 'view');
+});
+
+test('changes to different parts are both kept, once the person has seen theirs', async () => {
+  const now = { ...SAVED, updated_at: 't2', total: 92, line_items: [{ ...SAVED.line_items[0], quantity: 2 }] };
+  const { s, sent } = editing(now);
+  s.form.reference = 'PO 7';
+  await s.save();
+  assert.equal(s.error, 'Someone changed the lines while you had it open. Nothing was saved. What you typed is still here. Check the credit note, then save again.');
+  assert.deepEqual([s.mode, s.form.reference, s.form.rows[0].quantity, s.total, s.isDirty], ['edit', 'PO 7', '2', 92, true]);
+  await s.save();
+  assert.deepEqual(sent[1], { reference: 'PO 7', seen: { updated_at: 't2', gst_registered: true } });
+});
+
+test('lines changed by both are said with their total, and what was typed stays, an added amount too', async () => {
+  const now = { ...SAVED, updated_at: 't2', reference: null, total: 92, line_items: [{ ...SAVED.line_items[0], quantity: 2 }] };
+  const { s, sent } = editing(now);
+  s.form.rows[0].quantity = '3';
+  s.addAmount();
+  Object.assign(s.form.rows.at(-1), { description: 'Late', unit_amount: '5' });
+  await s.save();
+  assert.equal(s.error, 'Someone changed the reference and lines while you had it open. Nothing was saved. Their lines come to $92.00. '
+    + 'Save again to use your lines, or cancel to keep theirs.');
+  assert.deepEqual([s.form.reference, s.form.rows[0].quantity, s.form.rows.at(-1).description, s.credit.total], ['', '3', 'Late', 92]);
+  await s.save();
+  assert.deepEqual([Object.keys(sent[1]), sent[1].line_items.map((l) => l.quantity)], [['line_items', 'seen'], ['3', '1']]);
+});
+
+test('what is typed while the draft loads again is kept', async () => {
+  const { s, api } = editing({ ...SAVED, updated_at: 't2' });
+  let answer;
+  api.getInvoice = () => new Promise((resolve) => { answer = resolve; });
+  s.form.reference = 'PO 2';
+  const saving = s.save();
+  for (let i = 0; i < 20 && !answer; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(answer, 'the draft is loading again');
+  s.form.reference = 'PO 23';
+  s.form.rows[0].quantity = '4';
+  answer({ invoice: SOLD });
+  await saving;
+  assert.deepEqual([s.form.reference, s.form.rows[0].quantity], ['PO 23', '4']);
+});
+
+test('a draft approved meanwhile goes back to being shown', async () => {
+  const { s } = editing({ ...SAVED, updated_at: 't2', status: 'AUTHORISED' });
+  s.form.reference = 'PO 2';
+  await s.save();
+  assert.deepEqual([s.mode, s.error], ['view', 'This credit note is now approved, so your changes weren’t saved.']);
+});
+
+test('a draft that no longer suits its invoice saves its lines, or moves to its customer, with nothing typed', async () => {
+  const seen = { updated_at: 't1', gst_registered: true };
+  const other = editing(SAVED, { credit: { ...SAVED, total: 40 } });
+  await other.s.save();
+  assert.deepEqual(Object.keys(other.sent[0]), ['line_items', 'seen']);
+  const moved = editing(SAVED, { invoice: { ...SOLD, contact_id: 'someone else' } });
+  await moved.s.save();
+  assert.deepEqual(moved.sent, [{ seen }]);
+});
+
 test('the approve question uses each line’s GST choice and the registration the invoice was issued under', async () => {
   const credit = { id: 'c', status: 'DRAFT', updated_at: 'then', total: 100, line_items: [
     { description: 'A', quantity: 1, unit_amount: 100, line_amount: 100, tax_type: 'NONE', tax_amount: 0, gst: true },

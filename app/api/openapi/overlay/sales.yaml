@@ -273,6 +273,13 @@ schemas:
     properties:
       date: {type: string, format: date, description: "Default today; not before the invoice's date."}
       reference: {type: [string, "null"], maxLength: 255}
+      seen:
+        type: object
+        description: "Edit only: the credit note as the page showed it. If either has changed since, nothing is saved (409, `changed_elsewhere`)."
+        additionalProperties: false
+        properties:
+          updated_at: {type: string, format: date-time}
+          gst_registered: {type: boolean, description: "Whether its invoice was issued under a GST registration."}
       line_items:
         type: array
         description: Replaces the draft's lines.
