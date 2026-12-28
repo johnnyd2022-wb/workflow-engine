@@ -5,6 +5,7 @@ missing or over there, and see nothing of a count anywhere else.
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -22,7 +23,9 @@ from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeReso
 from app.core.security.staff_site_roles import lock_role_administration, replace_site_config
 from app.core.security.staff_site_scope import load_staff_site_scope
 from app.features.compliant.platform import stock_measures
+from app.features.inventory import site_places
 from app.features.inventory.site_counting import locked_own_count
+from app.features.inventory.site_places import BOUNDARY, NOT_HERE
 from app.features.inventory.site_recording import chosen_site
 from tests.factories import InventoryItemFactory
 from tests.test_compliant_routes import flask_app  # noqa: F401
@@ -33,7 +36,6 @@ from tests.test_staff_site_stock import PAGE, _staff, switched_on, two_sites  # 
 API = "/api/core/stocktakes"
 POSITION = "/api/core/stock-position"
 CHOOSE = "Choose one of your sites."
-NO_MOVES = "Your role can't record stock moving between places. Ask someone who works at every site."
 
 
 def _start(client, site=None, **more):
@@ -60,14 +62,21 @@ def counts(two_sites, db):
     o, admin, shed, bond, _mine, _theirs = two_sites
     mine, theirs = (
         InventoryItemFactory(
-            org_id=o.id, site_id=site.id, name=name, inventory_type="final_product", quantity="20", unit="bottles"
+            org_id=o.id,
+            site_id=site.id,
+            name=name,
+            inventory_type="final_product",
+            quantity="20",
+            unit="bottles",
+            supplier_batch_number="B-1",
         ).id
         for site, name in ((shed, "Shed gin"), (bond, "Secret bond gin"))
     )
     db.commit()
     rack = StockLocation(org_id=o.id, name="Rack", site_id=shed.id, inside_licensed_area=True)
     vault = StockLocation(org_id=o.id, name="Secret vault", site_id=bond.id)
-    db.add_all([rack, vault])
+    porch = StockLocation(org_id=o.id, name="Porch", site_id=shed.id)
+    db.add_all([rack, porch, vault])
     db.commit()
     here, there, whole = (_start(admin, site).get_json()["id"] for site in (shed, bond, bond))
     # Counted before sites were on: it names no site, and lines from both.
@@ -80,7 +89,7 @@ def counts(two_sites, db):
     )
     db.commit()
     yield SimpleNamespace(
-        org_id=o.id, admin=admin, shed=shed, bond=bond, mine=mine, theirs=theirs, rack=rack.id, vault=vault.id,
+        org_id=o.id, admin=admin, shed=shed, bond=bond, mine=mine, theirs=theirs, rack=rack.id, porch=porch.id, vault=vault.id,
         here=here, there=there, whole=whole,
     )  # fmt: skip
     db.rollback()
@@ -280,19 +289,91 @@ def test_the_page_opens_from_their_stock(counts, flask_app, switched_on):
 # ---- what a difference can't do --------------------------------------------------------------------------------
 
 
-def test_a_difference_moves_nothing_between_places(counts, db, flask_app, switched_on):
-    """A place is refused whatever it is, so the answer never says whether it exists or whose it is."""
+def test_what_is_found_or_comes_back_moves_inside_their_site(counts, db, flask_app, switched_on):
     staff, _, _ = _staff(flask_app, counts.admin, counts.shed)
     line = _line(staff, counts.here, counts.mine)
-    places = (counts.rack, counts.vault, uuid4())
+    (short,) = _count(staff, counts.here, line, "17").get_json()["lines"]
+    assert short["place_ids"] == [str(counts.rack)]  # not the porch, across the boundary
+    found = _resolve(staff, counts.here, line, "found_elsewhere", location_id=str(counts.rack))
+    assert found.status_code == 200, found.get_json()
+    (reason,) = found.get_json()["lines"][0]["resolutions"]
+    assert (reason["place"], reason["dutiable"]) == ("Rack", False)
+    assert _held(db, counts.mine) == 17
+    again = _start(staff).get_json()["id"]
+    line = _line(staff, again, counts.mine)
+    assert _count(staff, again, line, "19").status_code == 200
+    back = _resolve(staff, again, line, "returned", "2", location_id=str(counts.rack))
+    assert back.status_code == 200, back.get_json()
+    assert _held(db, counts.mine) == 19
+
+
+def test_a_difference_goes_no_further_than_their_site_and_side(counts, db, flask_app, switched_on):
+    """Another site's place, a made-up one and a write-off place get one answer, whatever the reason."""
+    staff, _, _ = _staff(flask_app, counts.admin, counts.shed)
+    line = _line(staff, counts.here, counts.mine)
     for counted, reason in (("17", "found_elsewhere"), ("17", "broken"), ("23", "returned"), ("23", "under_recorded")):
         body = _count(staff, counts.here, line, counted).get_json()
-        assert body["places"] == []
+        assert {p["name"] for p in body["places"]} == {"Cool room", "Porch", "Rack"}
         before = _books(db, counts.org_id)
-        for refused in [_resolve(staff, counts.here, line, reason, location_id=str(p)) for p in places]:
-            assert (refused.status_code, refused.get_json()) == (400, {"error": NO_MOVES})
+        for place in (counts.vault, uuid4()):
+            refused = _resolve(staff, counts.here, line, reason, location_id=str(place))
+            assert (refused.status_code, refused.get_json()) == (400, {"error": NOT_HERE})
+        across = _resolve(staff, counts.here, line, reason, location_id=str(counts.porch))
+        assert (across.status_code, across.get_json()) == (400, {"error": BOUNDARY})
         assert _books(db, counts.org_id) == before
-    assert _resolve(staff, counts.here, line, "returned").get_json() == {"error": NO_MOVES}
+
+
+def test_a_find_dated_before_the_licence_does_not_cross_it(counts, db, flask_app, switched_on, monkeypatch):
+    """The day given and today must both allow it."""
+    began = date.today() - timedelta(days=7)
+    monkeypatch.setattr(site_places, "same_licence_places", lambda _s, _o, _site, _here, _there, on: on < began)
+    staff, _, _ = _staff(flask_app, counts.admin, counts.shed)
+    line = _line(staff, counts.here, counts.mine)
+    assert _count(staff, counts.here, line, "17").status_code == 200
+    more = {"location_id": str(counts.rack), "occurred_on": (began - timedelta(days=1)).isoformat()}
+    assert _resolve(staff, counts.here, line, "found_elsewhere", **more).get_json() == {"error": BOUNDARY}
+    monkeypatch.setattr(site_places, "same_licence_places", lambda _s, _o, _site, _here, _there, on: on >= began)
+    assert _resolve(staff, counts.here, line, "found_elsewhere", **more).get_json() == {"error": BOUNDARY}
+
+
+def test_a_place_with_the_same_name_elsewhere_changes_nothing_they_see(counts, db, flask_app, switched_on):
+    """Labels tell places apart. One that said which Rack would say another site has a Rack."""
+    staff, _, _ = _staff(flask_app, counts.admin, counts.shed)
+    line = _line(staff, counts.here, counts.mine)
+    assert _count(staff, counts.here, line, "17").status_code == 200
+    assert _resolve(staff, counts.here, line, "found_elsewhere", location_id=str(counts.rack)).status_code == 200
+    asked = (f"{API}/{counts.here}", API, POSITION)
+    before = [staff.get(path).get_json() for path in asked]
+    db.add_all([StockLocation(org_id=counts.org_id, name=n, site_id=counts.bond.id) for n in ("Rack", "Porch")])
+    db.commit()
+    assert [staff.get(path).get_json() for path in asked] == before
+    assert f"Rack ({counts.shed.name})" in str(counts.admin.get(asked[0]).get_json())  # as it was for everyone else
+
+
+@pytest.mark.parametrize(("counted", "reason"), [("17", "found_elsewhere"), ("23", "returned")])
+def test_losing_the_permission_mid_request_moves_nothing(
+    counts, db, flask_app, switched_on, monkeypatch, counted, reason
+):
+    """Let in, then an admin leaves them the same site but only looking."""
+    from tests.test_staff_site_moves import _change_once_let_in
+
+    staff, _, role = _staff(flask_app, counts.admin, counts.shed)
+    line = _line(staff, counts.here, counts.mine)
+    assert _count(staff, counts.here, line, counted).status_code == 200
+    if reason == "returned":  # there has to be some there to come back
+        moved = counts.admin.post(
+            f"/api/core/inventory/{counts.mine}/move", json={"quantity": "5", "to_location_id": str(counts.rack)}
+        )
+        assert moved.status_code == 201, moved.get_json()
+    before = _books(db, counts.org_id)
+
+    def only_look(admin):
+        admin.get(OrgRole, UUID(role["id"])).permissions = ["inventory.view"]
+
+    _change_once_let_in(monkeypatch, db, counts.org_id, only_look)
+    refused = _resolve(staff, counts.here, line, reason, location_id=str(counts.rack))
+    assert refused.status_code == 404, refused.get_json()
+    assert _books(db, counts.org_id) == before
 
 
 # ---- roles, the switch and everyone else -----------------------------------------------------------------------
@@ -316,7 +397,8 @@ def test_someone_at_every_site_still_counts_anywhere_and_moves_what_they_find(co
     for count, item in ((counts.there, counts.theirs), (counts.whole, counts.mine)):
         assert _count(counts.admin, count, _line(counts.admin, count, item), "20").status_code == 200
     body = _count(counts.admin, counts.here, _line(counts.admin, counts.here, counts.mine), "17").get_json()
-    assert str(counts.rack) in {place["id"] for place in body["places"]}
+    assert {str(counts.rack), str(counts.porch)} <= {place["id"] for place in body["places"]}
+    assert "place_ids" not in body["lines"][0]
     moved = _resolve(counts.admin, counts.here, body["lines"][0]["id"], "found_elsewhere", location_id=str(counts.rack))
     assert moved.status_code == 200, moved.get_json()
     assert _held(db, counts.mine) == 17

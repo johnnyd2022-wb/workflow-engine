@@ -150,7 +150,8 @@ def test_they_correct_the_count_of_a_lot_at_their_site(two_sites, db, flask_app,
     o, admin, shed, _bond, mine, theirs = two_sites
     staff, _, _ = _staff(flask_app, admin, shed)
     before = _lots(db, o.id)
-    done = staff.post(f"{STOCK}/{mine.id}/adjust", json={"new_quantity": "7"})
+    count = {"new_quantity": "7", "quantity_seen": str(before[mine.id][2]), "unit_seen": mine.unit}
+    done = staff.post(f"{STOCK}/{mine.id}/adjust", json=count)
     assert done.status_code == 200 and set(done.get_json()) == {"id", "quantity", "unit"}
     after = _lots(db, o.id)
     assert after[mine.id][2] == 7 and after[theirs.id] == before[theirs.id]
@@ -214,7 +215,8 @@ def test_everyone_else_records_as_before(two_sites, db, flask_app, switched_on):
     assert again.get_json()["id"] == first.get_json()["id"]
     assert staff.post(STOCK, json=_delivery(site_id=str(shed.id), barcode="77")).status_code == 400
     for lot in (mine, theirs):
-        assert staff.post(f"{STOCK}/{lot.id}/adjust", json={"new_quantity": "3"}).status_code == 200
+        count = {"new_quantity": "3", "quantity_seen": str(lot.quantity), "unit_seen": lot.unit}
+        assert staff.post(f"{STOCK}/{lot.id}/adjust", json=count).status_code == 200
 
 
 # ---- a role changed at the same moment -------------------------------------------------------------------------

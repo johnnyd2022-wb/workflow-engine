@@ -62,6 +62,37 @@
   color: var(--text-primary, #111827);
   line-height: 1.35;
 }
+.process-flow-spa .guided-input-link-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  padding: 12px;
+  border-top: 1px solid var(--border-default);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.process-flow-spa .guided-input-link-problem--blocks {
+  border-top-color: var(--error);
+  background: var(--error-bg);
+}
+
+.process-flow-spa .guided-input-link-problem p {
+  flex: 1 1 260px;
+  margin: 0;
+}
+
+.process-flow-spa .guided-input-link-problem label {
+  display: flex;
+  flex: 0 1 260px;
+  flex-direction: column;
+  gap: 4px;
+  font-weight: 500;
+}
+
 .process-flow-spa ul.flow-compliance-warnings {
   color: var(--error, hsl(0, 75%, 55%));
 }

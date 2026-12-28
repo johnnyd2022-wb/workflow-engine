@@ -45,7 +45,7 @@
       const result = helpers.validateInventoryInputs();
       if (!result.valid) {
         if (window.showNotification) {
-          window.showNotification('error', 'Inventory inputs required', result.message);
+          window.showNotification('error', result.title || 'Inventory inputs required', result.message);
         } else {
           alert(result.message);
         }

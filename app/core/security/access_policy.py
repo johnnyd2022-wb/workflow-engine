@@ -26,9 +26,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 
-from flask import current_app, g, jsonify, redirect, request, session
+from flask import current_app, g, has_request_context, jsonify, redirect, request, session
+from sqlalchemy import and_, select
 
-from app.core.db.models.user import UserRole
+from app.core.db.models.org_role import OrgRole
+from app.core.db.models.user import User, UserRole
 from app.core.security.staff_site_scope import SELECTED_PERMISSIONS, selected_scope
 from app.observability import get_logger
 
@@ -155,8 +157,6 @@ def _custom_role(user):
     if role_id is None:
         return None
     from sqlalchemy.orm import object_session
-
-    from app.core.db.models.org_role import OrgRole
 
     session = object_session(user)
     role = session.get(OrgRole, role_id) if session is not None else None
@@ -619,6 +619,35 @@ def allows(user, endpoint: str, method: str) -> bool:
         return True
     required = requirement if isinstance(requirement, tuple) else (requirement,)
     return has_permission(user, *required)
+
+
+def still_permitted(db, scope) -> bool:
+    """Whether the person's role, read again now, still allows this request.
+
+    For a write, once the lock that role changes wait for is held: an admin can take a permission away after the
+    request was let in. Reads columns, so nothing already loaded in the session answers for them. True outside a
+    request, where no endpoint is being asked for.
+    """
+    if not has_request_context():
+        return True
+    requirement = requirement_for(request.endpoint, request.method)
+    row = db.execute(
+        select(User.role, User.custom_role_id, User.is_active, OrgRole.id, OrgRole.permissions)
+        .select_from(User)
+        .outerjoin(OrgRole, and_(OrgRole.id == User.custom_role_id, OrgRole.org_id == User.org_id))
+        .where(User.id == scope.user_id, User.org_id == scope.org_id)
+    ).one_or_none()
+    if row is None or not row.is_active or requirement in (DENY, PORTAL_SIGNED_IN):
+        return False
+    if requirement in (PUBLIC, SIGNED_IN):
+        return True
+    if row.custom_role_id is None:
+        held = ROLE_PERMISSIONS.get(row.role, frozenset())
+    else:  # a custom role that can't be loaded has no id here, and so no permissions
+        held = frozenset(row.permissions or ()) & GRANTABLE
+    if scope.mode == "selected":
+        held &= SELECTED_PERMISSIONS
+    return not held.isdisjoint(requirement if isinstance(requirement, tuple) else (requirement,))
 
 
 _TOKEN_METHODS = frozenset({"GET", "HEAD"})

@@ -142,6 +142,22 @@ def test_dashboard_action_board_excludes_stalled_batches():
     assert board["critical_actions_total"] == 10
 
 
+@pytest.mark.parametrize(
+    ("alert_area", "finding", "named"),
+    [
+        ("Sales", {"area": "Stock", "category": "Stock integrity"}, "Sales"),
+        (None, {"area": "Customs", "category": "CCA licence dates"}, "Customs"),
+        (None, {"category": "Food safety plan"}, "Food safety plan"),
+        (None, None, "Compliance"),
+    ],
+)
+def test_dashboard_names_a_dated_alert_as_notifications_does(alert_area, finding, named):
+    alert = {"id": "any", "title": "Something due", "due_date": "2026-12-01", "area": alert_area}
+    result = SimpleNamespace(check_id="any.future.module", data={"system_alerts": [alert], "system_finding": finding})
+    (item,) = _dashboard_build_action_board({}, {}, check_results=[result], today=date(2026, 12, 2))["items"]
+    assert item["workspace"] == named
+
+
 def test_dashboard_action_board_routes_compliant_evidence_to_its_own_workspace():
     board = _dashboard_build_action_board(
         {},

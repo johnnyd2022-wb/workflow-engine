@@ -12,6 +12,7 @@ import psycopg2.errors
 import psycopg2.extensions
 import pytest
 from click.testing import CliRunner
+from psycopg2 import sql
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
@@ -85,7 +86,10 @@ def _refused(conn, statement, *args):
 def test_the_role_reads_every_table_on_its_list_and_passes_the_start_up_check(signed_in):
     require_restricted_role(signed_in)
     with signed_in.cursor() as cur:
-        for table in TABLES:
+        for table, grants in TABLES.items():
+            if "SELECT" not in grants:
+                _refused(signed_in, f'SELECT * FROM public."{table}" LIMIT 1')
+                continue
             cur.execute(f'SELECT * FROM public."{table}" LIMIT 1')
         cur.execute("SELECT org_id, is_valid FROM xero_oauth_tokens LIMIT 1")
 
@@ -194,6 +198,9 @@ def test_the_listed_tables_give_exactly_what_is_listed(owner, role_password):
 @pytest.mark.parametrize(
     "statement",
     [
+        "SELECT password_hash FROM users",
+        "SELECT totp_secret FROM users",
+        "SELECT encrypted_code FROM two_factor_backup_codes",
         "SELECT access_token_encrypted FROM xero_oauth_tokens",
         "SELECT refresh_token_encrypted FROM xero_oauth_tokens",
         "UPDATE audit_logs SET action = 'x'",
@@ -390,3 +397,27 @@ def test_a_failed_apply_prints_neither_the_password_nor_its_hash(role_password, 
     failed = CliRunner().invoke(cli, ["admin-db-role", "apply"])
     assert failed.exit_code == 1 and "no_such_table" in failed.output
     assert role_password not in failed.output and "SCRAM" not in failed.output
+
+
+def test_startup_rejects_secret_column_drift(signed_in, owner):
+    with owner.cursor() as cur:
+        cur.execute(sql.SQL("GRANT SELECT (password_hash) ON users TO {}").format(sql.Identifier(ROLE)))
+    owner.commit()
+    try:
+        with pytest.raises(RoleError, match="sign-in secrets"):
+            require_restricted_role(signed_in)
+    finally:
+        apply_role(owner, None)
+
+
+def test_support_functions_require_matching_organisation(signed_in, db, org):  # noqa: F811
+    from tests.test_admin_site import _admin_of
+
+    person = _admin_of(db, org)
+    with signed_in.cursor() as cur:
+        cur.execute("SELECT * FROM public.admin_signin_state(%s, %s)", (str(uuid4()), str(person.id)))
+        assert cur.fetchall() == []
+        cur.execute("SELECT * FROM public.admin_signin_state(%s, %s)", (str(org.id), str(person.id)))
+        assert cur.fetchone() == (True, False)
+        with pytest.raises(psycopg2.errors.RaiseException, match="Staff identity required"):
+            cur.execute("SELECT * FROM public.admin_recovery_codes(%s, %s, '')", (str(org.id), str(person.id)))

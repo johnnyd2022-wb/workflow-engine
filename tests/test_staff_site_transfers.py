@@ -106,6 +106,8 @@ def test_they_send_from_their_site_and_someone_receives_at_the_other(three_sites
     receiver, _, _ = _staff(flask_app, admin, bond)
     moved = _sent(sender, mine, bond)
     assert (moved["can_receive"], moved["can_record_extra"]) == (False, False)
+    assert sender.get(API + "?scan=MV-1").get_json()["transfers"] == []
+    assert [t["id"] for t in receiver.get(API + "?scan=MV-1").get_json()["transfers"]] == [moved["id"]]
     (coming,) = receiver.get(API).get_json()["transfers"]
     assert (coming["id"], coming["can_receive"], coming["can_record_extra"]) == (moved["id"], True, False)
     assert _receive(receiver, moved["id"], "3").status_code == 201
@@ -157,7 +159,7 @@ def test_where_it_goes_inside_the_other_site_is_not_theirs_to_say(three_sites, d
 
 
 def test_a_transfer_is_not_a_way_to_move_stock_within_a_site(three_sites, db, flask_app, switched_on):
-    """That move is blocked for them (``stock_locations.move_stock``): it can take stock out of a licensed area."""
+    """That is ``stock_locations.move_stock``, which keeps them on their side of the licensed area's boundary."""
     o, admin, _shed, bond, _cellar, _mine, theirs, vault = three_sites
     shelf = StockLocation(org_id=o.id, name="Shelf", site_id=bond.id)
     db.add(shelf)
@@ -286,6 +288,11 @@ def test_an_extra_needs_both_ends_and_says_nothing_of_the_other_shelf(three_site
 def test_the_move_form_offers_their_stock_and_only_names_other_sites(three_sites, db, flask_app, switched_on):
     _o, admin, shed, bond, cellar, mine, theirs, vault = three_sites
     staff, _, _ = _staff(flask_app, admin, shed)
+    mine.barcode = "0123456789012"
+    theirs.barcode = "123456789012"
+    db.commit()
+    scanned = staff.get(f"{API}/options?scan=123456789012").get_json()
+    assert [lot["id"] for lot in scanned["stock"]] == [str(mine.id)]
     offered = staff.get(f"{API}/options").get_json()
     assert offered["limited_to_sites"] is True
     assert [lot["id"] for lot in offered["stock"]] == [str(mine.id)]
@@ -302,6 +309,9 @@ def test_a_role_that_only_looks_moves_nothing(three_sites, db, flask_app, switch
     coming = _sent(admin, theirs, shed)["id"]
     staff, _, _ = _staff(flask_app, admin, shed, permissions=["inventory.view"])
     before = _books(db, o.id)
+    mine.barcode = "ONLY-VIEW"
+    db.commit()
+    assert staff.get(f"{API}/options?scan=ONLY-VIEW").get_json()["stock"] == []
     assert staff.get(API).get_json()["transfers"][0]["id"] == coming
     assert _send(staff, mine, bond).status_code == 403 and _receive(staff, coming).status_code == 403
     assert _books(db, o.id) == before

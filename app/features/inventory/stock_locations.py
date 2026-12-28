@@ -22,7 +22,10 @@ from app.core.db.models.site import Site
 from app.core.db.models.stock_location import StockLocation
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_scope import selected_scope
 from app.core.utils.log_action import log_action
+from app.features.inventory.site_places import check_place
+from app.features.inventory.site_recording import every_site_still, own_lot
 from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, read_json
 
 stock_locations_bp = Blueprint("stock_locations", __name__)
@@ -165,13 +168,25 @@ def move_stock(item_id: str):
         data = read_json(MoveStockInput)
     except InvalidInputError as exc:
         return exc.response()
+    to_location_id = data.to_location_id or None
+    occurred_on = data.occurred_on or date.today()
+    scope = selected_scope()
     try:
+        if scope is not None:
+            item = own_lot(db_session, scope, item_uuid)
+            if item is None:
+                db_session.rollback()
+                return jsonify({"error": "Stock not found"}), 404
+            check_place(db_session, item, to_location_id, occurred_on)
+        elif not every_site_still(db_session):
+            db_session.rollback()
+            return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
         new_item, transfer = InventoryRepository(db_session).move_lot(
             _org_id(),
             item_uuid,
             data.quantity,
-            data.to_location_id or None,
-            data.occurred_on or date.today(),
+            to_location_id,
+            occurred_on,
             data.note,
             user_id=g.current_user.id,
             commit=False,

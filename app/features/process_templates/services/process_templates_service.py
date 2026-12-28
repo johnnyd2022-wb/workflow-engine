@@ -6,7 +6,7 @@ No Flask imports here (repo-conventions §1) — routes pass org_id/session in e
 
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
 
@@ -149,6 +149,7 @@ def copy_template(session: Session, org_id: UUID, template_id: str) -> Process |
         ],
         outputs=[
             {
+                "id": str(uuid4()),  # so a later step's input can link to this output
                 "name": o.name,
                 "quantity": 1,
                 "unit": o.unit,
@@ -298,8 +299,6 @@ def apply_starter_pack(session: Session, org_id: UUID, pack_id: str, configure_c
     renamed since. A workflow of the business's own is never taken for the pack's, even one
     with the same name: the pack then gets a name that tells the two apart.
     """
-    from uuid import uuid4
-
     from app.features.compliant.platform.presets import apply_product_preset
     from app.features.process_templates.catalog.starter_packs import get_pack
 

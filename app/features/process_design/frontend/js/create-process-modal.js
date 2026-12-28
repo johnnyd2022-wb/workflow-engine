@@ -67,7 +67,6 @@
     countNamedStepInputs,
     countNamedStepOutputs,
     mergeDraftCreatedStepsIntoApiSteps,
-    stepSortKey,
     sortStepsForDisplay
   } = window.ProcessModalStepData;
   const {
@@ -102,7 +101,6 @@
   });
   const { updateOutputButtonText } = processModalOutputActions;
   const selectedInventoryItems = new Set(); // Track selected inventory items to prevent duplicates
-  const selectedPreviousOutputs = new Set(); // Track selected previous step outputs (by displayName) to prevent duplicates
   const {
     inventoryCardSummary,
     inventoryExecutionHelperText,
@@ -117,13 +115,14 @@
     escapeHtmlForText,
     getAllGuidedInputElements,
     getCreatedSteps: function() { return createdSteps; },
+    getEditingStepId: function() { return editingStepId; },
     getGuidedInputListElement,
+    areStepsLoaded: function() { return stepsLoaded; },
     inventoryCardMetadataHtml,
     inventoryCardSummary,
     inventoryExecutionHelperText,
     loadInventoryItems,
     selectedInventoryItems,
-    selectedPreviousOutputs,
     syncGuidedNewInputExecutionSegments,
     toggleInputExpand,
     unitGroups
@@ -146,6 +145,7 @@
   let guidedOutputs = [];
   let guidedPrompts = [];
   let createdSteps = []; // Track steps created in this session
+  let stepsLoaded = false; // Until they are, an input can't be checked against them
   const SLOW_LOAD_MS = 15000;
   let slowLoadTimer = null;
   let wizardReady = false; // what was saved is back on the page and its buttons work
@@ -268,7 +268,6 @@
     if (listEl) {
       listEl.innerHTML = '';
       selectedInventoryItems.clear();
-      selectedPreviousOutputs.clear();
       for (const inp of data.inputs || []) {
         if (!isCurrent()) return;
         try {
@@ -984,7 +983,6 @@
     guidedOutputs = [];
     guidedPrompts = [];
     selectedInventoryItems.clear();
-    selectedPreviousOutputs.clear();
 
     // Reset button text to initial state
     updateInputButtonsText();
@@ -1144,6 +1142,17 @@
     window.location.href = '/core/flows/create/summary' + (window.location.search || '');
   }
 
+  // The steps may have changed since the inputs were picked, so they are read again right before saving.
+  async function checkEarlierOutputLinks(inputs, processId, stepId) {
+    const linked = inputs.filter(function(input) { return input.source_output_id; });
+    if (!linked.length) return;
+    const process = await CoreAPI.getProcess(processId);
+    linked.forEach(function(input) {
+      const problem = window.ProcessModalPreviousOutputs.linkProblem(input, process.steps || [], stepId);
+      if (problem && problem.blocks) throw new Error(problem.why + ' Go back to Inputs to change it.');
+    });
+  }
+
   async function commitGuidedStepToProcessApiFromSessionSnapshot(session) {
     const stepName = (session.stepName || '').trim();
     const stepDescription = (session.stepDescription || '').trim();
@@ -1194,6 +1203,7 @@
       }
     }
     const stepBeingEdited = eid ? createdSteps.find(s => String(s.id) === String(eid)) : null;
+    await checkEarlierOutputLinks(session.inputs || [], processId, eid);
 
     if (stepBeingEdited) {
       stepCount = stepBeingEdited.step_number ?? 1;
@@ -1425,6 +1435,7 @@
       const proc = await CoreAPI.getProcess(pid);
       if (!current()) return;
       if (!proc || !Array.isArray(proc.steps)) return;
+      stepsLoaded = true;
       if (proc.steps.length === 0) return;
 
       // Do not let an old browser session shadow the process definition. The

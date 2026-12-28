@@ -83,6 +83,28 @@ def test_an_admin_closes_the_account_from_settings_and_reopens_it(page: Page, ap
         session.commit()
 
 
+def test_the_closed_message_stays_until_the_form_is_closed(page: Page, app_url):
+    """Opening the form also resets it 50 ms later, and that used to wipe the message before anyone could read it."""
+    message, email = page.locator("#login-error"), page.locator("#login-email")
+    page.goto("/?login=1&closed=1")
+    expect(email).to_be_visible()
+    page.wait_for_timeout(500)  # past the reset: checking at once would pass whenever it beat it
+    expect(message).to_be_visible()
+    expect(message).to_have_text("Your account is closed. An administrator can sign in within 30 days to reopen it.")
+
+    page.locator("#loginModal [data-action=closeModal]").click()
+    expect(email).to_be_hidden()
+    page.get_by_role("button", name="Sign In").first.click()
+    expect(email).to_be_visible()
+    page.wait_for_timeout(500)
+    expect(message).to_be_hidden()
+
+    page.goto("/?login=1")
+    expect(email).to_be_visible()
+    page.wait_for_timeout(500)
+    expect(message).to_be_hidden()
+
+
 def test_a_confirmed_passkey_does_not_carry_over_when_the_sheet_is_cancelled(page: Page, app_url, fresh_user):
     """Review !878: confirm a passkey, cancel, open again: the passkey button is usable, not stuck."""
     page.set_viewport_size({"width": 390, "height": 844})

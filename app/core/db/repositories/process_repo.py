@@ -17,6 +17,10 @@ from app.observability import start_span
 STALE_WRITE = "stale_write"
 
 
+class StepOrderError(ValueError):
+    """A reorder would run a step before the one that makes what it uses. The message is for the person."""
+
+
 def _updated_at_iso(dt) -> str:
     """The exact string form the API serialises ``updated_at`` as (``_iso`` in backend.py),
     but "" rather than None so it is always safely comparable to a client's If-Match token.
@@ -87,6 +91,26 @@ def _insert_process_version(
 
 def _current_steps(db: Session, process_id: UUID) -> list[Step]:
     return db.query(Step).filter(Step.process_id == process_id).order_by(Step.step_number).all()
+
+
+def _used_too_early(steps: list[Step], positions: dict[UUID, Decimal]) -> dict[tuple[UUID, UUID], str]:
+    """Each (step, the step that makes what it uses) that these positions put the wrong way round, in words."""
+    makers = {
+        str(output["id"]): (step, output)
+        for step in steps
+        for output in step.outputs or []
+        if isinstance(output, dict) and output.get("id")
+    }
+    found = {}
+    for step in steps:
+        for item in step.inputs or []:
+            maker, output = makers.get(str(isinstance(item, dict) and item.get("source_output_id")), (None, None))
+            if maker is not None and maker is not step and positions[maker.id] >= positions[step.id]:
+                found[step.id, maker.id] = (
+                    f"{step.name} uses {output.get('name') or 'an output'}, which {maker.name} makes. "
+                    f"Keep {step.name} after {maker.name}, or change what {step.name} uses first."
+                )
+    return found
 
 
 def _step_diff(before: Step, after: Step) -> dict:
@@ -505,7 +529,8 @@ class ProcessRepository:
 
         Returns None on success, or one of 'process_not_found' | 'no_steps' |
         'step_not_found' | STALE_WRITE identifying which validation failed — the route
-        maps that to the matching HTTP status/message.
+        maps that to the matching HTTP status/message. Raises StepOrderError when the new
+        order would put a step before one whose output it uses.
 
         ``if_match``: opt-in optimistic concurrency. The structural-version token is the
         newest ``updated_at`` across the process's steps. It is compared here, *after*
@@ -538,6 +563,15 @@ class ProcessRepository:
             for step_uuid, _position in updates:
                 if step_uuid not in locked_ids:
                     return "step_not_found"
+
+            # A step can't run before the one it uses. Only a move that causes this is refused, so an
+            # order that is already wrong can be put right one move at a time.
+            steps = _current_steps(self.db, process_id)
+            now = {step.id: step.position for step in steps}
+            already = _used_too_early(steps, now)
+            for pair, problem in _used_too_early(steps, now | dict(updates)).items():
+                if pair not in already:
+                    raise StepOrderError(problem)
 
             for step_uuid, position in updates:
                 updated = (

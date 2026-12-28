@@ -35,13 +35,22 @@ def register_decides(session, org_id) -> bool:
     return _licence_lookup(session, org_id) is not None
 
 
+def _same(a, b) -> bool:
+    return (a.id if a else None) == (b.id if b else None)
+
+
 def same_licence(session, org_id, site_id, location_id, first: date, second: date) -> bool:
     """Whether the place was under the same licence, or none, on both days. True when no module decides."""
     lookup = _licence_lookup(session, org_id)
     if lookup is None or first == second:
         return True
-    a, b = (lookup(site_id, location_id, on) for on in (first, second))
-    return (a.id if a else None) == (b.id if b else None)
+    return _same(*(lookup(site_id, location_id, on) for on in (first, second)))
+
+
+def same_licence_places(session, org_id, site_id, here, there, on: date) -> bool | None:
+    """Whether two places at one site were under the same licence, or none, that day. None when no module decides."""
+    lookup = _licence_lookup(session, org_id)
+    return _same(lookup(site_id, here, on), lookup(site_id, there, on)) if lookup else None
 
 
 def licensed_place(session, org_id, site_id, location_id, on: date | None = None) -> bool | None:

@@ -6,7 +6,7 @@ from uuid import UUID
 
 import qrcode
 from flask import Blueprint, g, jsonify, render_template, request, url_for
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
@@ -85,6 +85,20 @@ def page():
     return render_template("site_transfers/transfers.html", active_page="core")
 
 
+def _matches(code, *columns):
+    """Keep UPC-A and its zero-prefixed EAN-13 equivalent together, including on batch labels."""
+    value = code.strip().lower()
+    if not value:
+        raise service.TransferError("That code is empty.")
+    values = [value]
+    if value.isascii() and value.isdigit():
+        if len(value) == 12:
+            values.append("0" + value)
+        elif len(value) == 13 and value.startswith("0"):
+            values.append(value[1:])
+    return or_(*(func.lower(func.btrim(column, " \t\r\n")).in_(values) for column in columns))
+
+
 @site_transfers_bp.route("/api/core/site-transfers", methods=["GET"])
 @requires_auth
 def list_transfers():
@@ -97,7 +111,24 @@ def list_transfers():
                 SiteStockTransfer.destination_site_id.in_(scope.site_ids),
             )
         )
-    rows = query.order_by(SiteStockTransfer.created_at.desc(), SiteStockTransfer.id).limit(200).all()
+    query = query.order_by(SiteStockTransfer.created_at.desc(), SiteStockTransfer.id)
+    scan = request.args.get("scan")
+    if scan is None:
+        query = query.limit(200)
+    else:
+        transfer = SiteStockTransfer
+        if scope is not None:
+            query = query.filter(transfer.destination_site_id.in_(scope.site_ids))
+        query = query.filter(
+            transfer.quantity > transfer.received_quantity + transfer.loss_quantity,
+            _matches(
+                scan,
+                transfer.consignment_reference,
+                transfer.source_snapshot["barcode"].astext,
+                transfer.source_snapshot["supplier_batch_number"].astext,
+            ),
+        )
+    rows = query.all()
     org = db_session.query(Organisation).filter(Organisation.id == _org()).one()
     return jsonify(
         {
@@ -130,13 +161,25 @@ def options():
         .order_by(StockLocation.name)
         .all()
     )
-    stock = (
+    stock_query = (
         db_session.query(InventoryItem)
         .filter(InventoryItem.org_id == _org(), InventoryItem.quantity > 0, *_own(InventoryItem, scope))
         .order_by(InventoryItem.name, InventoryItem.id)
-        .limit(1000)
-        .all()
     )
+    scan = request.args.get("scan")
+    if scan is None:
+        stock = stock_query.limit(1000).all()
+    elif (
+        requirements["can_authorise"]
+        and has_permission(g.current_user, "inventory.adjust")
+        and sites_on(db_session, org.id, org.multiple_sites_enabled)
+    ):
+        barcode = func.coalesce(
+            func.nullif(InventoryItem.barcode, ""), InventoryItem.extra_data["original_barcode"].astext
+        )
+        stock = stock_query.filter(_matches(scan, barcode, InventoryItem.supplier_batch_number)).all()
+    else:
+        stock = []
     return jsonify(
         {
             "requirements": requirements,

@@ -80,7 +80,6 @@ from app.core.db.repositories.wastage_repo import WastageRepository
 from app.core.db.site_guard import SiteScopeError
 from app.core.db.site_operations import resolve_site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
-from app.core.security import staff_site_roles
 from app.core.security.permissions import requires_auth
 from app.core.security.staff_site_scope import selected_scope
 from app.core.services.product_identity import output_labels
@@ -90,8 +89,8 @@ from app.core.utils.unit_conversion import is_count_unit, normalize_unit, whole_
 from app.features.compliant.platform import stock_measures
 from app.features.compliant.platform.licensed_areas import licensed_map, register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
-from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count
-from app.features.inventory.site_recording import chosen_site, current_scope
+from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count, with_own_places
+from app.features.inventory.site_recording import chosen_site, every_site_still
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
@@ -178,8 +177,13 @@ class _Places:
     ``name_site`` puts the site first, for a list that mixes sites.
     """
 
-    def __init__(self, session, org_id: UUID, sites: list[Site], on: date, *, name_site: bool = True):
-        self.locations = _locations(session, org_id)
+    def __init__(self, session, org_id: UUID, sites: list[Site], on: date, *, name_site: bool = True, only_sites=None):
+        # Labels tell places apart, so with ``only_sites`` a place elsewhere mustn't have a say in them.
+        self.locations = {
+            loc_id: loc
+            for loc_id, loc in _locations(session, org_id).items()
+            if only_sites is None or loc.site_id in only_sites
+        }
         self.labels = place_labels(session, org_id, self.locations)
         self.sites = {site.id: site for site in sites}
         self.name_site = name_site
@@ -212,7 +216,7 @@ def stock_position(session, org_id: UUID, today: date, only_sites=None) -> dict:
     With ``only_sites``, the stock at those sites, without the workflow that made it or what the
     business has declared: both are about the whole business."""
     sites = _site_list(session, org_id)
-    where = _Places(session, org_id, sites, today)
+    where = _Places(session, org_id, sites, today, only_sites=only_sites)
     items = (
         session.query(InventoryItem)
         .filter(
@@ -407,12 +411,49 @@ def _tolerance(unit: str, settings: dict | None) -> Decimal:
     return value if value.is_finite() and value >= 0 else DEFAULT_BULK_TOLERANCE_PERCENT
 
 
+def _lock_count(session, org_id: UUID, stocktake_id: UUID, *, finishing: bool = False) -> Stocktake | None:
+    """The count as it is now, held steady. Counting shares it, so people can count different lines at once;
+    finishing takes it alone.
+
+    Locks go in one order everywhere: organisation, count, line, then stock. Moving stock locks the organisation
+    too, so it has to be locked here first or a request could wait on one that is waiting on it.
+    """
+    session.query(Organisation.id).filter(Organisation.id == org_id).with_for_update(read=True).one()
+    return (
+        session.query(Stocktake)
+        .filter(Stocktake.org_id == org_id, Stocktake.id == stocktake_id)
+        .populate_existing()
+        .with_for_update(read=not finishing)
+        .one_or_none()
+    )
+
+
+def _lock_line(session, org_id: UUID, line: StocktakeLine) -> tuple[Stocktake, StocktakeLine]:
+    """The line and its count as they are now, so a second request sees what the first one did."""
+    count = _lock_count(session, org_id, line.stocktake_id)
+    if count is None:
+        raise ValueError("Stocktake not found")
+    current = (
+        session.query(StocktakeLine)
+        .filter(StocktakeLine.org_id == org_id, StocktakeLine.stocktake_id == count.id, StocktakeLine.id == line.id)
+        .populate_existing()
+        .with_for_update()
+        .one_or_none()
+    )
+    if current is None:
+        raise ValueError("Line not found")
+    return count, current
+
+
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
     """Record a count against what the system holds right now.
 
     Recounting a line that's under investigation drops the investigation: the new count
     is compared with the stock as it stands after any parts already resolved.
     """
+    count, line = _lock_line(session, line.org_id, line)
+    if count.status == "done" and line.status != "investigating":
+        raise ValueError("This stocktake is finished")
     if line.status == "resolved":
         raise ValueError("This line's difference has already been resolved")
     try:
@@ -525,6 +566,7 @@ def _parse_parts(line: StocktakeLine, parts: list[dict], variance: Decimal) -> l
 
 def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], user_id, today: date) -> list:
     """Apply one or more reasons that together explain the line's difference."""
+    count, line = _lock_line(session, org_id, line)
     if line.counted_quantity is None:
         raise ValueError("Record the count first")
     if line.status != "open":
@@ -558,7 +600,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
         for reason in sorted(writeoff_reasons)
     }
-    counted_on = session.get(Stocktake, line.stocktake_id).counted_on
+    counted_on = count.counted_on
     by_register = bool(writeoff_reasons) and register_decides(session, org_id)
     repo = InventoryRepository(session)
     records = []
@@ -690,16 +732,24 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
 # --- reading a stocktake -------------------------------------------------------------------
 
 
-def serialise(session, stocktake: Stocktake) -> dict:
+def serialise(session, stocktake: Stocktake, only_sites=None) -> dict:
     rows = (
         session.query(StocktakeLine, InventoryItem)
+        .populate_existing()
         .join(InventoryItem, InventoryItem.id == StocktakeLine.inventory_item_id)
         .filter(StocktakeLine.stocktake_id == stocktake.id)
         .order_by(InventoryItem.name.asc(), InventoryItem.supplier_batch_number.asc())
         .all()
     )
     sites = _site_list(session, stocktake.org_id)
-    where = _Places(session, stocktake.org_id, sites, stocktake.counted_on, name_site=stocktake.site_id is None)
+    where = _Places(
+        session,
+        stocktake.org_id,
+        sites,
+        stocktake.counted_on,
+        name_site=stocktake.site_id is None,
+        only_sites=only_sites,
+    )
     locations, labels = where.locations, where.labels
     # A count of one site only offers that site's places.
     pickable = {
@@ -1164,24 +1214,23 @@ def _settings() -> dict:
 @stocktake_bp.before_request
 def _guard_all_sites_writes():
     """Selected-site writes lock in chosen_site or locked_own_count. Guard the unrestricted path too."""
-    if request.method in ("GET", "HEAD", "OPTIONS") or not staff_site_roles.SELECTED_SITE_ROLES_ACTIVE:
-        return None
-    scope = getattr(g, "staff_site_scope", None)
-    if scope is not None and scope.mode == "all" and current_scope(db_session, scope) != scope:
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not every_site_still(db_session):
         db_session.rollback()
         return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
     return None
 
 
-def _load(stocktake_id: str) -> Stocktake | None:
+def _load(stocktake_id: str, *, finishing: bool = False) -> Stocktake | None:
     try:
         sid = UUID(stocktake_id)
     except ValueError:
         return None
     scope = selected_scope()
     if scope is not None:
-        return (own_count if request.method in ("GET", "HEAD") else locked_own_count)(db_session, scope, sid)
-    return db_session.query(Stocktake).filter(Stocktake.id == sid, Stocktake.org_id == _org()).one_or_none()
+        count = (own_count if request.method in ("GET", "HEAD") else locked_own_count)(db_session, scope, sid)
+    else:
+        count = db_session.query(Stocktake).filter(Stocktake.id == sid, Stocktake.org_id == _org()).one_or_none()
+    return _lock_count(db_session, _org(), sid, finishing=True) if finishing and count is not None else count
 
 
 def _only_sites():
@@ -1191,10 +1240,10 @@ def _only_sites():
 
 
 def _body(st: Stocktake) -> dict:
-    """A count as this person sees it. Someone limited to some sites can't move stock between places, so they are
-    offered none."""
-    body = serialise(db_session, st)
-    return body if selected_scope() is None else {**body, "places": []}
+    """A count as this person sees it. Someone limited to some sites is offered only places they can move stock to."""
+    only = _only_sites()
+    body = serialise(db_session, st, only)
+    return body if only is None else with_own_places(db_session, st, body)
 
 
 @stocktake_bp.errorhandler(SiteScopeError)
@@ -1365,7 +1414,7 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
         return exc.response()
     try:
         if selected_scope() is not None:
-            check_reasons(data.reasons)
+            check_reasons(db_session, line, data.reasons)
         records = resolve_line(
             db_session,
             _org(),
@@ -1390,7 +1439,7 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
 @stocktake_bp.route("/api/core/stocktakes/<stocktake_id>/complete", methods=["POST"])
 @requires_auth
 def complete_stocktake(stocktake_id: str):
-    st = _load(stocktake_id)
+    st = _load(stocktake_id, finishing=True)
     if st is None:
         return jsonify({"error": "Stocktake not found"}), 404
     if st.status == "done":

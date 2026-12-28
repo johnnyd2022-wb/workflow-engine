@@ -179,7 +179,8 @@ def test_the_role_does_nothing_else_whatever_it_grants(two_sites, db, flask_app,
     before = mine.quantity
     for method, path in (
         ("put", f"/api/core/inventory/{mine.id}"),
-        ("post", f"/api/core/inventory/{mine.id}/move"),
+        ("get", "/api/core/stock-locations"),
+        ("post", "/api/core/stock-locations"),
         ("delete", f"/api/core/inventory/{mine.id}"),
         ("post", "/api/core/inventory/consume-fifo"),
         ("get", "/core/inventory/add"),
@@ -264,6 +265,7 @@ def test_with_the_gate_off_even_a_role_set_in_the_database_opens_nothing(two_sit
                 "stocktake.list_stocktakes": "/api/core/stocktakes",
                 "stocktake.resolve_stocktake_line": f"/api/core/stocktakes/{uuid4()}/lines/{uuid4()}/resolve",
                 "stocktake.stocktake_page": "/core/stocktake",
+                "stock_locations.move_stock": f"/api/core/inventory/{uuid4()}/move",
             }[path[0]]
             assert staff.open(url, method=path[1], json={}).status_code == 403, url
 
