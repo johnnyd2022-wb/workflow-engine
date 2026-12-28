@@ -951,6 +951,8 @@ html:not([data-spa-theme="dark"]) .crm-badge--medium { color: #b45309; }
 /* The body is what scrolls. Its children keep their own height: left to shrink, a long form was
    squashed to fit and clipped (the New invoice sheet's lines and totals), with nothing to scroll to. */
 .crm-task-sheet__body > * { flex-shrink: 0; }
+.crm-task-sheet__error { flex: none; margin: 0 16px 12px; color: inherit; }
+
 .crm-task-sheet__footer {
   padding: 12px 16px;
   border-top: 1px solid var(--border-default, #e5e7eb);
