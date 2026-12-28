@@ -16,15 +16,23 @@
     <div class="dashboard-shell workspace-overview">
       <header class="workspace-header" aria-label="Your day">
         <div>
-          <p data-dashboard-today>Your overview</p>
+          <div class="home-dateline">
+            <p data-dashboard-today>Your overview</p>
+            <p class="dash-refresh"><span class="dash-live" aria-hidden="true"></span><span>Live · <span data-dashboard-date>just now</span></span></p>
+          </div>
           <h1 class="page-title"><span data-greeting>Welcome back</span>{% if g.current_user and g.current_user.first_name %}, <span class="home-name">{{ g.current_user.first_name }}</span>{% endif %}</h1>
           <p><span id="dashboard-page-title">{{ org_name or 'Your workspace' }}</span>{% if can('production.view') %}<span data-home-batches></span>{% endif %}</p>
           {% if can('production.view') %}
-          <a class="home-continue" href="/core/executions/live">View my batches <span aria-hidden="true">→</span></a>
+          <div class="home-priority">
+            {% if can('production.record') %}
+            <a class="home-next" data-home-next hidden>
+              <span><strong data-next-step></strong><small data-next-batch></small></span>
+              <span aria-hidden="true">→</span>
+            </a>
+            {% endif %}
+            <a class="home-continue" href="/core/executions/live">View my batches <span aria-hidden="true">→</span></a>
+          </div>
           {% endif %}
-        </div>
-        <div class="dash-header__side">
-          <p class="dash-refresh"><span class="dash-live" aria-hidden="true"></span><span>Live · updated <span data-dashboard-date>just now</span></span></p>
         </div>
       </header>
 
@@ -41,19 +49,6 @@
       <p class="dash-denied-notice" data-dashboard-denied role="status" hidden>You don't have access to that page with your role. Ask an admin if you need it.</p>
 
       <div class="workspace-stack">
-      {% if can('inventory.adjust') %}
-      <section class="dash-setup" data-dashboard-go-live hidden aria-labelledby="dash-go-live-title">
-        <div>
-          <h2 id="dash-go-live-title">Getting started · <span data-dashboard-setup-done>0</span> of <span data-dashboard-setup-total>0</span> done</h2>
-          <p data-dashboard-setup-next>From sign-up to your first sale traced to its batch.</p>
-        </div>
-        <div class="dash-setup__actions">
-          <a class="workspace-button workspace-button--primary" href="/core/getting-started">Continue setup</a>
-          <button type="button" class="dash-setup__hide" data-dashboard-go-live-hide>Hide</button>
-        </div>
-      </section>
-      {% endif %}
-
       <section class="workspace-card dash-attn" aria-labelledby="dashboard-attention-title">
         <div class="workspace-card__header">
           <h2 id="dashboard-attention-title">Needs attention</h2>
@@ -80,6 +75,19 @@
         {% endif %}
         <p class="workspace-caption" data-planned-work-summary>Loading planned priorities...</p>
         <ul class="dash-planned" data-planned-work-list></ul>
+      </section>
+      {% endif %}
+
+      {% if can('inventory.adjust') %}
+      <section class="dash-setup" data-dashboard-go-live hidden aria-labelledby="dash-go-live-title">
+        <div>
+          <h2 id="dash-go-live-title">Getting started · <span data-dashboard-setup-done>0</span> of <span data-dashboard-setup-total>0</span> done</h2>
+          <p data-dashboard-setup-next>From sign-up to your first sale traced to its batch.</p>
+        </div>
+        <div class="dash-setup__actions">
+          <a class="workspace-button workspace-button--primary" href="/core/getting-started">Continue setup</a>
+          <button type="button" class="dash-setup__hide" data-dashboard-go-live-hide>Hide</button>
+        </div>
       </section>
       {% endif %}
 

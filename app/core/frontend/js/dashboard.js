@@ -513,6 +513,7 @@
         var panel = root.querySelector('[data-home-running]');
         if (!panel) return;
         var steps = panel.querySelector('[data-home-steps]');
+        var priority = root.querySelector('[data-home-next]');
         try {
             var response = await fetch('/api/core/record-options?view=home', { signal: signal });
             if (!response.ok) throw new Error('Batches unavailable');
@@ -532,8 +533,16 @@
                 steps.append(link);
             });
             panel.hidden = !steps.childElementCount;
+            var first = data.batches[0];
+            if (first) {
+                priority.href = first.href;
+                setText(priority, '[data-next-step]', first.step_name);
+                setText(priority, '[data-next-batch]', [first.workflow, first.label, 'Step ' + first.step_number + ' of ' + first.step_total].filter(Boolean).join(' · '));
+            }
+            priority.hidden = !first;
         } catch (error) {
             if (signal.aborted || !root.isConnected) return;
+            priority.hidden = true;
             steps.textContent = 'We couldn’t load your next steps.';
             panel.hidden = false;
         }

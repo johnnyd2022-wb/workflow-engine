@@ -383,6 +383,11 @@ def test_home_uses_the_recording_queue_and_preserves_the_step_link(expired_stock
     }
     page.route("**/api/core/record-options?view=home", lambda route: route.fulfill(json={"batches": [batch]}))
     _open(page)
+    priority = page.locator("[data-home-next]")
+    expect(priority).to_have_attribute("href", batch["href"])
+    expect(priority).to_contain_text("Check strength")
+    expect(priority).to_contain_text("Batch 42")
+    expect(priority.locator("small strong")).to_have_count(0)
     link = page.locator("[data-home-steps] a")
     expect(link).to_have_attribute("href", batch["href"])
     expect(link).to_contain_text("My <strong>special</strong> gin")
@@ -395,7 +400,18 @@ def test_home_keeps_actions_and_plan_when_the_queue_is_unavailable(expired_stock
     page = expired_stock_page
     page.route("**/api/core/record-options?view=home", lambda route: route.fulfill(status=503))
     _open(page)
+    expect(page.locator("[data-home-next]")).to_be_hidden()
     expect(page.locator("[data-home-steps]")).to_contain_text("We couldn’t load your next steps")
     expect(page.locator(".home-actions a[href='/core/record']")).to_be_visible()
     expect(page.locator("[data-planned-work-summary]")).to_be_visible()
     expect(page.locator("[data-dashboard-error]")).to_be_hidden()
+
+
+def test_empty_recording_queue_keeps_batch_list_as_primary_action(expired_stock_page):
+    page = expired_stock_page
+    page.route("**/api/core/record-options?view=home", lambda route: route.fulfill(json={"batches": []}))
+    with page.expect_response("**/api/core/record-options?view=home"):
+        _open(page)
+    expect(page.locator("[data-home-next]")).to_be_hidden()
+    expect(page.get_by_role("link", name="View my batches")).to_be_visible()
+    expect(page.locator("[data-home-running]")).to_be_hidden()
