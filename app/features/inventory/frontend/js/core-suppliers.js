@@ -1,6 +1,6 @@
 /* Supplier add/edit form, shared by the Core inventory tab and the Suppliers page.
    It opens as a bottom sheet with the same chrome as the other Core sheets (system status, lots),
-   and exposes window.CoreSuppliers.openForm(supplier | null, onSaved).
+   and exposes window.CoreSuppliers.openForm(supplier | null, onSaved(supplier, editing, late)); late: the form had already been closed.
    The sheet is built on demand and attached to <body>, so it works on any page, is never left
    behind by an HTMX navigation, and needs no markup in the templates. */
 (function () {
@@ -96,21 +96,25 @@
     form.addEventListener('submit', async function (event) {
       event.preventDefault();
       // An edit sends only what changed, so it can't put back what somebody else has just corrected.
-      var payload = editing ? window.BizeEdits.changes(shown, typed()) : typed();
-      if (!payload) { closeSheet(); return; }
       save.disabled = true;
-      try {
-        var result = await window.CoreAPI.request('/suppliers' + (editing ? '/' + encodeURIComponent(supplier.id) : ''), {
-          method: editing ? 'PUT' : 'POST',
-          body: payload,
-        });
-        closeSheet();
-        if (onSaved) onSaved(result.supplier, editing);
-      } catch (err) {
-        message.textContent = window.BizeEdits.refused(err, shown) || err.message;
+      var values = typed();
+      var out = await window.BizeEdits.save({
+        shown: shown, on: overlay, form: editing ? values : undefined, name: values.name,
+        send: function (changes) {
+          return window.CoreAPI.request('/suppliers' + (editing ? '/' + encodeURIComponent(supplier.id) : ''), {
+            method: editing ? 'PUT' : 'POST',
+            body: changes || values,
+          });
+        },
+      });
+      if (!out.late && out.error) {
+        message.textContent = out.error;
         message.hidden = false;
         save.disabled = false;
+        return;
       }
+      if (!out.late) closeSheet();
+      if (out.saved && onSaved) onSaved(out.saved.supplier, editing, out.late);
     });
 
     sheet.append(header, form);
