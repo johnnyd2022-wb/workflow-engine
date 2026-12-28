@@ -13,6 +13,8 @@
     var categories = null;
     var source = null;
     var guide = null;
+    var rows = {};    // product key -> its row on screen: { form, unsaved() }
+    var asked = 0;
 
     // A rate keeps its decimals: money() would show 3.8999 as $3.90.
     function rateMoney(value) { return '$' + Number(value).toLocaleString('en-NZ', { maximumFractionDigits: 4 }); }
@@ -57,7 +59,11 @@
         categories = cat.categories; source = cat.source; guide = cat.guide;
         renderRates();
       }
+      var ask = ++asked;
       var data = await api('GET', '/api/compliant/nz-alcohol/excise/products');
+      if (ask !== asked) return; // a later save asked again, and that answer is newer
+      var before = rows, focused = document.activeElement;
+      rows = {};
       var wrap = page.querySelector('[data-excise-products]'); wrap.replaceChildren();
       var summary = page.querySelector('[data-products-summary]');
       var products = data.products || [];
@@ -74,12 +80,20 @@
       var params = new URLSearchParams(window.location.search);
       var targetProfile = params.get('profile'), targetOutput = params.get('output');
       var target = null;
-      products.forEach(function (p, index) {
-        var id = 'customs-product-' + index;
+      function show(key, row, p) {
+        rows[key] = row;
+        wrap.append(row.form);
+        if (!target && ((targetProfile && p.profile_id === targetProfile) || (targetOutput && p.output_id === targetOutput))) target = row.form;
+      }
+      products.forEach(function (p) {
+        var key = p.output_id || p.profile_id;
+        // Saving one product must not lose what was typed for another: its row stays as it is, still comparing
+        // with what it showed when it was opened.
+        if (before[key] && before[key].unsaved()) return show(key, before[key], p);
+        var id = 'customs-product-' + key;
         var gaps = missing(p);
         var f = el('form', { className: 'customs-product' + (gaps.length ? ' customs-product--todo' : ''), id: id });
         if (savedProfileId && p.profile_id === savedProfileId) f.classList.add('customs-product--saved');
-        if (!target && ((targetProfile && p.profile_id === targetProfile) || (targetOutput && p.output_id === targetOutput))) target = f;
         var head = el('div', { className: 'customs-product__head' }, [
           el('strong', { className: 'customs-product__name', text: p.name }),
           el('span', { className: 'customs-chip' + (p.not_alcohol ? '' : ' customs-chip--' + (gaps.length ? 'open' : 'complete')), text: p.not_alcohol ? 'Not alcohol' : gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' }),
@@ -107,8 +121,7 @@
           var when = new Date(p.not_alcohol.marked_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
           f.append(who, el('p', { className: 'customs-product__note', text: 'Left out of excise. Marked by ' + (p.not_alcohol.marked_by || 'someone who has left') + ' on ' + when + '.' }), el('div', { className: 'customs-product__actions' }, [undo]));
           addHistory(f, p);
-          wrap.append(f);
-          return;
+          return show(key, { form: f, unsaved: function () { return false; } }, p);
         }
         var type = categorySelect(id, p.name, p.excise_category);
         var vol = el('input', { name: 'pack_volume_ml', id: id + '-vol', type: 'number', min: '0.01', max: '100000', step: '0.01', placeholder: '700', 'aria-label': 'Pack size in mL for ' + p.name });
@@ -123,7 +136,7 @@
         if (p.output_id && !p.excise_category) {
           var mark = el('button', { type: 'button', className: 'customs-link-button', text: 'Not alcohol?', 'aria-label': 'Mark ' + p.name + ' as not alcohol' });
           mark.addEventListener('click', function () {
-            U.askNotAlcohol(page, p, function () { return loadProducts().catch(function (err) { fail(err.message); }); });
+            U.askNotAlcohol(page, p, function () { Object.assign(shown, setup()); return loadProducts().catch(function (err) { fail(err.message); }); });
           });
           actions.append(mark);
         }
@@ -141,6 +154,7 @@
           var selection = madeBy ? p.workflows[madeBy.value] : p;
           var linking = Boolean(madeBy && selection);
           save.disabled = true;
+          var sent = setup();
           var out = await window.BizeEdits.save({
             shown: shown, on: f, name: p.name, leave: 'reload the page',
             // Only linking it to its workflow output is a change too.
@@ -156,10 +170,13 @@
           save.disabled = false;
           if (out.unchanged) return say('You haven\'t changed anything for this product.');
           if (out.error) return say(out.error);
+          Object.assign(shown, sent);
+          if (madeBy) madeBy.value = '';
           loadProducts(out.saved.saved_profile_id).catch(function (err) { fail(err.message); });
         });
-        wrap.append(f);
+        show(key, { form: f, unsaved: function () { return Boolean((madeBy && madeBy.value) || window.BizeEdits.changes(shown, setup())); } }, p);
       });
+      if (focused && focused !== document.activeElement && wrap.contains(focused)) focused.focus({ preventScroll: true });
       renderRates(products);
       if (target) {
         target.classList.add('customs-product--focus');
