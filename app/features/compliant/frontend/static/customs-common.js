@@ -147,6 +147,12 @@
     return rows;
   }
 
+  // One saved change to a product's Customs setup, in a sentence (WB EXCISE-SETUP-NO-HISTORY).
+  function setupChange(change) {
+    var when = new Date(change.at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Pacific/Auckland' });
+    return when + ', ' + (change.by || 'biz-e') + ': ' + change.changes.join('; ') + '.';
+  }
+
   function setNotAlcohol(outputId, on, confirmed) {
     return api('PUT', '/api/compliant/nz-alcohol/excise/products/not-alcohol', { output_id: outputId, not_alcohol: on, confirmed: Boolean(confirmed) });
   }
@@ -188,6 +194,6 @@
   window.CustomsUI = {
     api: api, saveKey: saveKey, keepKeyAfter: keepKeyAfter, el: el, fmtDate: fmtDate, shortDate: shortDate, money: money, wholeMoney: wholeMoney, num: num,
     qty: qty, amount: amount, dayMonth: dayMonth, todayIso: todayIso, daysUntil: daysUntil, plural: plural, displayReference: displayReference, stockProductKey: stockProductKey, failer: failer, markNotLoaded: markNotLoaded, fact: fact,
-    productImage: productImage, lotGroupImage: lotGroupImage, setNotAlcohol: setNotAlcohol, askNotAlcohol: askNotAlcohol, disambiguate: disambiguate,
+    productImage: productImage, lotGroupImage: lotGroupImage, setNotAlcohol: setNotAlcohol, setupChange: setupChange, askNotAlcohol: askNotAlcohol, disambiguate: disambiguate,
   };
 })();

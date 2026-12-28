@@ -45,6 +45,8 @@ _NEEDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("core_task.", ("production",)),
     ("operational_case.", ("production",)),
     ("contract", ("production", "sales")),
+    # A product's Customs setup: read on the Customs pages, which need compliance.view. In no feed here.
+    ("excise_setup.", ()),
 )
 _ACCOUNT_EVENT_PREFIX = "user."
 _SALE_FIELDS = frozenset(
