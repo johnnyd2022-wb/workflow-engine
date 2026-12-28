@@ -35,7 +35,7 @@ from app.core.security.people import (
     validate_new_password,
 )
 from app.core.security.permissions import requires_auth, requires_org_scope, requires_role
-from app.core.security.role_edits import check_role_edit, role_access
+from app.core.security.role_edits import check_person_edit, check_role_edit, role_access
 from app.core.security.staff_site_roles import (
     lock_role_administration,
     replace_site_config,
@@ -45,7 +45,6 @@ from app.core.security.staff_site_roles import (
 )
 from app.core.utils.emit_event import emit_event
 from app.core.utils.log_action import log_action
-from app.core.utils.seen_edits import refuse_if_changed
 from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, read_json
@@ -299,26 +298,23 @@ def update_user(user_id: str):
             return jsonify({"error": "This person hasn't accepted their invite yet."}), 400
 
         names = {option["value"]: option["label"] for option in role_options(customs)}
-        refuse_if_changed(
-            "person",
-            {"role": "Their role"},
-            {"role": role_value(target)},
-            data,
-            data.get("seen"),
-            show=lambda _field, value: names.get(value, "a role that was deleted"),
-        )
+        effective_role = role or target.role
+        sets_expiry = "access_expires_at" in data or (role == UserRole.AUDITOR and target.role != UserRole.AUDITOR)
+        expires = parse_access_expiry(data.get("access_expires_at"), effective_role) if sets_expiry else None
+        db.refresh(target, with_for_update={"key_share": True})  # biz-e staff change end dates without the role lock
+        now = {"role": role_value(target), "access_expires_at": target.access_expires_at}
+        check_person_edit(now, data, names, expires=expires)
 
         org_users = UserRepository(db).list_users_for_org(g.current_org_id)
         check_change(g.current_user, target, org_users, role=role, is_active=is_active)
 
-        effective_role = role or target.role
         before = {
             "role": role_value(target),
             "is_active": target.is_active,
             "access_expires_at": target.access_expires_at.isoformat() if target.access_expires_at else None,
         }
-        if "access_expires_at" in data or (role == UserRole.AUDITOR and target.role != UserRole.AUDITOR):
-            target.access_expires_at = parse_access_expiry(data.get("access_expires_at"), effective_role)
+        if sets_expiry:
+            target.access_expires_at = expires
         if role is not None:
             target.role = role
             target.custom_role_id = custom.id if custom is not None else None

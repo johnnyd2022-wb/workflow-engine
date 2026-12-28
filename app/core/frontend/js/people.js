@@ -156,6 +156,7 @@
         wrap.append(b);
       }
       if (p.status === 'invited') add('New invite link', function () { reissue(p); });
+      if (!isMe && p.status !== 'deactivated' && needsExpiry(p.role)) add('Change end date', function () { changeEndDate(p); });
       if (!isMe && (p.status === 'active' || p.status === 'expired' || p.status === 'invited')) {
         add(p.status === 'invited' ? 'Cancel invite' : 'Deactivate', function () { deactivate(p); }, true);
       }
@@ -267,14 +268,20 @@
       render();
     }
 
+    // The day access ends, in New Zealand, as a date field holds it.
+    function endDay(p) {
+      return p.access_expires_at ? new Date(p.access_expires_at).toLocaleDateString('en-CA', { timeZone: 'Pacific/Auckland' }) : '';
+    }
+
     // Switching someone to Auditor needs an end date; ask for it in a small dialog
     // (window.prompt doesn't work everywhere and can't show a date picker).
-    function askExpiry(p) {
+    function askExpiry(p, action, day) {
       return new Promise(function (resolve) {
         var dlg = document.querySelector('[data-people-expiry-dialog]');
         var input = dlg.querySelector('input[type="date"]');
         dlg.querySelector('[data-people-expiry-name]').textContent = p.display_name;
-        input.value = '';
+        input.value = day || '';
+        dlg.querySelector('[data-people-expiry-ok]').textContent = action;
         var finish = function (value) { dlg.close(); resolve(value); };
         dlg.querySelector('[data-people-expiry-ok]').onclick = function () { finish(input.value || null); };
         dlg.querySelector('[data-people-expiry-cancel]').onclick = function () { finish(null); };
@@ -284,16 +291,32 @@
     }
 
     async function changeRole(p, sel) {
-      var body = { role: sel.value, seen: { role: p.role } };
+      var body = { role: sel.value };
       if (needsExpiry(sel.value)) {
-        var until = await askExpiry(p);
+        var until = await askExpiry(p, 'Make auditor');
         if (!until) { sel.value = p.role; return; }
         body.access_expires_at = until;
       }
+      if (!await savePerson(p, body, function (user) { return ' is now ' + roleLabel(user.role) + '.'; })) sel.value = p.role;
+    }
+
+    async function changeEndDate(p) {
+      var until = await askExpiry(p, 'Save end date', endDay(p));
+      if (!until) return;
+      // The date field can't show a time. Sending the same day would move an earlier cutoff to the end of that day,
+      // and could give back access that has already ended.
+      if (until === endDay(p)) { say(p.display_name + "'s end date is still " + formatDate(p.access_expires_at) + '. Choose another day to change it.', true); return; }
+      await savePerson(p, { role: p.role, access_expires_at: until }, function (user) { return ' has access until ' + formatDate(user.access_expires_at) + '.'; });
+    }
+
+    // Sends what this page showed with the change, so an old page can't undo what another admin did meanwhile.
+    async function savePerson(p, body, words) {
+      body.seen = { role: p.role, access_expires_at: p.access_expires_at };
       try {
         var data = await api('PATCH', '/org/users/' + p.id, body);
         replacePerson(data.user);
-        say(p.display_name + ' is now ' + roleLabel(data.user.role) + '.', true);
+        say(p.display_name + words(data.user), true);
+        return true;
       } catch (err) {
         var now = window.BizeEdits.now(err);
         if (now) {
@@ -306,10 +329,10 @@
           } catch (_) {
             say(p.display_name + ': ' + err.message + ' Reload the page before changing it.', false);
           }
-          return;
+          return true; // the row has been drawn again
         }
-        sel.value = p.role;
         say(err.message, false);
+        return false;
       }
     }
 
