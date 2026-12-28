@@ -93,3 +93,50 @@ def test_twelve_steps_stay_in_order_through_a_drag_and_an_edit(logged_in_page: P
     execution = page.request.get(f"/api/core/executions/{batch.json()['id']}/with-process").json()["execution"]
     recorded = sorted(execution["execution_steps"], key=lambda step: step["step_number"])
     assert [step["step_id"] for step in recorded] == [ids[name] for name in after]
+
+
+def test_two_very_large_positions_are_not_rounded_together(logged_in_page: Page):
+    """As a JavaScript number both are 1e20, and then the step number would decide: the wrong way round."""
+    page = logged_in_page
+    pid, late = _create_process_with_step(page, f"E2E Far {uuid.uuid4().hex[:8]}")
+    made = {"id": str(uuid.uuid4()), "name": "Early wash", "quantity": 1, "unit": "L"}
+    saved = page.request.post(
+        f"/api/core/processes/{pid}/steps",
+        headers=csrf_headers(page),
+        data={"step_number": 2, "name": "Early", "outputs": [made]},
+    )
+    assert saved.ok, saved.text()
+    early = saved.json()["id"]
+    needs = {
+        "id": str(uuid.uuid4()), "name": "Early wash", "quantity": 1, "unit": "L", "source_output_id": made["id"],
+        "source_step_id": early, "is_variable": True, "requires_inventory_selection": True,
+    }  # fmt: skip
+    for method, path, data in (
+        ("PUT", f"/api/core/processes/{pid}/steps/{late}", {"inputs": [needs]}),
+        (
+            "POST",
+            f"/api/core/processes/{pid}/steps/reorder",
+            {"orders": [{"id": early, "position": 10**20}, {"id": late, "position": 10**20 + 1000}]},
+        ),
+        ("PUT", f"/api/core/processes/{pid}", {"is_draft": False}),
+    ):
+        done = page.request.fetch(path, method=method, headers=csrf_headers(page), data=data)
+        assert done.ok, (path, done.text())
+
+    for url, cards in (
+        ("/core/flows?id={}", "#steps-container"),
+        ("/core/flows/create/next-steps?id={}", "#next-steps-steps-container"),
+    ):
+        page.goto(url.format(pid))
+        shown = page.locator(f"{cards} .step-card")
+        expect(shown).to_have_count(2)
+        assert shown.evaluate_all("cards => cards.map(card => card.dataset.stepId)") == [early, late], url
+
+    page.goto(f"/core/flows/create/summary?id={pid}")  # the last step
+    expect(page.locator("#flow-compliance-panel")).to_contain_text("Step 2 — Mix")
+
+    # Recording the last step: what the step before it makes is work in progress, not a finished product.
+    page.goto(f"/core/flows/batches/start?draft=1&id={pid}&step_id={late}")
+    missing = page.locator(".exec-add-missing-item-btn[data-input-name='Early wash']")
+    expect(missing).to_have_attribute("data-expected-inventory-type", "work_in_progress")
+    expect(missing).to_have_attribute("data-producing-step-name", "Early")

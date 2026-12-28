@@ -56,19 +56,8 @@
     });
   }
 
-  // Positions arrive as text ("10000.000…"): compared as text, step 10 would come before step 2.
-  function stepPosition(step) {
-    const position = step && step.position != null && step.position !== '' ? Number(step.position) : NaN;
-    return Number.isFinite(position) ? position : Infinity; // not saved yet, so after the saved ones
-  }
-
   function sortStepsForDisplay(steps) {
-    return [...(steps || [])].sort(function(a, b) {
-      const pa = stepPosition(a);
-      const pb = stepPosition(b);
-      if (pa !== pb) return pa - pb;
-      return ((a && a.step_number) || 0) - ((b && b.step_number) || 0);
-    });
+    return [...(steps || [])].sort(window.StepPosition.compare);
   }
 
   window.ProcessModalStepData = Object.freeze({
