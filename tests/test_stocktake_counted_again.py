@@ -1,7 +1,8 @@
 """A difference is explained once, however many counts found it (WB STOCKTAKE-TWO-OPEN-COUNTS).
 
 A line whose stock was corrected after it was counted has to be counted again before it can be resolved.
-Sales, production, moves and wastage after the count leave it as it was: the difference stands beside them.
+Sales, production and moves after the count leave it as it was: the difference stands beside them. Wastage is
+asked about (tests/test_stocktake_wastage_since_count.py).
 """
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
@@ -340,11 +341,6 @@ def _move_out(st, lot):
     st["repo"].move_lot(st["org"].id, lot.id, "5", st["car"].id, TODAY)
 
 
-def _wastage(st, lot):
-    body = {"entries": [{"inventory_item_id": str(lot.id), "quantity_wasted": 5, "reason": "Dropped"}]}
-    assert st["client"].post("/api/core/inventory/wastage", json=body).status_code in (200, 201)
-
-
 def _investigated(st, lot):
     client = st["client"]
     other = _count(client, _start(client), {(MAIN, "VAT44"): "47"})
@@ -369,7 +365,6 @@ def _renamed(st, lot):
         (_sale_undone, 52),
         (_production, 42),
         (_move_out, 42),
-        (_wastage, 42),
         (_investigated, 47),
         (_renamed, 47),
     ],
