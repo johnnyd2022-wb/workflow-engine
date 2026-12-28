@@ -5,18 +5,24 @@
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
+from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.site import Site
+from app.core.db.models.user import User
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
 from app.features.compliant.modules.nz_alcohol import excise, late_removals, premises
 from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
+from app.features.crm.models.crm_task import CRMTask
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.sites.service import ensure_default
+from app.features.tastings.models import Tasting, TastingAllocation, TastingStockLot
+from app.features.tastings.services import tasting_service
 from tests.factories import grant_multi_site
 from tests.product_outputs import output_for
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
@@ -24,6 +30,7 @@ from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
 from tests.test_excise_duty_paid import charged
 from tests.test_excise_old_rows import BATCH, LOT, make_old
+from tests.test_tastings import payload
 
 JUL, AUG, SEP, OCT, NOV = (date(2026, month, 1) for month in (7, 8, 9, 10, 11))
 TODAY = date(2026, 11, 5)
@@ -77,6 +84,16 @@ class Switch:
     def sell(self, units, month, lot=None, number=None):
         return self.world["sell"](lot or self.lot, str(units), month.replace(day=10), number)
 
+    def taste(self, units, day, lot=None):
+        """Bottles taken out to a tasting on ``day``, recorded now. Returns the record its removal has."""
+        lot, rep = lot or self.lot, self.db.query(User).filter_by(org_id=self.org_id).first()
+        lot.extra_data = {**lot.extra_data, "opening_stock": True}
+        event = tasting_service.save_event(self.db, self.org_id, rep.id, payload(rep, lot, str(units)))
+        tasting_service.dispatch(self.db, self.org_id, rep.id, event.id, {"actual_date": day.isoformat()}, str(uuid4()))
+        self.db.commit()
+        (taken,) = self.db.query(TastingStockLot).filter_by(org_id=self.org_id, tasting_id=event.id)
+        return f"tasting:{taken.id}"
+
     def draft(self, month, licence=None, frequency="monthly"):
         return excise.draft(
             self.db, self.org_id, month, frequency, today=TODAY, licence_id=licence.id if licence else None
@@ -118,9 +135,78 @@ def switch(world):
     yield made
     db, org_id = made.db, made.org_id
     db.rollback()
+    for model in (TastingAllocation, TastingStockLot, Tasting, CRMTask, InventoryMovement):
+        db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     for model in (ExciseLeftOutRemoval, ExciseLodgement, CustomsCoverage, CustomsLicence):
         db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     db.commit()
+
+
+def tastings(draft):
+    """The record of each tasting an entry charges for."""
+    rows = [row for line in draft["lines"] for row in line["removals"] if row["kind"] == "tasting"]
+    return [row["record"] for row in rows + [a for a in draft["adjustments"] if a["kind"] == "tasting"]]
+
+
+def test_a_tasting_in_a_month_lodged_as_one_site(switch):
+    """The page failed for a business that lodged as one site, had a tasting, then added licences. One tasting is on
+    the July entry; another in July, recorded since, goes on the next entry of one licence."""
+    on_july = switch.taste(2, JUL.replace(day=3))
+    assert tastings(switch.lodge(JUL).snapshot) == [on_july]
+    late = switch.taste(3, JUL.replace(day=5))
+    switch.several()
+    first, second = switch.licence("CCA-1", switch.main), switch.licence("CCA-2", switch.second_site(), kind="oss")
+    assert (tastings(switch.draft(AUG, first)), tastings(switch.draft(AUG, second))) == ([late], [])
+    assert switch.position()["unlodged_periods"] == 6  # August to October, for each licence
+    assert tastings(switch.lodge(AUG, first).snapshot) == [late]
+    assert tastings(switch.draft(SEP, first)) == []
+
+
+def test_stock_measured_for_one_site_counts_its_tastings(switch):
+    """The tasting's bottles are on its own record, which says the site they left."""
+    from app.features.compliant.modules.nz_alcohol.stock_measures import NZAlcoholStockMeasures
+
+    switch.several()
+    bond = switch.second_site()
+    switch.licence("CCA-1", switch.main)
+    record = switch.taste(2, JUL.replace(day=3))
+
+    def left(site):
+        flows = NZAlcoholStockMeasures().flows(switch.db, switch.org_id, JUL, AUG, site.id)
+        return [(flow.record, flow.quantity) for flow in flows]
+
+    assert (left(switch.main), left(bond)) == ([(record, 2)], [])
+
+
+def test_an_entry_two_licences_show_is_counted_once(switch):
+    """July, lodged as one site, is on each licence's page. No total or count may add it up per licence."""
+    from app.features.compliant.modules.nz_alcohol.stock_measures import NZAlcoholStockMeasures
+
+    switch.sell(10, JUL)
+    switch.lodge(JUL)
+    switch.several()
+    licences = switch.licence("CCA-1", switch.main), switch.licence("CCA-2", switch.second_site(), kind="oss")
+    shown = excise.entries(switch.db, switch.org_id, JUL, "monthly", today=TODAY)
+    assert [(e["status"], e["whole_business"], e["total_duty"]) for e in shown] == [("lodged", True, "197.43")] * 2
+    totals = switch.position()
+    assert (totals["year"]["duty"], totals["year"]["lodged_periods"]) == ("197.43", 1)
+    assert totals["unlodged_periods"] == 6  # August to October, for each licence
+    # Were it the period now running, it is that period's figure once.
+    settings = {"excise_frequency": "monthly", "excise_tracking_from": "2026-07-01"}
+    profile = SimpleNamespace(settings=settings, created_at=None)
+    july = excise.position(switch.db, switch.org_id, profile, today=JUL.replace(day=20))["this_period"]
+    entry = shown[0]
+    assert (july["total_lal"], july["estimate"]) == (entry["total_lal"], entry["entry"]["total"])
+    for licence in licences:
+        rows, waiting, _ = excise.period_picker(
+            switch.db, switch.org_id, excise.settings_for(profile), licence.id, TODAY
+        )
+        assert [bool(lodged) for start, _end, lodged in rows if start == JUL] == [True]
+        assert [choice["period_start"] for choice in waiting] == ["2026-08-01"] * 2
+    # What stock reports, and the records kept as evidence, say was declared.
+    measures = NZAlcoholStockMeasures()
+    assert [r["measure"] for r in measures.declared(switch.db, switch.org_id, JUL, AUG)] == [entry["total_lal"]]
+    assert len(measures.declared_periods(switch.db, switch.org_id, 12)) == 1
 
 
 def test_an_entry_lodged_as_one_site_is_not_offered_again(switch):

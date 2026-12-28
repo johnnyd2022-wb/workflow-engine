@@ -294,10 +294,12 @@ class Places:
     def was_licensed(self, removal: Removal) -> bool:
         """Whether a removal the one-site rule counts belongs in an entry lodged as one site. Stock at a site added
         since does unless no licence has ever covered its place: then its duty was paid when it was sent there."""
+        if removal.kind == "tasting":
+            return True  # its own record is what was removed
         site, place = removal.item.site_id, removal.item.location_id
         if removal.received_at is not None:
             site, place = removal.received_at["site_id"], removal.received_at["location_id"]
-        return removal.kind == "tasting" or site in self._first_site or (site, place) in self._covered
+        return site in self._first_site or (site, place) in self._covered
 
 
 def _site_transfer_removals(session: Session, org_id: UUID, start: date, end: date, licence_id: UUID) -> list[Removal]:
@@ -2509,11 +2511,13 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
             lodged_duty += _year_duty(lg.snapshot or {}, lg.period_start, end, year_ago)
             lodged_count += 1
     start = period_for(today, frequency)[0]
-    # With several sites the period's figures are the sum of each CCA's entry.
+    # With several sites the period's figures are the sum of each CCA's entry. One lodged as one site shows for every
+    # licence, and counts once.
+    running = [p for p in entry_periods(session, org_id, start, frequency, paid) if p[0] <= today < p[1]]
+    once = {entry.id if entry else (first, licence): (first, licence) for first, _end, licence, entry in running}
     currents = [
         draft(session, org_id, first, frequency, today=today, licence_id=licence, paid=paid)
-        for first, end, licence, _entry in entry_periods(session, org_id, start, frequency, paid)
-        if first <= today < end
+        for first, licence in once.values()
     ]
     # No licence is in force any more: the draft says to register one.
     currents = currents or [draft(session, org_id, today, frequency, today=today, paid=paid)]

@@ -1,6 +1,6 @@
 """Whatever order things happen in, every bottle sold is declared to Customs exactly once.
 
-Each history is made from a seed: sales are made, changed, voided and given another date, several sites are switched
+Each history is made from a seed: sales are made, changed, voided and given another date, stock goes to tastings, several sites are switched
 on and off, licences are registered, and entries are lodged in between. Then everything still open is lodged. For each
 sale, what the entries charged for or named as duty paid, less what they listed as a possible credit, must be what was
 sold in the end. A failure prints the history: ``EXCISE_HISTORIES=500`` tries that many.
@@ -34,6 +34,11 @@ MONTHS = [JUL, AUG, SEP, OCT, date(2026, 11, 1), date(2026, 12, 1), date(2027, 1
 PLACES = ("main", "bond", "main's second batch")
 
 
+def about(row):
+    """What a row of an entry is about: its invoice or, for a tasting, the tasting."""
+    return row.get("invoice_id") or row["record"]
+
+
 class History:
     def __init__(self, switch, seed):
         self.switch, self.db, self.org_id = switch, switch.db, switch.org_id
@@ -43,6 +48,7 @@ class History:
         self.lots = [switch.lot, switch.second_lot(self.bond), switch.second_lot(switch.main, "MAIN-2")]
         switch.several(False)
         self.sales, self.several, self.licensed = [], False, False
+        self.tasted = {}
 
     def tell(self, *words):
         self.told.append(" ".join(map(str, words)))
@@ -50,7 +56,7 @@ class History:
     # --- what can happen ---------------------------------------------------------------------------
 
     def step(self):
-        steps = [self.sell, self.sell, self.lodge, self.lodge, self.lodge, self.switch_sites]
+        steps = [self.sell, self.sell, self.taste, self.lodge, self.lodge, self.lodge, self.switch_sites]
         steps += [self.resize, self.resize, self.split, self.redate] if self.sales else []
         self.rng.choice(steps)()
 
@@ -62,6 +68,19 @@ class History:
         invoice = self.switch.world["sell"](self.lots[lot], units, day, f"INV-{len(self.sales) + 1}")
         self.sales.append({"invoice": invoice, "units": units, "was": [units], "lot": lot})
         self.tell("sell", invoice.invoice_number, units, "from", PLACES[lot], day)
+
+    def taste(self):
+        """Bottles leave for a tasting. Its record keeps the licence they left for good. One taken with no licence
+        stops every licence's entry for its month until it is corrected, so here it is in a month lodged already."""
+        lot, units, day = self.rng.choice((0, 0, 1)), self.rng.randint(1, 4), self.day()
+        paid, place = DutyPaid(self.db, self.org_id), self.lots[lot]
+        if not paid.place(place.site_id, place.location_id, day) and not any(
+            e.licence_id is None and e.period_start <= day <= e.period_end for e in paid.entries
+        ):
+            return
+        record = self.switch.taste(units, day, place)
+        self.tasted[record] = units
+        self.tell("taste", record, units, "from", PLACES[lot], day)
 
     def resize(self):
         """As an edited invoice does: the stock goes back and is taken again in a new record. 0 voids it."""
@@ -180,18 +199,18 @@ class History:
         records = [r.record for r in waiting]
         assert len(records) == len(set(records)), "\n".join(["a sale waits twice", *self.told])
         for removal in waiting:
-            declared[removal.invoice_id] += removal.quantity
+            declared[removal.invoice_id or removal.record] += removal.quantity
             charged += removal.quantity
         for ledger in paid.ledgers:
             for row in paid.late(ledger).credits:
-                credited[row["invoice_id"]] += Decimal(row["quantity"])
+                credited[about(row)] += Decimal(row["quantity"])
         self.compare(declared, credited, charged)
 
     def lodged(self):
         declared, credited, charged = defaultdict(Decimal), defaultdict(Decimal), Decimal(0)
         for entry in DutyPaid(self.db, self.org_id).entries:
             for row, what, units in self.accounted(entry):
-                (credited if what == "credit" else declared)[row["invoice_id"]] += units
+                (credited if what == "credit" else declared)[about(row)] += units
                 charged += units if what in ("charged", "late") else 0
         return declared, credited, charged
 
@@ -202,7 +221,10 @@ class History:
             over = declared[key] - sale["units"]
             if not over <= credited[key] <= declared[key] - min(sale["was"]) or over < 0:
                 wrong.append(f"{name}: sold {sale['units']}, declared {declared[key]}, credit {credited[key]}")
-        sold = sum(s["units"] for s in self.sales)
+        for record, units in self.tasted.items():
+            if (declared[record], credited[record]) != (units, 0):
+                wrong.append(f"{record}: {units} taken, declared {declared[record]}, credit {credited[record]}")
+        sold = sum(s["units"] for s in self.sales) + sum(self.tasted.values())
         if charged < sold:
             wrong.append(f"charged for {charged} of {sold} bottles")
         assert not wrong, "\n".join(["", *wrong, "", *self.told])
@@ -276,7 +298,7 @@ class OldHistory(History):
         charged, doubtful = defaultdict(Decimal), defaultdict(Decimal)
         for said in self.said.values():
             for row, what, units in self.accounted(said):
-                charged[row["invoice_id"]] += units if what in ("charged", "late") else 0
+                charged[about(row)] += units if what in ("charged", "late") else 0
         for row in self.to_check():
             doubtful[row["invoice_id"]] += Decimal(row["quantity"])
         for sale in self.sales:
@@ -285,7 +307,8 @@ class OldHistory(History):
         story = "\n".join(["", self.shape, *self.told])
         for sale in self.sales:
             assert charged[sale["invoice"].xero_invoice_id] <= max(sale["was"]), story
-        sold = sum(sale["units"] for sale in self.sales)
+        assert {record: charged[record] for record in self.tasted} == self.tasted, story
+        sold = sum(sale["units"] for sale in self.sales) + sum(self.tasted.values())
         assert sum(charged.values()) + sum(doubtful.values()) >= sold, story
 
 
