@@ -13,7 +13,7 @@
     var categories = null;
     var source = null;
     var guide = null;
-    var rows = [];    // the rows on screen: { product, form, unsaved(), refresh(product) }
+    var rows = [];    // the rows on screen: { product, form, unsaved(), refresh(product), typed() }
     var asked = 0;
     var made = 0;     // rows drawn so far, so a kept one never shares an id with a new one
 
@@ -120,8 +120,12 @@
       products.forEach(function (p) {
         // Saving one product must not lose what was typed for another: its row stays as it is, still comparing
         // with what it showed when it was opened.
-        var kept = before.find(function (row) { return sameProduct(row.product, p); });
-        if (kept && kept.unsaved()) { kept.product = p; kept.refresh(p); return show(kept, p); }
+        var were = before.filter(function (row) { return sameProduct(row.product, p); });
+        var drafts = were.filter(function (row) { return row.unsaved(); });
+        // Linking a setup to its workflow output turns two rows into one, so neither old row fits it. It's drawn
+        // again, with what was typed in either.
+        var linked = drafts.length > 0 && !p.needs_output && were.some(function (row) { return row.product.needs_output; });
+        if (drafts.length && !linked) { drafts[0].product = p; drafts[0].refresh(p); return show(drafts[0], p); }
         var id = 'customs-product-' + (++made);
         var gaps = missing(p);
         var f = el('form', { className: 'customs-product' + (gaps.length ? ' customs-product--todo' : ''), id: id });
@@ -145,7 +149,7 @@
           head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
         }
         var who = el('div', { className: 'product-image-heading customs-product__who' }, [U.productImage(p.product_image_url, 'workflow'), head]);
-        if (p.not_alcohol) {
+        if (p.not_alcohol && !linked) {
           f.append(who, el('p', { className: 'customs-product__note', text: 'Left out of excise. ' + markedBy(p) }), el('div', { className: 'customs-product__actions' }, [undoButton(p)]));
           addHistory(f, p);
           return show({ product: p, form: f, unsaved: function () { return false; } }, p);
@@ -189,6 +193,33 @@
           return { excise_category: type.value, pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value };
         }
         var shown = window.BizeEdits.open(setup());
+        if (linked) carryOver();
+        // Fills in what was typed in the rows this one replaces, each value still comparing with what its own row
+        // showed. Both rows can have a different value for one field: the setup's is used, and the other is told.
+        function carryOver() {
+          var inputs = { excise_category: type, pack_volume_ml: vol, tariff_item: tar, abv_fallback: abv };
+          var labels = { excise_category: 'product type', pack_volume_ml: 'pack size', tariff_item: 'tariff item override', abv_fallback: 'ABV fallback' };
+          var from = {}, left = [];
+          function words(key, value) {
+            if (value === null) return 'nothing';
+            return key === 'excise_category' ? type.querySelector('option[value="' + CSS.escape(value) + '"]').textContent : value;
+          }
+          drafts.sort(function (a, b) { return Boolean(b.product.needs_output) - Boolean(a.product.needs_output); });
+          drafts.forEach(function (row) {
+            var typed = row.typed() || { seen: {} };
+            Object.keys(typed.seen).forEach(function (key) {
+              var value = typed[key] === null ? '' : typed[key];
+              if (!from[key]) { from[key] = row; inputs[key].value = value; shown[key] = typed.seen[key]; }
+              else if (inputs[key].value !== value) left.push(words(key, typed[key]) + ' for ' + labels[key]);
+            });
+            if (focused && row.form.contains(focused)) focused = (focused.name && f.elements[focused.name]) || focused;
+          });
+          if (!Object.keys(from).length) return; // only an output was picked, and it has one now
+          var note = p.name + ' was linked to its workflow output while you were typing. What you typed is still here. Check it, then save.';
+          if (left.length) note += ' You also typed ' + left.join(' and ') + ' in the other row, which isn’t used.';
+          actions.after(el('p', { className: 'customs-product__note customs-product__note--wide', role: 'status', text: note }));
+        }
+        if (linked) refresh(p);
         function say(words) { said.textContent = words; said.hidden = false; }
         f.addEventListener('submit', async function (e) {
           e.preventDefault(); fail(''); said.hidden = true;
@@ -215,7 +246,7 @@
           if (madeBy) madeBy.value = '';
           loadProducts(out.saved.saved_profile_id).catch(function (err) { fail(err.message); });
         });
-        show({ product: p, form: f, refresh: refresh, unsaved: function () { return Boolean((madeBy && madeBy.value) || window.BizeEdits.changes(shown, setup())); } }, p);
+        show({ product: p, form: f, refresh: refresh, typed: function () { return window.BizeEdits.changes(shown, setup()); }, unsaved: function () { return Boolean((madeBy && madeBy.value) || window.BizeEdits.changes(shown, setup())); } }, p);
       });
       if (focused && focused !== document.activeElement && wrap.contains(focused)) focused.focus({ preventScroll: true });
       renderRates(products);

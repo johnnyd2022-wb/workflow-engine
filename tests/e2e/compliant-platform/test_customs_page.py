@@ -483,6 +483,109 @@ def test_a_colleague_marking_a_product_not_alcohol_shows_on_a_row_being_typed_in
     page.context.close()
 
 
+@pytest.fixture
+def unlinked_setup(excise_org):
+    """The gin, a rum output with no setup yet, and a rum setup from before setups were linked to outputs."""
+    from app.core.db import SessionLocal
+    from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+    from tests.product_outputs import declare_output
+
+    org_id = uuid.UUID(excise_org["org_id"])
+    with SessionLocal() as session:
+        output = declare_output(session, org_id, "Harbour Rum", workflow="Harbour Rum")
+        old = AlcoholProductProfile(
+            org_id=org_id, inventory_name="Old rum setup", product_type="spirits", pack_volume_ml=Decimal("700")
+        )
+        session.add(old)
+        session.commit()
+        return {**excise_org, "output": output, "setup": old.id}
+
+
+def _colleague_links_it(org):
+    from app.core.db import SessionLocal
+    from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+
+    with SessionLocal() as colleague:
+        colleague.get(AlcoholProductProfile, org["setup"]).output_id = org["output"]
+        colleague.commit()
+
+
+def _save_the_gin(page):
+    gin = page.locator(".customs-product", has_text=GIN)
+    gin.locator("[name=abv_fallback]").fill("41")
+    gin.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved", has_text=GIN)).to_be_visible()
+
+
+@pytest.mark.parametrize("typed_in", ["Old rum setup", "From Harbour Rum"], ids=["the-setup", "the-output"])
+def test_linking_a_setup_keeps_what_was_typed_in_either_row(browser, app_url, unlinked_setup, typed_in):
+    """CUSTOMS-KEEP-DRAFT-ON-LINK: two rows became one, and only the first one's typing could survive."""
+    page = _open(browser, app_url, unlinked_setup, path=PAGE + "/settings", ready=".customs-product")
+    expect(page.locator(".customs-product")).to_have_count(3)
+    page.locator(".customs-product", has_text=typed_in).locator("[name=pack_volume_ml]").fill("750")
+    _colleague_links_it(unlinked_setup)
+    _save_the_gin(page)
+
+    expect(page.locator(".customs-product")).to_have_count(2)
+    rum = page.locator(".customs-product", has_text="From Harbour Rum")
+    expect(rum.locator("[name=pack_volume_ml]")).to_have_value("750")
+    expect(rum.locator("[name=output_id]")).to_have_count(0)
+    expect(rum).to_contain_text("was linked to its workflow output while you were typing")
+    rum.locator("[name=excise_category]").select_option("rum")
+    rum.get_by_role("button", name="Save").click()
+    if typed_in != "Old rum setup":  # that row never showed the 700 the setup already had
+        expect(rum.locator(".customs-product__said")).to_contain_text("Pack size is now 700 mL")
+        rum.get_by_role("button", name="Save").click()
+    saved = page.locator(".customs-product--saved", has_text="From Harbour Rum")
+    expect(saved).to_contain_text("Ready")
+    expect(saved.locator("[name=pack_volume_ml]")).to_have_value("750")
+    expect(saved).not_to_contain_text("while you were typing")
+    page.context.close()
+
+
+@pytest.mark.parametrize("viewport", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_linking_a_setup_says_what_was_typed_in_both_rows(browser, app_url, unlinked_setup, viewport):
+    size = {"width": viewport[0], "height": viewport[1]}
+    page = _open(browser, app_url, unlinked_setup, size, path=PAGE + "/settings", ready=".customs-product")
+    output = page.locator(".customs-product", has_text="From Harbour Rum")
+    output.locator("[name=pack_volume_ml]").fill("500")
+    output.locator("[name=excise_category]").select_option("rum")
+    page.locator(".customs-product", has_text="Old rum setup").locator("[name=pack_volume_ml]").fill("750")
+    _colleague_links_it(unlinked_setup)
+    _save_the_gin(page)
+
+    rum = page.locator(".customs-product", has_text="From Harbour Rum")
+    expect(rum.locator("[name=pack_volume_ml]")).to_have_value("750")
+    expect(rum.locator("[name=excise_category]")).to_have_value("rum")
+    expect(rum).to_contain_text("You also typed 500 for pack size in the other row, which isn’t used.")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    rum.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved", has_text="From Harbour Rum")).to_contain_text("Ready")
+    page.context.close()
+
+
+def test_a_linked_setup_that_is_also_marked_not_alcohol_keeps_what_was_typed(browser, app_url, unlinked_setup):
+    from app.core.db import SessionLocal
+    from app.core.db.models.user import User
+    from app.features.compliant.modules.nz_alcohol import not_alcohol
+
+    page = _open(browser, app_url, unlinked_setup, path=PAGE + "/settings", ready=".customs-product")
+    page.locator(".customs-product", has_text="Old rum setup").locator("[name=pack_volume_ml]").fill("750")
+    _colleague_links_it(unlinked_setup)
+    org_id = uuid.UUID(unlinked_setup["org_id"])
+    with SessionLocal() as colleague:
+        who = colleague.query(User).filter_by(org_id=org_id).first()
+        not_alcohol.mark(colleague, org_id, unlinked_setup["output"], who.id, confirmed=True)
+        colleague.commit()
+    _save_the_gin(page)
+    rum = page.locator(".customs-product", has_text="From Harbour Rum")
+    expect(rum).to_contain_text("Marked by")
+    rum.get_by_role("button", name="Undo not alcohol for").click()
+    expect(rum.get_by_role("button", name="Save")).to_be_visible()
+    expect(rum.locator("[name=pack_volume_ml]")).to_have_value("750")
+    page.context.close()
+
+
 def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser, app_url, excise_org):
     page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready="[data-lodging-eligibility]:not(:empty)")
     # The fixture's gin is its workflow output's product (NAMEID-EXCISE), already set up.
