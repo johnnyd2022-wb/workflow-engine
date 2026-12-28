@@ -115,6 +115,12 @@ operations:
             type: array
             description: The steps in order. Each lists its declared inputs and outputs.
             items: {type: object, additionalProperties: true}
+          shared_output_ids:
+            type: array
+            description: >-
+              Outputs these steps use whose id more than one output has, from recipes saved before that was refused.
+              A lot with one of these ids can't be matched to its output for certain.
+            items: {type: string}
       example:
         id: 7d1f4b52-3c64-4c70-9a9a-1c2f5e6a7b88
         name: Dry Gin
@@ -131,6 +137,19 @@ operations:
       outside_text: []
       concepts: [production.workflows, production.steps, production.inputs_and_outputs]
       related_operations: [core_list_processes, core_list_executions]
+  core_delete_steps:
+    summary: Delete several steps of a workflow together
+    description: >-
+      All of them are deleted, or none is: a step another workflow uses, or one a batch has recorded, refuses the
+      whole request and the error says which. Steps that have already gone are left out, so a retry is safe.
+    errors: [400, 404, 409]
+    response:
+      description: The names of the steps that were deleted.
+      schema:
+        type: object
+        required: [deleted]
+        properties:
+          deleted: {type: array, items: {type: string}}
   core_get_workflow_product_image:
     summary: Read the current workflow product photo
     errors: [404]
