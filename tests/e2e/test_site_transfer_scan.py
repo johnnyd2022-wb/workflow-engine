@@ -159,6 +159,41 @@ def test_a_hand_scanner_finds_stock_then_asks_once_some_is_on_its_way(signed_in,
         expect(page.locator(f"[data-transfer-id='{transfer}']")).to_be_focused()
 
 
+def test_scan_finds_a_delivery_outside_the_initial_list(signed_in, stock):
+    with signed_in() as page:
+        older = _send(page, signed_in.destination, stock, "4", "OLDER")
+        _send(page, signed_in.destination, stock)
+
+        def recent(route):
+            response = route.fetch()
+            body = response.json()
+            body["transfers"] = [row for row in body["transfers"] if row["id"] != older]
+            route.fulfill(response=response, json=body)
+
+        page.route("**/api/core/site-transfers", recent)
+        page.goto("/core/site-transfers")
+        _scan(page, "older")
+        expect(page.locator(f"[data-transfer-id='{older}']")).to_be_focused()
+
+
+def test_scan_waits_for_both_lists_and_ignores_a_dismissed_lookup(signed_in, stock):
+    with signed_in() as page:
+        _send(page, signed_in.destination, stock)
+        page.goto("/core/site-transfers")
+        held = []
+        page.route("**/api/core/site-transfers/options?scan=*", lambda route: held.append(route))
+        with page.expect_response("**/api/core/site-transfers?scan=*"):
+            _scan(page, stock["barcode"])
+        sheet = page.locator("[data-transfers-scan-sheet]")
+        expect(sheet).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(sheet).to_be_hidden()
+        with page.expect_response("**/api/core/site-transfers/options?scan=*"):
+            held[0].continue_()
+        expect(page.locator(".tr-card--found")).to_have_count(0)
+        expect(page.locator("[data-move-dialog]")).to_be_hidden()
+
+
 def test_an_unknown_code_says_so_and_can_be_tried_again(signed_in, stock):
     with signed_in() as page:
         page.goto("/core/site-transfers")

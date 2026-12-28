@@ -110,9 +110,13 @@
       look(mine);
     }
 
-    function take(code) {
+    async function take(code) {
       choices.replaceChildren();
-      var answer = onCode(code);
+      var mine = turn;
+      function current() { return mine === turn && dialog.open; }
+      show('');
+      var answer = await onCode(code, current);
+      if (!current()) return;
       if (typeof answer === 'string') {
         show(answer);
         if (answer) { useCamera.hidden = !canUseCamera(); input.value = code; input.select(); }
