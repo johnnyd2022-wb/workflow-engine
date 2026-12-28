@@ -304,3 +304,204 @@ def test_closing_a_certificate_adds_no_training_and_licensing_agrees(client, db)
     assert state() == "attention"
     assert _close(client, done.get_json()["record"]["id"]).status_code == 201
     assert state() == "missing"  # closed, but a failure was never proof
+
+
+# --- One closure or renewal clears one record, whatever programme or check it is about (MR 1062 review) ---
+
+
+def _about(day, control="registration-scope", framework=NP3, **more):
+    return _record(day, control_id=control, framework_slug=framework, **more)
+
+
+LOT_A, LOT_B = {"lot_id": "a"}, {"lot_id": "b"}
+
+
+@pytest.mark.parametrize(
+    ("other", "replaces"),
+    [
+        (_about(2, due=AHEAD, details=LOT_A), True),
+        (_about(2, due=AHEAD, details=LOT_B), False),
+        (_about(2, due=AHEAD), False),
+        (_about(2, due=AHEAD, details=LOT_A, framework="np2-food-control"), False),
+        (_about(2, due=AHEAD, details=LOT_A, control="labelling"), False),
+    ],
+)
+def test_only_the_same_thing_renews_a_lapsed_record(other, replaces):
+    lapsed = _about(1, due=PAST, details=LOT_A)
+    after = settle([lapsed, other], TODAY)
+    assert (after.lapsed == []) is replaces
+    assert after.closable(lapsed) is not replaces  # a lot that's sold is never renewed, so a person can close it
+
+
+def test_closing_one_record_leaves_a_lapsed_one_lapsed():
+    lapsed, opened = _record(1, due=PAST), _record(2, status="open")
+    assert settle([lapsed, opened, _closes(opened, 3)], TODAY).lapsed == [lapsed]
+
+
+def test_the_person_who_typed_two_certificates_in_does_not_make_them_one():
+    typist = uuid4()
+    ana = _record(1, due=PAST, kind="competency", title="Ana", owner_user_id=typist)
+    bo = _record(2, due=AHEAD, kind="competency", title="Bo", owner_user_id=typist)
+    assert settle([ana, bo], TODAY).lapsed == [ana]
+
+
+def _control(client, framework, control_id):
+    frameworks = client.get("/api/compliant/overview").get_json()["frameworks"]
+    controls = next(f for f in frameworks if f["slug"] == framework)["controls"]
+    return next(c for c in controls if c["control_id"] == control_id)
+
+
+def _add(client, framework, control_id, **more):
+    body = {"framework_slug": framework, "control_id": control_id, "record_type": "attestation", "title": "Proof"}
+    done = client.post(RECORDS, json=body | {"evidence_reference": "Drive"} | more)
+    assert done.status_code == 201, done.get_json()
+    return done.get_json()["record"]["id"]
+
+
+def _programme(client, slug):
+    settings = {"food_control_programme": slug, "alcohol_product_types": ["spirits"]}
+    assert client.put("/api/compliant/profile", json={"enabled": True, "settings": settings}).status_code == 200
+
+
+def _shared_controls():
+    from itertools import permutations
+
+    from app.features.compliant.modules.nz_alcohol.catalogue import NZ_ALCOHOL_FRAMEWORKS
+
+    controls = {f["slug"]: {c for c, _ in f["controls"]} for f in NZ_ALCOHOL_FRAMEWORKS}
+    names = ("np1", "np2", "np3")
+    return [
+        (one, other, min(shared))
+        for one, other in permutations(names, 2)
+        if (shared := (controls[f"{one}-food-control"] & controls[f"{other}-food-control"]) - {"staff-competency"})
+    ]
+
+
+@pytest.mark.parametrize(("one", "other", "control"), _shared_controls())
+def test_one_programmes_proof_never_counts_for_another(client, db, one, other, control):
+    _programme(client, one)
+    _lapse(db, _add(client, f"{one}-food-control", control))
+    _programme(client, other)
+    assert _control(client, f"{other}-food-control", control)["state"] == "setup"  # nor does its lapse
+    _add(client, f"{other}-food-control", control)
+    assert _control(client, f"{other}-food-control", control)["state"] == "compliant"
+    _programme(client, one)
+    assert _control(client, f"{one}-food-control", control)["state"] == "attention"
+
+
+def _declare(client, litres, **more):
+    period = {"record_type": "reading", "period_start": "2026-11-01", "period_end": "2026-11-30"}
+    return _add(client, "customs-alcohol", "reconciliation", **period, declared_litres_of_alcohol=litres, **more)
+
+
+@pytest.mark.parametrize("status", ["failed", "open"])
+def test_closing_a_declaration_never_hides_a_customs_difference(client, monkeypatch, status):
+    from app.features.compliant.service import ComplianceService
+
+    live = {
+        "production_litres_of_alcohol": "100", "wastage_litres_of_alcohol": "0", "profiled_product_count": 1,
+        "unprofiled_movement_count": 0, "unsupported_unit_movement_count": 0,
+    }  # fmt: skip
+    monkeypatch.setattr(ComplianceService, "customs_reconciliation", lambda self, org_id: live)
+
+    def state():
+        control = _control(client, "customs-alcohol", "reconciliation")
+        return control["state"], control["reason"]
+
+    differs = ("attention", "Declared LAL differs from calculated LAL by 10")
+    # Closed with nothing else declared: what was declared still differs.
+    only = _declare(client, "90", status=status)
+    assert _close(client, only).status_code == 201
+    assert state() == differs
+    # A completed declaration that differs isn't covered by a closed one that agrees.
+    _declare(client, "90")
+    assert _close(client, _declare(client, "100", status=status)).status_code == 201
+    assert state() == differs
+    _declare(client, "100")
+    assert state()[0] == "compliant"
+
+
+def test_two_open_records_without_a_reading_exceed_no_limit(client):
+    for _ in range(2):
+        _customs(client, status="open")
+    assert _customs_state(client) == ("attention", "Open or failed record")
+
+
+def _licensing(client, db, control):
+    from app.features.compliant.modules.nz_alcohol import licensing
+
+    db.expire_all()
+    return next(c for c in licensing.checks(db, client.org_id, date.today()) if c["control_id"] == control)["state"]
+
+
+def test_licensing_clears_an_open_record_once_closed_and_not_before(client, db):
+    check = ("liquor-licence", "licence-conditions")
+    opened = _add(client, *check, status="open", due_date=date.today().isoformat())
+    _lapse(db, opened)
+    _add(client, *check)  # a good record since doesn't deal with it
+    assert _licensing(client, db, check[1]) == "attention"
+    assert _close(client, opened).status_code == 201
+    assert _licensing(client, db, check[1]) == "current"
+
+
+def test_licensing_register_does_not_hide_an_open_record(client, db):
+    from app.features.compliant.modules.nz_alcohol.licensing import derived_control_state
+
+    check = ("liquor-licence", "licence-scope")
+    assert derived_control_state(db, client.org_id, check[1], date.today()) is not None
+    opened = _add(client, *check, status="open")
+    assert _licensing(client, db, check[1]) == "attention"
+    assert _close(client, opened).status_code == 201
+    assert _licensing(client, db, check[1]) == "setup"
+
+
+def test_the_evidence_pdf_shows_how_a_certificate_was_closed(client, db):
+    from app.features.compliant.np3_pack import current_pack_pdf
+
+    def pack():
+        pages = PdfReader(BytesIO(current_pack_pdf(db, client.org_id))).pages
+        return " ".join("".join(page.extract_text() for page in pages).split())
+
+    due = {"record_type": "competency", "due_date": date.today().isoformat()}
+    certificate = _add(client, NP3, "staff-competency", title="Ana food safety certificate", **due)
+    _lapse(db, certificate)
+    assert _close(client, certificate, "Ana has left the business").status_code == 201
+    assert "Ana food safety certificate" in pack() and "Ana has left the business" in pack()
+    # With a training table on the page as well.
+    training = {"event_date": date.today().isoformat(), "employee_name": "Bo Li", "training_topic": "cleaning"}
+    from app.features.compliant.modules.nz_alcohol.np3_audit import np3_log_template
+
+    asked = np3_log_template("staff-competency")["fields"]
+    options = {f["key"]: (f.get("options") or [{"value": "Noted"}])[0] for f in asked if f.get("required")}
+    fields = {k: v["value"] if isinstance(v, dict) else v[0] for k, v in options.items()} | training
+    fields["training_topic"] = options["training_topic"]["value"] if "training_topic" in options else "cleaning"
+    done = client.post(f"{NP3_AUDIT}/checks/staff-competency/logs", json={"fields": fields})
+    assert done.status_code == 201, done.get_json()
+    text = pack()
+    assert "Bo Li" in text and "Ana has left the business" in text
+
+
+def test_a_closure_is_not_counted_or_exported_as_another_record(client):
+    opened = _customs(client, status="open", title="Seal broken")
+    assert _close(client, opened, "Seal replaced").status_code == 201
+    listed = client.get(f"{RECORDS}?framework=customs-alcohol").get_json()
+    assert listed["total_count"] == len(listed["records"]) == 1
+
+    made = client.post("/api/compliant/reports/customs-alcohol", json={"period_start": "2026-01-01"})
+    assert made.status_code == 201, made.get_json()
+    (record,) = made.get_json()["report"]["payload"]["records"]
+    assert (record["id"], record["closed"]["note"]) == (opened, "Seal replaced")
+    page, sheet = (
+        client.get(f"/api/compliant/reports/{made.get_json()['report']['report_id']}?format={kind}").get_data(True)
+        for kind in ("html", "csv")
+    )
+    for text in (page, sheet):
+        assert "Seal broken" in text and "Seal replaced" in text and "Closed: Seal broken" not in text
+
+
+def test_a_file_cannot_be_put_on_a_closure(client, db):
+    opened = _add(client, NP3, "registration-scope", status="open")
+    closing_id = _close(client, opened).get_json()["record"]["id"]
+    files = f"{NP3_AUDIT}/records/{closing_id}/files"
+    sent = {"file": (BytesIO(b"%PDF-1.4 x"), "x.pdf")}
+    assert client.post(files, data=sent, content_type="multipart/form-data").status_code == 404
