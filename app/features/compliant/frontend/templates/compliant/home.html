@@ -1,47 +1,53 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Compliance{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="/compliant/static/compliant.css">{% endblock %}
 {# The section head above is this page's title. #}
 {% set section_head_is_page_title = true %}
 {% block content %}
 <main class="compliant-shell compliant-home workspace-overview compliance-overview">
 
+  <header class="evidence-intro">
+    <h2>What needs <span>your attention?</span></h2>
+    <p>Check what’s due, find your records or get ready for a visit.</p>
+  </header>
   <section class="module-grid" aria-label="NZ Alcohol workspaces">
     <a class="module-card ui-card" href="/compliant/nz-alcohol">
-      <span class="module-card__mark" aria-hidden="true">01</span>
+      <span class="module-card__mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 9l2 2 5-5M8 16h8"/></svg></span>
       <div>
-        <p class="compliant-eyebrow">NZ ALCOHOL</p>
+        <p class="compliant-eyebrow">Your next steps</p>
         <h2>Overview</h2>
-        <p>See your selected obligations and where evidence or action is needed.</p>
+        <p>See which checks need evidence and what you can do next.</p>
         <span class="module-card__link">Open overview <span aria-hidden="true">→</span></span>
       </div>
     </a>
     <a class="module-card ui-card" href="/compliant/nz-alcohol/customs">
-      <span class="module-card__mark" aria-hidden="true">02</span>
+      <span class="module-card__mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 8l9-5 9 5v9l-9 5-9-5zM3 8l9 5 9-5M12 13v9"/></svg></span>
       <div>
-        <p class="compliant-eyebrow">NZ ALCOHOL</p>
+        <p class="compliant-eyebrow">Your products</p>
         <h2>Customs</h2>
-        <p>Map products to their Customs classification and keep alcohol record-keeping evidence together.</p>
+        <p>Classify your products and check your alcohol records for Customs.</p>
         <span class="module-card__link">Open Customs <span aria-hidden="true">→</span></span>
       </div>
     </a>
     <a class="module-card ui-card" href="/compliant/nz-alcohol/food-safety">
-      <span class="module-card__mark" aria-hidden="true">03</span>
+      <span class="module-card__mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2l8 4v6q0 6-8 10-8-4-8-10V6zM8 12l3 3 5-6"/></svg></span>
       <div>
-        <p class="compliant-eyebrow">NZ ALCOHOL</p>
+        <p class="compliant-eyebrow">Your programme</p>
         <h2>Food safety</h2>
-        <p>Open the food safety programme selected for your organisation.</p>
+        <p>Find the checks and records for your food safety programme.</p>
         <span class="module-card__link">Open food safety <span aria-hidden="true">→</span></span>
       </div>
     </a>
     {% if can('compliance.manage') %}
     <a class="module-card ui-card" href="/compliant/nz-alcohol/configuration">
-      <span class="module-card__mark" aria-hidden="true">04</span>
+      <span class="module-card__mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 18h10m4 0h4M9 4a2 2 0 1 1 0 4 2 2 0 1 1 0-4M15 16a2 2 0 1 1 0 4 2 2 0 1 1 0-4"/></svg></span>
       <div>
-        <p class="compliant-eyebrow">NZ ALCOHOL</p>
+        <p class="compliant-eyebrow">Your setup</p>
         <h2>Configuration</h2>
-        <p>Choose the frameworks and programme that belong in your workspace.</p>
+        <p>Choose which frameworks and programme apply to your business.</p>
         <span class="module-card__link">Open configuration <span aria-hidden="true">→</span></span>
       </div>
     </a>

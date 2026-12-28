@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Compliance — NZ alcohol tools{% endblock %}
 {% block body_class %}compliant-tools-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/tools.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="/compliant/static/tools.css">{% endblock %}
 
 {% block content %}
 {% set categories = [
@@ -40,7 +42,7 @@
   <header class="workspace-header ct-hero">
     <div>
       <h1>Tools</h1>
-      <p class="workspace-caption">Quick calculators for the numbers you reach for every day.</p>
+      <p class="workspace-caption">Work out the numbers you need for your next batch.</p>
     </div>
   </header>
 

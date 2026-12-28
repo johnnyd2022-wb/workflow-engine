@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Compliance — NZ Alcohol{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/compliance-overview.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/compliance-overview.css">{% endblock %}
 {% set section_head_is_page_title = true %}
 {% block section_actions %}
 {# Same right-aligned placement as Production and Sales: everyday doors, then one primary.
@@ -35,7 +37,7 @@
       <h2 id="compliance-status-title">Evidence readiness</h2>
       <div class="compliance-readiness" role="status" aria-live="polite">
         <div class="compliance-proof"><strong data-current-proof data-ready>—</strong><span data-proof-total>Checking your evidence…</span></div>
-        <p class="compliance-readiness-label" data-compliant-summary>Loading status…</p>
+        <p class="compliance-readiness-label" data-compliant-summary>Checking your records…</p>
       </div>
       <dl class="compliance-figures">
         <div><dt>To review</dt><dd data-attention>—</dd></div>

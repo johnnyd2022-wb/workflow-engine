@@ -51,3 +51,21 @@ def test_dashboard_page_renders_for_logged_in_user(admin_page):
     expect(page.get_by_role("textbox", name="Tariff item", exact=True)).to_be_visible()
 
     assert_clean_page(page)
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1440])
+def test_compliance_entry_keeps_all_admin_destinations(admin_page, width):
+    page = admin_page
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto("/compliant")
+    expect(page.locator("#sidebar .active")).to_have_text("Compliance")
+    cards = page.locator(".compliant-home .module-card")
+    expect(cards).to_have_count(4)
+    for index, suffix in enumerate(["", "/customs", "/food-safety", "/configuration"]):
+        card = cards.nth(index)
+        expect(card).to_have_attribute("href", "/compliant/nz-alcohol" + suffix)
+        card.scroll_into_view_if_needed()
+        box = card.bounding_box()
+        assert 0 <= box["x"] and box["x"] + box["width"] <= width
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert_clean_page(page)

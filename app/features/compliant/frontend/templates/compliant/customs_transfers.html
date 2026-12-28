@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Sales to other CCAs — NZ Alcohol{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
 {% block content %}
 <main class="max-content workspace-overview workspace-page customs-page customs-transfers-page" data-customs-transfers-root data-compliant-root aria-busy="true">
   {% set customs_caption = "Sales that went to another business's CCA: when the goods left, who carried them, and the receipt." %}

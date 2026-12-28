@@ -2,7 +2,9 @@
 {% set breadcrumb_leaf = "Check" %}
 {% block title %}Customs check — NZ Alcohol{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
 {% block content %}
 <main class="max-content workspace-overview workspace-page customs-page customs-records-page" data-customs-record-check-root data-control-id="{{ control_id }}" data-compliant-root aria-busy="true">
   {% set customs_caption = "What Customs can ask to see, whether the proof is current, and adding more." %}

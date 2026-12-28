@@ -1,0 +1,42 @@
+/* This stylesheet can remain in a boosted session after leaving Compliance. */
+#page-content:has([data-nav-section="compliance"]) {
+  --ui-accent-strong: var(--wave-pill);
+  --ui-accent-soft: var(--wave-stroke);
+}
+#page-content .evidence-intro { margin-bottom: 26px; }
+#page-content .evidence-intro h2 {
+  color: var(--wave-ink); font: 650 clamp(32px, 4vw, 54px)/1.12 Inter,sans-serif;
+  letter-spacing: -.055em; margin: 0 0 12px; text-wrap: balance;
+}
+.evidence-intro h2 span {
+  background: linear-gradient(110deg,#126579,#794193);
+  background-clip: text; color: transparent;
+}
+html[data-spa-theme="dark"] .evidence-intro h2 span { background-image: linear-gradient(110deg,#9cdef0,#dfb6fa); }
+#page-content .evidence-intro p { margin: 0; color: var(--ui-text-muted); }
+#page-content .compliant-home .module-grid {
+  grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin: 0;
+}
+#page-content .compliant-home .module-card {
+  color: var(--wave-ink); border: 1px solid var(--wave-stroke);
+  border-radius: 22px; background: var(--wave-panel); padding: 24px;
+}
+#page-content .compliant-home .module-card:hover { border-color: var(--wave-pill); }
+#page-content .compliant-home .module-card__mark {
+  flex: none; background: var(--wave-stroke); color: var(--wave-pill);
+}
+.module-card__mark svg { width: 24px; stroke: currentColor; stroke-width: 1.7; fill: none; stroke-linejoin: round; }
+#page-content .compliant-home .compliant-eyebrow { margin: 0 0 6px; font-weight: 550; letter-spacing: .02em; color: var(--ui-text-muted); }
+#page-content .compliant-home .module-card__link { color: var(--wave-pill); font-weight: 650; }
+#page-content:has([data-nav-section="compliance"]) :is(.cs-section,.ct-category,.workspace-card) {
+  background: var(--wave-panel); border-radius: 20px; border-color: var(--wave-stroke);
+}
+#page-content:has([data-nav-section="compliance"]) .workspace-header h1 { color: var(--wave-ink); letter-spacing: -.04em; }
+#page-content:has([data-nav-section="compliance"]) dialog[open] { padding-bottom: max(20px,env(safe-area-inset-bottom)); }
+@media (max-width: 700px) {
+  #page-content .compliant-home .module-grid { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  #page-content .compliant-home .module-card { padding: 16px; gap: 12px; }
+  #page-content .compliant-home .module-card__mark { width: 36px; height: 36px; }
+  #page-content .compliant-home .module-card h2 { font-size: 19px; }
+  #page-content .compliant-home .module-card p:not(.compliant-eyebrow) { margin: 4px 0 10px; font-size: 14px; line-height: 1.4; }
+}

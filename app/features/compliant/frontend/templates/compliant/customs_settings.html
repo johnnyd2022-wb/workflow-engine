@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Customs settings — NZ Alcohol{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}"><link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}"><link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
 {% block content %}
 <main class="max-content workspace-overview workspace-page customs-page customs-settings-page" data-customs-settings-root data-compliant-root aria-busy="true">
   {% set customs_caption = "What each product is to Customs, how often you lodge, and how often you count." %}
@@ -12,7 +14,7 @@
       <div class="customs-card__head">
         <div>
           <h2 id="customs-products-title">Products</h2>
-          <p class="workspace-caption" data-products-summary>Each workflow's final product: its Customs product type, pack size and strength.</p>
+          <p class="workspace-caption" data-products-summary>Check the Customs type, pack size and strength for each product you make.</p>
         </div>
       </div>
       <div class="customs-products" data-excise-products><p class="excise-hint" data-loading>Loading products…</p></div>

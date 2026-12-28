@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Food registrations | biz-e{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}{{ super() }}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+{{ super() }}
 <link rel="stylesheet" href="/compliant/static/compliant.css">
 <link rel="stylesheet" href="/compliant/static/food-registrations.css">
 {% endblock %}

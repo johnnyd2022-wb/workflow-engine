@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}{{ programme_short }} · NZ Alcohol · Compliance{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}"><link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/np3.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}"><link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/np3.css">{% endblock %}
 {% block content %}
 <main class="max-content workspace-overview workspace-page np3-page np3-summary-page" data-np3-audit-root data-np3-view="summary" data-programme-short="{{ programme_short }}" aria-busy="true">
   {% include "compliant/_np3_header.html" %}
@@ -17,7 +19,7 @@
   <section class="workspace-card np3-next" data-np3-work-queue aria-labelledby="np3-next-title" hidden>
     <div class="np3-section-head">
       <h2 id="np3-next-title">Needs doing</h2>
-      <p class="workspace-caption">Verifications mostly fail on missing records and open corrective actions. Start here.</p>
+      <p class="workspace-caption">Start with your missing records and any corrective actions still open.</p>
     </div>
     <ul class="np3-next__list" data-np3-work-queue-items></ul>
     <a class="np3-next__all" href="/compliant/nz-alcohol/food-safety/checks">All {{ programme_short }} checks →</a>

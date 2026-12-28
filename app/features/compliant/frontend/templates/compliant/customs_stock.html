@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Customs stock — NZ Alcohol{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}"><link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}"><link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/customs.css">{% endblock %}
 {% block content %}
 <main class="max-content workspace-overview workspace-page customs-page customs-stock-page" data-customs-stock-root data-compliant-root aria-busy="true">
   {% set customs_caption = "What's in the licensed area, what has left it, and what the last count could not account for." %}

@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Compliance settings{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/compliance-settings.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/compliance-settings.css">{% endblock %}
 {% macro section_head(name, title, intro, change_label) %}
       <div class="cs-intro">
         <div class="cs-intro__row">

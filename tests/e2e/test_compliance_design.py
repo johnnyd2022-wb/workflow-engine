@@ -362,14 +362,19 @@ def test_action_detail_text_does_not_look_like_a_link(compliance_page):
     expect(link).to_be_visible()
 
 
-def test_framework_rows_stay_compact_at_a_laptop_width(compliance_page):
-    """At 1280 with the sidebar open the board stacks, but each framework is still one row."""
+@pytest.mark.parametrize("width", [1024, 1280])
+def test_framework_rows_stay_compact_at_a_laptop_width(compliance_page, width):
+    """The dock leaves room for two cards at 1280. A smaller laptop stacks them."""
     page = compliance_page
-    page.set_viewport_size({"width": 1280, "height": 900})
+    page.set_viewport_size({"width": width, "height": 900})
     _open(page)
     status = page.get_by_role("region", name="Evidence readiness", exact=True).bounding_box()
     following = page.get_by_role("region", name="Next action", exact=True).bounding_box()
-    assert following["y"] >= status["y"] + status["height"], "the pair should have stacked at this width"
+    if width == 1024:
+        assert following["y"] >= status["y"] + status["height"]
+    else:
+        assert following["x"] >= status["x"] + status["width"]
+        assert abs(status["y"] - following["y"]) < 1
     for row in page.get_by_role("article").all():
         title = row.get_by_role("heading", level=3).bounding_box()
         link = row.locator(".compliance-framework-link").bounding_box()

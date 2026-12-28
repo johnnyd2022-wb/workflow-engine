@@ -1,7 +1,9 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}{{ programme_short }} checks · NZ Alcohol · Compliance{% endblock %}
 {% block body_class %}compliant-page{% endblock %}
-{% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/np3.css">{% endblock %}
+{% block head_extras %}
+<link rel="stylesheet" href="/compliant/static/glass.css">
+<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/np3.css">{% endblock %}
 {% block content %}
 <main class="max-content workspace-overview workspace-page np3-page np3-checks-page" data-np3-audit-root data-np3-view="checks" data-programme-short="{{ programme_short }}" aria-busy="true">
   {% include "compliant/_np3_header.html" %}
