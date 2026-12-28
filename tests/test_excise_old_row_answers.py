@@ -1,0 +1,139 @@
+"""Answering a sale that an old entry may have under another number: it's there, or it is owed
+(EXCISE-OLD-ROW-ANSWER)."""
+
+# ruff: noqa: F811 -- re-exported pytest fixtures
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from app.core.db.models.audit_log import AuditLog
+from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
+from app.features.compliant.modules.nz_alcohol import late_removals
+from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
+from tests.test_excise import world  # noqa: F401 -- shared fixture
+from tests.test_excise_duty_paid import charged
+from tests.test_excise_old_rows import AUG, BATCH, JUL, LATER, OCT, SEP, SHAPES, books, make_old  # noqa: F401
+from tests.test_excise_site_switch import TODAY, switch  # noqa: F401 -- shared fixture
+
+URL = "/api/compliant/nz-alcohol/excise/left-out"
+ANSWERS = pytest.mark.parametrize("owed", [False, True], ids=["it is there", "it is owed"])
+
+
+def _answer(db, org_id, month, row, owed, today=LATER, **licence):
+    made = late_removals.leave_out(
+        db,
+        org_id,
+        month,
+        "monthly",
+        record=row["record"],
+        belongs_to=date.fromisoformat(row["belongs_to"]),
+        quantity=Decimal(row["quantity"]),
+        reason="Checked",
+        user_id=None,
+        today=today,
+        owed=owed,
+        **licence,
+    )
+    db.commit()
+    return made
+
+
+@pytest.fixture
+def doubtful(books, request):
+    """July is an old entry. Its sale of 6 has a new number, and a date in July still or in the open September."""
+    sale = books.sell(6, JUL, "INV-900")
+    books.lodge(JUL, BATCH)
+    books.change(sale, "INV-901", request.param)
+    books.sale = sale
+    yield books
+    books.db.rollback()
+    books.db.query(ExciseLeftOutRemoval).filter_by(org_id=books.org_id).delete()
+    books.db.commit()
+
+
+in_july = pytest.mark.parametrize("doubtful", [date(2026, 7, 20)], indirect=True)
+in_an_open_month = pytest.mark.parametrize("doubtful", [date(2026, 9, 20)], indirect=True)
+
+
+@in_july
+@ANSWERS
+def test_an_answer_settles_a_sale_in_the_lodged_month(doubtful, owed):
+    (row,) = doubtful.draft(AUG)["to_check"]
+    _answer(doubtful.db, doubtful.org_id, AUG, row, owed)
+    assert doubtful.says(AUG) == (6 if owed else 0, [])
+    assert charged(doubtful.lodge(AUG)) == (6 if owed else 0)
+    assert doubtful.says(SEP) == (0, [])
+
+
+@in_an_open_month
+@ANSWERS
+def test_an_answer_settles_a_sale_moved_to_an_open_month(doubtful, owed):
+    (row,) = doubtful.draft(AUG)["to_check"]
+    _answer(doubtful.db, doubtful.org_id, AUG, row, owed)
+    assert [doubtful.says(month) for month in (AUG, SEP)] == [(0, []), (6 if owed else 0, [])]
+    for month in (AUG, SEP):
+        doubtful.lodge(month)
+    assert doubtful.says(OCT) == (0, [])
+
+
+@in_july
+@ANSWERS
+def test_an_answer_holds_when_the_sale_is_edited_later(doubtful, owed):
+    """Only the 2 extra are owed on top of what the answer settled."""
+    (row,) = doubtful.draft(AUG)["to_check"]
+    _answer(doubtful.db, doubtful.org_id, AUG, row, owed)
+    doubtful.change(doubtful.sale, "INV-902", units=8)
+    assert doubtful.says(AUG) == (8 if owed else 2, [])
+
+
+@in_july
+def test_putting_it_back_charges_for_it(doubtful):
+    (row,) = doubtful.draft(AUG)["to_check"]
+    left = _answer(doubtful.db, doubtful.org_id, AUG, row, owed=False)
+    late_removals.put_back(doubtful.db, doubtful.org_id, left.id, None)
+    doubtful.db.commit()
+    assert doubtful.says(AUG) == (6, [])
+
+
+@in_july
+def test_only_a_sale_to_check_can_be_called_owed(doubtful):
+    """One already in the totals would only be marked as left out and put back, for nothing."""
+    (row,) = doubtful.draft(AUG)["to_check"]
+    _answer(doubtful.db, doubtful.org_id, AUG, row, owed=True)
+    (late,) = doubtful.draft(AUG)["adjustments"]
+    with pytest.raises(late_removals.NotOnEntryError):
+        _answer(doubtful.db, doubtful.org_id, AUG, late, owed=True)
+
+
+@ANSWERS
+def test_a_licence_answers_for_an_entry_lodged_as_one_site(switch, owed):
+    sale = switch.sell(6, JUL, number="INV-900")
+    make_old(switch.lodge(JUL), BATCH)
+    sale.invoice_number, sale.date = "INV-901", AUG.replace(day=20)
+    switch.db.commit()
+    switch.several()
+    one = switch.licence("CCA-1", switch.main)
+    (row,) = switch.draft(AUG, one)["to_check"]
+    _answer(switch.db, switch.org_id, AUG, row, owed, TODAY, licence_id=one.id)
+    drafts = [switch.draft(month, one) for month in (AUG, SEP)]
+    assert [(charged(d), d["to_check"]) for d in drafts] == [(6 if owed else 0, []), (0, [])]
+
+
+@in_july
+@ANSWERS
+def test_the_page_saves_the_answer_and_who_gave_it(doubtful, owed):
+    db, client = doubtful.db, doubtful.world["client"]
+    (row,) = doubtful.draft(AUG)["to_check"]
+    body = {"period_start": "2026-08-01", "reason": "Not on the July 2026 entry", "owed": owed}
+    body |= {key: row[key] for key in ("record", "belongs_to", "quantity")}
+    assert client.post(URL, json={**body, "quantity": "5"}).status_code == 409
+    answer = client.post(URL, json=body)
+    assert answer.status_code == 201
+    draft = answer.get_json()["draft"]
+    assert draft["to_check"] == [] and charged(draft) == (6 if owed else 0)
+    db.expire_all()
+    kept = db.query(ExciseLeftOutRemoval).filter_by(org_id=doubtful.org_id).one()
+    assert kept.left_out_by and bool(kept.put_back_by) is owed
+    log = db.query(AuditLog).filter_by(org_id=doubtful.org_id, entity="excise_left_out_removal").one()
+    assert log.meta_data["owed"] is owed

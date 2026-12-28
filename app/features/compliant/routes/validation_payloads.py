@@ -59,6 +59,7 @@ class ExciseLeaveOutInput(JsonInput):
     belongs_to: date
     quantity: Decimal = Field(gt=0)  # what the person saw, so a sale changed since is asked about again
     reason: CleanName = Field(max_length=500)
+    owed: StrictBool = False  # a sale to check: it isn't on the old entry, so charge for it
 
 
 class ExciseCreditAnswerInput(JsonInput):

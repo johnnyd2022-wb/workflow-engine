@@ -1829,9 +1829,10 @@ def _to_check(paid, licence_id: UUID | None, before: date) -> list[dict]:
     lodged before a switch may have. Each is listed once."""
     rows = {row["record"]: row for row, _ in paid.late(licence_id).to_check}
     for ledger in paid.before_switch(licence_id):
+        mark = {"ledger": str(ledger) if ledger else None}  # as ``_carries``: where an answer counts
         for row, removal in paid.late(ledger).to_check:
             if licence_id is None or paid.carrier(removal.item, removal) == licence_id:
-                rows.setdefault(row["record"], row)
+                rows.setdefault(row["record"], {**row, **mark})
     return [row for row in rows.values() if row["belongs_to"] < before.isoformat()]
 
 
@@ -2133,10 +2134,12 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
     }
     late_left_out: list[tuple[Removal, dict, dict]] = []
     to_check: list[tuple[dict, Removal]] = []
+    confirmed = late_removals.confirmed_owed(session, org_id)
 
     def in_doubt(removal: Removal, moved: bool = False) -> ExciseLodgement | None:
         """An old entry that may have this sale already, unless one has it for sure."""
-        if removal.kind != "sale" or (removal.invoice_id, removal.item.source_output_id) in declared.origins:
+        sale = (removal.invoice_id, removal.item.source_output_id)
+        if removal.kind != "sale" or sale in declared.origins or sale in confirmed:
             return None
         return paid.old_rows.could_be(removal, moved)
 

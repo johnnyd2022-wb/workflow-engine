@@ -523,10 +523,49 @@
       el('p', { text: (one ? 'It' : 'Each') + ' may already be on an entry you lodged, under an invoice number that has changed since. biz-e can’t tell, so it hasn’t charged for ' + (one ? 'it' : 'them') + '.' }));
     var ul = el('ul');
     rows.forEach(function (a) {
-      ul.append(el('li', {}, [el('span', { text: lateLine(a) + '. Look for it on your ' + a.belongs_to_label + ' entry.' })]));
+      var li = el('li', {}, [el('span', { text: lateLine(a) + '. Look for it on your ' + a.belongs_to_label + ' entry.' })]);
+      if (d.status !== 'lodged') {
+        var ask = el('button', { type: 'button', className: 'customs-link-button', text: 'I’ve checked', 'aria-label': 'I’ve checked ' + U.displayReference(a.reference) + ', ' + a.product });
+        ask.addEventListener('click', function () { askChecked(d, a); });
+        li.append(ask);
+      }
+      ul.append(li);
     });
-    box.append(ul, el('p', { text: 'If ' + (one ? 'it isn’t' : 'one isn’t') + ' there, its duty is still owed. Add it when you file with Customs.' }));
+    box.append(ul);
     return box;
+  }
+
+  function askChecked(d, a) {
+    var name = U.displayReference(a.reference);
+    var warning = el('p', { className: 'customs-sheet__warning', role: 'alert', hidden: '' });
+    var there = el('button', { type: 'button', className: 'workspace-button workspace-button--primary', text: 'Yes, it’s there' });
+    var owed = el('button', { type: 'button', className: 'workspace-button', text: 'No, charge for it' });
+    var no = el('button', { type: 'button', className: 'workspace-button', text: 'Cancel' });
+    var sheet = el('dialog', { className: 'customs-sheet', 'aria-labelledby': 'check-sheet-title' }, [
+      el('h2', { id: 'check-sheet-title', text: 'Is ' + name + ' on your ' + a.belongs_to_label + ' entry?' }),
+      el('p', { text: lateLine(a) }),
+      el('p', { text: 'It may be there under another number. Look for the same product and quantity.' }),
+      el('p', { text: 'If it’s there, nothing more is owed. If not, its duty goes on the entry for its date, or your next one if that is lodged.' }),
+      warning,
+      el('div', { className: 'customs-sheet__actions' }, [no, owed, there]),
+    ]);
+    async function answer(isOwed) {
+      warning.hidden = true; there.disabled = owed.disabled = true;
+      try {
+        var body = { period_start: d.period_start, record: a.record, belongs_to: a.belongs_to, quantity: a.quantity, owed: isOwed,
+          reason: (isOwed ? 'Not on the ' : 'Already on the ') + a.belongs_to_label + ' entry' };
+        if (d.cca) body.cca = d.cca.id;
+        await api('POST', '/api/compliant/nz-alcohol/excise/left-out', body);
+      } catch (err) { warning.textContent = err.message; warning.hidden = false; there.disabled = owed.disabled = false; return; }
+      sheet.close();
+      try { await refresh(d); } catch (err) { fail(err.message); }
+    }
+    there.addEventListener('click', function () { answer(false); });
+    owed.addEventListener('click', function () { answer(true); });
+    no.addEventListener('click', function () { sheet.close(); });
+    sheet.addEventListener('close', function () { sheet.remove(); });
+    page.append(sheet);
+    sheet.showModal();
   }
 
   function declaredElsewherePiece(d) {

@@ -458,7 +458,7 @@ operations:
   compliant_compliant_api_list_excise_rates:
     summary: List excise rates
   compliant_compliant_api_leave_out_late_sale:
-    summary: Leave a late sale out of an excise entry
+    summary: Leave a late sale out of an excise entry, or answer one listed to check
     errors: [400, 409]
     response:
       status: 201

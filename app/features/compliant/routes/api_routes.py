@@ -1050,7 +1050,8 @@ def lodge_excise_period():
 def leave_out_late_sale():
     """Leave one late sale out of an entry not yet lodged, because its duty was paid another way (say why).
 
-    Its units count as declared from then on. Undo it with the matching DELETE."""
+    Its units count as declared from then on. Undo it with the matching DELETE. It also answers a sale in the entry's
+    `to_check`: an earlier entry has it already, or with `owed` it doesn't and its duty is charged."""
     from app.features.compliant.modules.nz_alcohol import late_removals
 
     excise, cfg = _excise_cfg()
@@ -1067,8 +1068,9 @@ def leave_out_late_sale():
             reason=data.reason,
             user_id=g.current_user.id,
             licence_id=data.cca,
+            owed=data.owed,
         )
-        details = {**_left_out_details(row), "reason": row.reason}
+        details = {**_left_out_details(row), "reason": row.reason, "owed": data.owed}
         row_id = row.id
         db_session.commit()
     except InvalidInputError as exc:

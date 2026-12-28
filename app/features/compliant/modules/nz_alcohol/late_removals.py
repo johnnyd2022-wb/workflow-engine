@@ -21,10 +21,12 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.organisation import Organisation
 from app.core.utils.time import utc_now
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
+from app.features.compliant.product_profiles import as_uuid
 
 _ZERO = Decimal("0")
 _TOTALS = {"total_duty": "duty", "total_levy": "levy", "total_gst": "gst_on_levy", "total": "total"}
@@ -120,6 +122,25 @@ def left_out_facts(session: Session, org_id: UUID, licence_id: UUID | None) -> l
     ]
 
 
+def confirmed_owed(session: Session, org_id: UUID) -> set[tuple]:
+    """``(invoice, product)`` of each sale somebody said is owed: put back, or answered when an old entry might have had
+    it. They aren't asked about again, on any licence's entry."""
+    answered = session.query(ExciseLeftOutRemoval.removal).filter(
+        ExciseLeftOutRemoval.org_id == org_id, ExciseLeftOutRemoval.put_back_at.isnot(None)
+    )
+    rows = [removal for (removal,) in answered]
+    lots = {as_uuid(row.get("item_id")) for row in rows} - {None}
+    if not lots:
+        return set()
+    products = {
+        str(lot): product
+        for lot, product in session.query(InventoryItem.id, InventoryItem.source_output_id).filter(
+            InventoryItem.org_id == org_id, InventoryItem.id.in_(lots)
+        )
+    }
+    return {(row["invoice_id"], products.get(row.get("item_id"))) for row in rows if row.get("invoice_id")}
+
+
 def _snapshots(session: Session, org_id: UUID, licence_id: UUID | None) -> list[dict]:
     return [
         snapshot or {}
@@ -199,8 +220,12 @@ def leave_out(
     user_id,
     licence_id: UUID | None = None,
     today: date | None = None,
+    owed: bool = False,
 ) -> ExciseLeftOutRemoval:
     """Leave one late removal out of the draft starting ``start``. Doesn't commit.
+
+    For a sale the draft asks to be checked (``to_check``) this is the answer: an old entry has it already, or with
+    ``owed`` it doesn't, and the sale is charged for like any other. Both are kept, the second as left out and put back.
 
     ``quantity`` is what the person saw: if the sale has changed since, they are asked to look again."""
     from app.features.compliant.modules.nz_alcohol import excise
@@ -210,7 +235,12 @@ def leave_out(
     if current["status"] == "lodged":
         raise NotOnEntryError(f"{current['label']} is already recorded as lodged, so it can't change.")
     found = next(
-        (a for a in current["adjustments"] if a["record"] == record and a["belongs_to"] == belongs_to.isoformat()), None
+        (
+            a
+            for a in current["to_check"] + ([] if owed else current["adjustments"])
+            if a["record"] == record and a["belongs_to"] == belongs_to.isoformat()
+        ),
+        None,
     )
     if found is None or Decimal(found["quantity"]) != quantity:
         raise NotOnEntryError("This sale has changed since you opened the page. Reload and check it again.")
@@ -223,6 +253,7 @@ def leave_out(
         removal=found,
         reason=reason,
         left_out_by=user_id,
+        **({"put_back_by": user_id, "put_back_at": utc_now()} if owed else {}),
     )
     session.add(row)
     session.flush()

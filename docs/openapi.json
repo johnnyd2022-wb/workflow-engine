@@ -6013,7 +6013,7 @@
     },
     "/api/compliant/nz-alcohol/excise/left-out": {
       "post": {
-        "description": "Its units count as declared from then on. Undo it with the matching DELETE.",
+        "description": "Its units count as declared from then on. Undo it with the matching DELETE. It also answers a sale in the entry's\n`to_check`: an earlier entry has it already, or with `owed` it doesn't and its duty is charged.",
         "operationId": "compliant_compliant_api_leave_out_late_sale",
         "parameters": [],
         "responses": {
@@ -6071,7 +6071,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Leave a late sale out of an excise entry",
+        "summary": "Leave a late sale out of an excise entry, or answer one listed to check",
         "tags": [
           "compliance"
         ],
