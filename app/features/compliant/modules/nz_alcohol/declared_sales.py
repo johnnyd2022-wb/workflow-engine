@@ -31,6 +31,7 @@ from app.features.compliant.product_profiles import as_uuid
 
 REDUCED = "sale_reduced"
 CUT = "cut:"
+WAITING = "waiting"
 _ZERO = Decimal("0")
 
 
@@ -60,15 +61,20 @@ class DeclaredSales:
         listings: dict[tuple, list[dict]],
         old_rows,
         elsewhere=None,
+        before: dict[tuple, dict] | None = None,
     ):
         """``carried``: units declared on another entry, or dealt with without one. ``credited``: declared units whose
         duty no longer counts for the sale. ``listings``: the credits lodged entries have listed, by ``listing_key``.
-        ``elsewhere``: whether another entry settles a sale these declared too, when there can be one."""
+        ``elsewhere``: whether another entry settles a sale these declared too, when there can be one. ``before``: the
+        units still sold that another ledger's entries declared first (``DutyPaid.standing_before``)."""
         from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 
         self.session, self.org_id = session, org_id
         self._old, stock, self._row_of = old_rows.invoice_of, old_rows.stock_of, {}
-        self.listings = listings
+        self.listings, self.before = listings, before or {}
+        # {sale: {lot: units}}: what is still sold of what these entries declared. ``WAITING`` is its lot when no batch
+        # is chosen yet.
+        self.standing: dict[tuple, dict] = {}
         # The credits of each lot of a sale now smaller: every listing of it, and how many units are still unused.
         self.cuts: list[dict] = []
         # {period start: [(sign, fact)]}: declared in the period's own entry or carried into a later one, less
@@ -268,8 +274,11 @@ class DeclaredSales:
             total = sum(declared.values(), _ZERO)
             now_sold = sum(standing.values(), _ZERO)
             change = now_sold - total
-            if now_sold < sum(entered.values(), _ZERO):
-                short.append((key, facts, declared, entered, standing))
+            # Another ledger's entries declared some of this first, so they don't stand for what this one did.
+            ours = self._not_theirs(key, standing)
+            self.standing[key] = self._take(ours, entered)
+            if sum(ours.values(), _ZERO) < sum(entered.values(), _ZERO):
+                short.append((key, facts, declared, entered, ours))
             if change < 0:
                 continue
             seen = {fact.get("record") for _, fact in facts}
@@ -284,9 +293,12 @@ class DeclaredSales:
                         already[r.record] = _text(total)
         waiting = self._waiting([key[0] for key, *_ in short])
         for key, facts, declared, entered, standing in short:
+            still = max(waiting.get(key, _ZERO) - self.before.get(key, {}).get(WAITING, _ZERO), _ZERO)
+            missing = sum(entered.values(), _ZERO) - sum(standing.values(), _ZERO)
+            self.standing[key][WAITING] = min(still, missing)
 
-            def fewer(of, key=key, facts=facts, standing=standing):
-                units = sum(of.values(), _ZERO) - sum(standing.values(), _ZERO) - waiting.get(key, _ZERO)
+            def fewer(of, key=key, facts=facts, standing=standing, still=still):
+                units = sum(of.values(), _ZERO) - sum(standing.values(), _ZERO) - still
                 return self._credits(self.origins[key], facts, of, standing, units)
 
             unused = {row["item_id"]: Decimal(row["quantity"]) for row in fewer(declared)}
@@ -319,6 +331,31 @@ class DeclaredSales:
                 else:
                     kept.append(r)
         return kept, already, credits, matched
+
+    def _not_theirs(self, key: tuple, standing: dict) -> dict:
+        """``standing`` less the units another ledger's entries account for: of the same lot, then of any."""
+        left, spare = dict(standing), _ZERO
+        for lot, units in self.before.get(key, {}).items():
+            taken = _ZERO if lot == WAITING else min(units, left.get(lot, _ZERO))
+            if taken:
+                left[lot] -= taken
+            spare += _ZERO if lot == WAITING else units - taken
+        for lot in left:
+            taken = min(spare, left[lot])
+            left[lot] -= taken
+            spare -= taken
+        return defaultdict(lambda: _ZERO, left)
+
+    @staticmethod
+    def _take(standing: dict, entered: dict) -> dict:
+        """The units of ``standing`` that what was entered accounts for: of the same lot, then of any."""
+        out = {lot: min(units, entered.get(lot, _ZERO)) for lot, units in standing.items()}
+        room = sum(entered.values(), _ZERO) - sum(out.values(), _ZERO)
+        for lot, units in standing.items():
+            more = min(room, units - out[lot])
+            out[lot] += more
+            room -= more
+        return out
 
     def _waiting(self, invoice_ids: list[str]) -> dict[tuple, Decimal]:
         """Units still sold but waiting for someone to choose their batch, by (invoice, product): not a smaller sale."""

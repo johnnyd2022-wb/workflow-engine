@@ -1623,8 +1623,11 @@ def entry_periods(
         for licence, periods in _licence_periods_within(session, org_id, day, frequency, paid)
         for start, end, entry in periods
     ]
-    # With no licence at all there is still the period to ask about: its draft says to register them.
-    return sorted(found, key=lambda p: p[0]) or [(*period_for(day, frequency), None, None)]
+    if found:
+        return sorted(found, key=lambda p: p[0])
+    # With no licence yet there is still the period to ask about, less what was lodged as one site: its draft says to
+    # register them.
+    return [(start, end, None, entry) for start, end, entry in periods_within(day, frequency, _lodged_for(paid, None))]
 
 
 def credited_waiting(session: Session, org_id: UUID, start: date, end: date) -> list[dict]:
@@ -1815,10 +1818,21 @@ def draft(
             for ledger in [licence_id, *(paid.left_out_before() if _takes_unplaced(paid, licence_id) else [])]
             for row in late_removals.left_out_of_draft(session, org_id, start, ledger)
         ],
-        "to_check": [row for row in paid.late(licence_id).to_check if row["belongs_to"] < start.isoformat()],
+        "to_check": _to_check(paid, licence_id, start),
         "declared_elsewhere": elsewhere,
         "duty_paid": duty_paid + late_paid,
     }
+
+
+def _to_check(paid, licence_id: UUID | None, before: date) -> list[dict]:
+    """The sales an earlier entry may have under another number, for this licence's entry: its own, and those that entries
+    lodged before a switch may have. Each is listed once."""
+    rows = {row["record"]: row for row, _ in paid.late(licence_id).to_check}
+    for ledger in paid.before_switch(licence_id):
+        for row, removal in paid.late(ledger).to_check:
+            if licence_id is None or paid.carrier(removal.item, removal) == licence_id:
+                rows.setdefault(row["record"], row)
+    return [row for row in rows.values() if row["belongs_to"] < before.isoformat()]
 
 
 def _takes_unplaced(paid, licence_id: UUID | None) -> bool:
@@ -1951,7 +1965,9 @@ class _Late:
 
     open_units: dict[str, Decimal] = field(default_factory=dict)
     # Sales an old entry may have under another number (``OldRows``): listed, and in no total.
-    to_check: list[dict] = field(default_factory=list)
+    to_check: list[tuple[dict, Removal]] = field(default_factory=list)
+    # {sale: {lot: units}}: what is still sold of what this ledger declared (``DeclaredSales.standing``).
+    standing: dict[tuple, dict] = field(default_factory=dict)
     # Units of a sale now dated where another ledger lodges, that this one declared before a switch.
     declared: dict[str, Decimal] = field(default_factory=dict)
 
@@ -2095,6 +2111,7 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         paid.listings(licence_id),
         paid.old_rows,
         _also_lodged(session, org_id, licence_id, paid),
+        paid.standing_before(licence_id),
     )
     open_sales = [
         r for day in sorted(declared.open_dates) for r in _moved_sales(session, org_id, day, licence_id, paid)
@@ -2115,7 +2132,7 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         if r["record"]
     }
     late_left_out: list[tuple[Removal, dict, dict]] = []
-    to_check: list[dict] = []
+    to_check: list[tuple[dict, Removal]] = []
 
     def in_doubt(removal: Removal, moved: bool = False) -> ExciseLodgement | None:
         """An old entry that may have this sale already, unless one has it for sure."""
@@ -2183,7 +2200,7 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         matched |= counted
         for removal in removals:
             if (entry := in_doubt(removal)) is not None:
-                to_check.append(check(removal, entry))
+                to_check.append((check(removal, entry), removal))
                 continue
             row = {
                 **period,
@@ -2195,13 +2212,17 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
             removal_of[id(row)] = removal
     if paid.old_rows.entries:
         # Dated in another month since: its own entry would charge for what an old one may have.
-        seen = {row["record"] for row in to_check} | {r.record for r in removal_of.values()}
+        seen = {row["record"] for row, _ in to_check} | {r.record for r in removal_of.values()}
         since = min(e.period_start for e in entries_lodged)
-        for r in removals_between(session, org_id, since, date.max, licence_id):
+        if licence_id is None and paid.switched:
+            dated_since = _one_site_removals(session, org_id, since, date.max, paid, every=True)
+        else:
+            dated_since = removals_between(session, org_id, since, date.max, licence_id)
+        for r in dated_since:
             if r.record in seen or r.record in declared.open_units or (entry := in_doubt(r, moved=True)) is None:
                 continue
             if not _left_out(session, r, profiles):
-                to_check.append(check(r, entry))
+                to_check.append((check(r, entry), r))
                 declared.open_units[r.record] = Decimal("0")
     # A sale's carried units are in its declared total already.
     carried = [c for c in carried if id(c) not in matched and c.get("record") not in covered]
@@ -2228,9 +2249,12 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         credits=credits,
         left_out=late_left_out,
         cuts=declared.cuts,
+        standing=declared.standing,
         open_units=declared.open_units,
         to_check=to_check,
-        declared={r.record: r.quantity - declared.open_units.get(r.record, r.quantity) for r in open_sales},
+        # One to check counts as declared here, so no other ledger charges for it either.
+        declared={r.record: r.quantity - declared.open_units.get(r.record, r.quantity) for r in open_sales}
+        | {r.record: r.quantity for _, r in to_check},
         back=came_back,
     )
 
@@ -2258,7 +2282,7 @@ def _also_lodged(session: Session, org_id: UUID, ledger: UUID | None, paid):
     return also
 
 
-ENTRY_CHANGED = "The dates of this entry have changed since you opened the page. Reload and check the entry again."
+ENTRY_CHANGED = "This entry has changed since you opened the page. Reload and check the entry again."
 
 
 def lodge(
@@ -2281,8 +2305,9 @@ def lodge(
 
     late_removals.lock(session, org_id)
     current = draft(session, org_id, start, frequency, today=today, licence_id=licence_id)
-    if current["per_cca"] and current["status"] != "lodged" and str(licence_id) != (current["cca"] or {}).get("id"):
-        raise ValueError("This entry is for one CCA licence: choose the licence")
+    if current["status"] != "lodged" and (str(licence_id) if licence_id else None) != (current["cca"] or {}).get("id"):
+        # A form opened before several sites were switched off names a licence whose days are now the whole business's.
+        raise ValueError("This entry is for one CCA licence: choose the licence" if current["cca"] else ENTRY_CHANGED)
     if current["status"] == "lodged":
         raise ValueError(f"{current['label']} is already recorded as lodged.")
     seen = (start.isoformat(), period_end.isoformat()) if period_end is not None else None

@@ -264,6 +264,20 @@ class DutyPaid:
         others = [x for x in self.ledgers if x != but and not (lodged_now and x is not None)]
         return sum((self.late(x).declared.get(record, _ZERO) for x in others), _ZERO)
 
+    def standing_before(self, ledger: UUID | None) -> dict[tuple, dict]:
+        """What is still sold of each sale that ledgers first lodged before this one declared, by lot. A sale can be on
+        entries of both kinds, 10 bottles and then 4 more: each unit still sold keeps only one of them from being a
+        credit, the earliest."""
+        out: dict[tuple, dict] = defaultdict(lambda: defaultdict(lambda: _ZERO))
+        if not self.switched:
+            return out
+        order = list(dict.fromkeys(entry.licence_id for entry in self.entries))
+        for other in order[: order.index(ledger)] if ledger in order else []:
+            for sale, lots in self.late(other).standing.items():
+                for lot, units in lots.items():
+                    out[sale][lot] += units
+        return out
+
     def owed(self, ledger: UUID | None) -> list[tuple[dict, object]]:
         """``late(ledger).owed`` less what another ledger declared of the same sale."""
         out = []

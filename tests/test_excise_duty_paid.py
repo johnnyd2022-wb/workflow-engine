@@ -639,6 +639,27 @@ def switching(stock, monkeypatch):
     db.commit()
 
 
+def test_bottles_from_a_sale_on_both_kinds_of_entry_owe_nothing_when_sold_again(switching):
+    """INV-900: 6 on December's one-site entry, then 4 more on CCA-1's January one. Cut back to 6, those 4 are paid."""
+    switching.licences("2026-01-01")
+    switching.turns = [True]
+    switching.lodge(DECEMBER)
+    switching.edit(10)
+    invoice = switching.db.query(XeroInvoice).filter_by(org_id=switching.org.id, invoice_number="INV-900").one()
+    invoice.date = date(2027, 1, 5)
+    switching.db.commit()
+    assert charged(switching.draft(JANUARY)) == 4
+    switching.lodge(JANUARY)
+    switching.edit(6)
+    invoice.date = date(2027, 1, 5)
+    switching.db.commit()
+    assert [r["quantity"] for r in switching.draft(FEBRUARY)["returns"]] == ["4"]
+    switching.lodge(FEBRUARY)
+    switching.sell(5, date(2027, 3, 20))
+    march = switching.draft(MARCH)
+    assert (charged(march), free(march), march["returns"]) == (1, 4, [])
+
+
 @pytest.mark.parametrize("plain", [True, False], ids=["plain", "edits"])
 @pytest.mark.parametrize("seed", range(int(os.getenv("SWITCH_SEEDS", "3"))))
 def test_every_bottle_pays_once_whenever_the_sites_are_switched(switching, seed, plain):

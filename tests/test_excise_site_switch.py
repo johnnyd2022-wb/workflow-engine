@@ -14,6 +14,8 @@ from app.features.compliant.models.customs_premises import CustomsCoverage, Cust
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
 from app.features.compliant.modules.nz_alcohol import excise, late_removals, premises
+from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
+from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.sites.service import ensure_default
 from tests.factories import grant_multi_site
 from tests.product_outputs import output_for
@@ -21,6 +23,7 @@ from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixtur
 from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
 from tests.test_excise_duty_paid import charged
+from tests.test_excise_old_rows import BATCH, LOT, make_old
 
 JUL, AUG, SEP, OCT, NOV = (date(2026, month, 1) for month in (7, 8, 9, 10, 11))
 TODAY = date(2026, 11, 5)
@@ -96,8 +99,6 @@ class Switch:
 
     def waiting(self, frequency="monthly"):
         """``(first day, last day, licence)`` of every finished entry still to lodge from July."""
-        from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
-
         paid, found = DutyPaid(self.db, self.org_id), set()
         numbers = {lic.id: lic.number for lic in self.db.query(CustomsLicence).filter_by(org_id=self.org_id)}
         for month in MONTHS:
@@ -215,27 +216,11 @@ def test_a_longer_one_site_entry_covers_only_its_own_days(switch):
 @pytest.mark.parametrize("units, owed, credit", [(14, 4, 0), (6, 0, 4)])
 def test_a_declared_sale_changed_after_the_switch(switch, units, owed, credit):
     """10 bottles were declared as one site. Now 14: 4 more are owed. Now 6: 4 are a possible credit. Once each."""
-    from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
-
     invoice = switch.sell(10, JUL)
     switch.lodge(JUL)
     switch.several()
     licences = [switch.licence("CCA-1", switch.main), switch.licence("CCA-2", switch.second_site(), kind="oss")]
-    sale = switch.db.query(SalesFifoAllocation).filter_by(xero_invoice_id=invoice.xero_invoice_id).one()
-    switch.db.delete(sale)
-    switch.db.flush()
-    switch.db.add(
-        SalesFifoAllocation(
-            org_id=switch.org_id,
-            xero_invoice_id=invoice.xero_invoice_id,
-            xero_line_key="l1",
-            inventory_item_id=switch.lot.id,
-            product_name=switch.lot.name,
-            quantity=units,
-            unit=switch.lot.unit,
-        )
-    )
-    switch.db.commit()
+    resize(switch, invoice, units)
     for month in (AUG, SEP):
         drafts = [switch.draft(month, licence) for licence in licences]
         assert sum(map(charged, drafts)) == (owed if month == AUG else 0)
@@ -256,6 +241,89 @@ def test_a_declared_sale_moved_to_a_later_month_is_not_charged_again(switch, lod
     invoice.date = AUG.replace(day=12)
     switch.db.commit()
     assert charged(switch.draft(SEP if lodged else AUG, first)) == 0
+
+
+def test_a_month_lodged_as_one_site_is_not_estimated_again_before_a_licence_is_registered(switch):
+    """10 bottles in July, lodged. Several sites are on and no licence is registered yet: July is $197.43, once."""
+    switch.sell(10, JUL)
+    switch.lodge(JUL)
+    switch.several()
+    assert switch.waiting() == [(AUG, SEP, None), (SEP, OCT, None), (OCT, NOV, None)]
+    year = switch.position()["year"]
+    assert (year["duty"], year["lodged_duty"], year["estimated_duty"]) == ("197.43", "197.43", "0.00")
+    # A month nobody lodged still asks for the licences.
+    assert "Register the CCA licences" in switch.draft(AUG)["problems"][0]["reason"]
+
+
+def test_a_part_lodged_period_asks_only_for_the_rest_before_a_licence_is_registered(switch):
+    switch.sell(10, JUL)
+    switch.lodge(JUL)
+    switch.several()
+    assert (AUG, date(2027, 7, 1), None, None) in excise.entry_periods(
+        switch.db, switch.org_id, AUG, "twelve_monthly", DutyPaid(switch.db, switch.org_id)
+    )
+    assert switch.position("twelve_monthly")["year"]["duty"] == "197.43"
+
+
+def resize(switch, invoice, units):
+    """As an edited invoice does: the stock goes back and is taken again in a new record."""
+    switch.db.query(SalesFifoAllocation).filter_by(xero_invoice_id=invoice.xero_invoice_id).delete()
+    switch.db.add(
+        SalesFifoAllocation(
+            org_id=switch.org_id,
+            xero_invoice_id=invoice.xero_invoice_id,
+            xero_line_key="l1",
+            inventory_item_id=switch.lot.id,
+            product_name=switch.lot.name,
+            quantity=units,
+            unit=switch.lot.unit,
+        )
+    )
+    switch.db.commit()
+
+
+@pytest.mark.parametrize("units, credit", [(10, 4), (6, 8), (14, 0)])
+def test_a_sale_declared_on_both_kinds_of_entry_is_a_credit_once_when_cut(switch, units, credit):
+    """10 bottles on July's one-site entry and 4 more on CCA-1's August entry."""
+    invoice = switch.sell(10, JUL)
+    switch.lodge(JUL)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    invoice.date = AUG.replace(day=12)
+    resize(switch, invoice, 14)
+    assert charged(switch.draft(AUG, first)) == 4
+    switch.lodge(AUG, first)
+    resize(switch, invoice, units)
+    september = switch.draft(SEP, first)
+    assert (charged(september), sum(Decimal(r["quantity"]) for r in september["returns"])) == (0, credit)
+    switch.lodge(SEP, first)
+    assert switch.draft(OCT, first)["returns"] == []
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_a_sale_given_a_date_in_a_month_already_lodged_is_owed(switch, later):
+    """It was recorded before July was lodged, but dated in August. Then its invoice is corrected to July."""
+    invoice = switch.sell(5, AUG)
+    switch.lodge(JUL)
+    if later:
+        switch.several()
+    first = switch.licence("CCA-1", switch.main) if later else None
+    invoice.date = JUL.replace(day=20)
+    switch.db.commit()
+    assert charged(switch.draft(AUG, first)) == 5
+    switch.lodge(AUG, first)
+    assert charged(switch.draft(SEP, first)) == 0
+
+
+def test_a_form_opened_for_a_licence_is_refused_once_the_business_is_one_site(switch):
+    """Its days are now the whole business's, which isn't what the person checked (EXCISE-STALE-CCA-LODGE)."""
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    switch.sell(5, OCT)
+    switch.several(False)
+    with pytest.raises(ValueError, match="changed since you opened the page"):
+        switch.lodge(OCT, first)
+    assert switch.lodge(OCT).licence_id is None
 
 
 # --- several sites back to one ------------------------------------------------------------------
@@ -346,3 +414,24 @@ def test_a_late_sale_left_out_after_the_switch_stays_out_until_it_is_put_back(sw
     switch.db.commit()
     (owed,) = switch.draft(SEP)["adjustments"]
     assert Decimal(owed["quantity"]) == 3
+
+
+@pytest.mark.parametrize("shape", [LOT, BATCH])
+def test_a_sale_an_old_one_site_entry_may_have_is_listed_once_and_charged_by_no_licence(switch, shape):
+    """Lodged as one site before entries kept a sale's id. Its number and date changed, then several sites came on."""
+    sale = switch.sell(6, JUL, number="INV-900")
+    make_old(switch.lodge(JUL), shape)
+    sale.invoice_number, sale.date = "INV-901", AUG.replace(day=20)
+    switch.db.commit()
+    switch.several()
+    one, two = switch.licence("CCA-1", switch.main), switch.licence("CCA-2", switch.second_site(), kind="oss")
+    drafts = {(month, lic.number): switch.draft(month, lic) for month in (AUG, SEP) for lic in (one, two)}
+    assert {key: charged(draft) for key, draft in drafts.items()} == dict.fromkeys(drafts, 0)
+    listed = {key: [(r["reference"], r["quantity"]) for r in draft["to_check"]] for key, draft in drafts.items()}
+    sale_to_check = [("INV-901", "6")]
+    assert listed == {
+        (AUG, "CCA-1"): sale_to_check,
+        (AUG, "CCA-2"): [],
+        (SEP, "CCA-1"): sale_to_check,
+        (SEP, "CCA-2"): [],
+    }
