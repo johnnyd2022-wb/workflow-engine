@@ -16,10 +16,11 @@ from app.core.db.models.user import User, UserRole
 from app.core.security.permissions import requires_auth, requires_role
 from app.core.services.product_identity import output_labels
 from app.core.utils.log_action import log_action
+from app.core.utils.seen_edits import ChangedElsewhereError
 from app.features.compliant import product_images
 from app.features.compliant import record_files as record_files_module
 from app.features.compliant.models import ComplianceRecord, ComplianceReport
-from app.features.compliant.modules.nz_alcohol import excise_tariff, not_alcohol
+from app.features.compliant.modules.nz_alcohol import excise_tariff, not_alcohol, product_setup_edits
 from app.features.compliant.modules.nz_alcohol.catalogue import capture_requirements, framework_by_slug
 from app.features.compliant.modules.nz_alcohol.live_evidence import source_labels
 from app.features.compliant.modules.nz_alcohol.national_programmes import GUIDANCE
@@ -1323,7 +1324,8 @@ def _profile_label(org_id, output: dict, exclude=None) -> str:
 def save_excise_product():
     """Save one product's Customs setup. The product is a workflow output, by id (wb NAMEID-EXCISE):
     ``profile_id`` edits a saved one, ``output_id`` (or a single-output workflow's ``process_id``)
-    says which output it is. ``name`` is never used to find or create a profile."""
+    says which output it is. ``name`` is never used to find or create a profile. Only the setup fields sent
+    are changed; ``seen`` is what they showed, so an old page can't undo a colleague's change."""
     from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 
     try:
@@ -1365,7 +1367,12 @@ def save_excise_product():
     if profile is None:
         if selection is None:
             return InvalidInputError({"output_id": "Choose the workflow output this product is."}).response()
-        profile = query.filter(AlcoholProductProfile.output_id == selection["output_id"]).one_or_none()
+        profile = (
+            query.filter(AlcoholProductProfile.output_id == selection["output_id"])
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
     elif selection is not None and profile.output_id not in (None, selection["output_id"]):
         # A linked profile is its output: re-pointing it would move its setup onto other stock.
         return InvalidInputError({"output_id": "This product is already linked to its workflow output."}).response()
@@ -1377,6 +1384,13 @@ def save_excise_product():
     if is_marked_not_alcohol(db_session, org_id, selection["output_id"] if selection else profile.output_id):
         return jsonify({"error": "This product is marked as not alcohol. Undo that first."}), 409
 
+    changes = data.model_dump(include=set(product_setup_edits.FIELDS) & data.model_fields_set)
+    try:
+        product_setup_edits.check(profile, changes, data.seen)
+    except ChangedElsewhereError as exc:
+        db_session.rollback()
+        return exc.response()
+
     created = profile is None
     if created:
         profile = AlcoholProductProfile(
@@ -1386,10 +1400,8 @@ def save_excise_product():
         )
         db_session.add(profile)
     previous_link = (profile.process_id, profile.output_id)
-    profile.pack_volume_ml = data.pack_volume_ml
-    profile.abv_percent = data.abv_fallback
-    profile.customs_product_code = data.tariff_item or None
-    profile.excise_category = category
+    for field, value in changes.items():
+        setattr(profile, product_setup_edits.FIELDS[field][0], value or None if isinstance(value, str) else value)
     if selection:
         if selection["process_id"] is not None or profile.output_id is None:
             profile.process_id = selection["process_id"]

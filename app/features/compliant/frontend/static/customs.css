@@ -200,6 +200,9 @@ html[data-spa-theme="dark"] #page-content .customs-chip--failed { background: rg
 #page-content .customs-product__name { font-size: 15px; color: var(--ui-text, #172033); overflow-wrap: anywhere; }
 #page-content .customs-product__from { font-size: 12px; color: var(--ui-text-muted, #64748b); }
 #page-content .customs-product__fields { display: grid; grid-template-columns: minmax(12rem, 1.6fr) repeat(3, minmax(7rem, 1fr)); gap: 12px; }
+#page-content .customs-product__said { grid-column: 1 / -1; margin: 0; font-size: 13px; line-height: 1.5; color: #b42318; overflow-wrap: anywhere; }
+#page-content .customs-product__said[hidden] { display: none; }
+html[data-spa-theme='dark'] #page-content .customs-product__said { color: #fda29b; }
 #page-content .customs-rates-table td strong { display: block; }
 #page-content .customs-rates-table__used { display: block; font-size: 12px; color: var(--ui-text-muted, #64748b); }
 

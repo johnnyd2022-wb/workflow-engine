@@ -6655,7 +6655,7 @@
         }
       },
       "put": {
-        "description": "``profile_id`` edits a saved one, ``output_id`` (or a single-output workflow's ``process_id``)\nsays which output it is. ``name`` is never used to find or create a profile.",
+        "description": "``profile_id`` edits a saved one, ``output_id`` (or a single-output workflow's ``process_id``)\nsays which output it is. ``name`` is never used to find or create a profile. Only the setup fields sent\nare changed; ``seen`` is what they showed, so an old page can't undo a colleague's change.",
         "operationId": "compliant_compliant_api_save_excise_product",
         "parameters": [],
         "responses": {

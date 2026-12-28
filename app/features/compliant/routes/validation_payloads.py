@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from app.core.utils.seen_edits import SeenFields
 from app.utils.request_validation import CleanName, CleanText, JsonInput, StoredJson, validate_json_storage
 
 
@@ -85,6 +86,8 @@ class ExciseProductInput(JsonInput):
     process_id: UUID | None = None
     profile_id: UUID | None = None
     output_id: UUID | None = None
+    # What the changed fields showed when the page opened (app/core/utils/seen_edits.py).
+    seen: SeenFields | None = None
 
 
 class NotAlcoholInput(JsonInput):
