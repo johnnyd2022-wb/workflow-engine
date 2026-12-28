@@ -329,6 +329,15 @@
     </div>
   </div>
 
+  <!-- Someone's sign-in went through after they closed the form, and ending it failed. A modal <dialog>, so
+       nothing behind it can be used until it works. -->
+  <dialog id="sign-out-failed" class="sign-out-failed" role="alertdialog" aria-labelledby="sign-out-failed-title" aria-describedby="sign-out-failed-text">
+    <h2 id="sign-out-failed-title" class="text-2xl font-bold">We couldn’t sign the last person out</h2>
+    <p id="sign-out-failed-text">Someone started signing in here, then closed the form. Their account could still be open in this browser. Sign them out before anyone else uses it.</p>
+    <p class="sign-out-failed__again" role="status"></p>
+    <button type="button" class="btn btn-hero btn-lg" style="width: 100%;">Try again</button>
+  </dialog>
+
   <!-- Login Modal -->
   <div id="loginModal" class="modal-overlay">
     <div class="modal-content glass-card" style="max-width: 28rem;">
@@ -344,7 +353,7 @@
       
       {% if google_sign_in_enabled %}
       <!-- Flask-WTF uses the csrf_token hidden field below; this Django-only rule does not recognize it. -->
-      <form action="/auth/google/start" method="post" style="margin-bottom:1rem;"> <!-- nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token -->
+      <form id="google-sign-in" action="/auth/google/start" method="post" style="margin-bottom:1rem;"> <!-- nosemgrep: python.django.security.django-no-csrf-token.django-no-csrf-token -->
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="btn btn-glass btn-lg" style="width:100%;">Sign in with Google</button>
       </form>
@@ -531,6 +540,39 @@
       }
     }
     
+    /* Rises from the bottom, like the app's own dialogs. */
+    .sign-out-failed {
+      width: 100%;
+      max-width: 32rem;
+      margin: auto auto 0;
+      padding: 2rem;
+      border: 1px solid var(--glass-border);
+      border-bottom: 0;
+      border-radius: 1rem 1rem 0 0;
+      background: #171717;
+      color: var(--text);
+    }
+
+    .sign-out-failed::backdrop {
+      background: rgba(0, 0, 0, 0.7);
+      backdrop-filter: blur(8px);
+    }
+
+    .sign-out-failed p {
+      margin: 0.75rem 0 1.5rem;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    .sign-out-failed .sign-out-failed__again {
+      margin-top: 0;
+      color: #f87171;
+    }
+
+    .sign-out-failed .sign-out-failed__again:empty {
+      display: none;
+    }
+
     .text-error {
       color: #ef4444;
       font-size: 0.875rem;
@@ -897,6 +939,8 @@
       submitButton.textContent = 'Creating Account...';
       
       try {
+        await passwordFinished;
+        await ending;
         const response = await fetch('/auth/signup', {
           method: 'POST',
           headers: {
@@ -947,7 +991,7 @@
     // The password was right and the server is waiting for the second step. Leaving the form ends that
     // sign-in, so nobody can finish it later at this browser with the code alone.
     let waitingForSecondStep = false;
-    let cancelling = null;
+    let ending = Promise.resolve();
     let loginGeneration = 0;
     let passwordFinished = Promise.resolve();
 
@@ -955,8 +999,79 @@
       loginGeneration++;
       if (!waitingForSecondStep) return;
       waitingForSecondStep = false;
-      cancelling = fetch('/auth/2fa/cancel', { method: 'POST', credentials: 'include', keepalive: true }).catch(() => {});
+      endLeftSignIn('/auth/2fa/cancel');
     }
+
+    // End a sign-in whose form was closed. Every other way in waits for this, and it only finishes once it has
+    // worked: until then the last person's account could open for the next one.
+    function endLeftSignIn(url) {
+      const before = ending;
+      ending = (async () => {
+        await before;
+        while (!(await signOutForNextPerson(url))) await askToTryAgain();
+        document.getElementById('sign-out-failed').close();
+      })();
+      return ending;
+    }
+
+    // Ending a sign-in drops the session's CSRF secret, so this page's tokens die with it. The signed-out page
+    // has fresh ones. If what comes back is not that page, someone is still signed in.
+    async function signOutForNextPerson(url) {
+      try {
+        const ended = await fetch(url, { method: 'POST', credentials: 'include', keepalive: true });
+        if (!ended.ok) return false;
+        const response = await fetch('/', { credentials: 'include', cache: 'no-store' });
+        if (!response.ok || response.redirected) return false;
+        const fresh = new DOMParser().parseFromString(await response.text(), 'text/html');
+        if (!fresh.getElementById('loginModal')) return false;
+        const token = fresh.querySelector('#loginModal [name="csrf_token"]')?.value ||
+          fresh.querySelector('#loginModal [data-csrf]')?.dataset.csrf;
+        if (token) {
+          document.querySelectorAll('#loginModal [name="csrf_token"]').forEach(input => { input.value = token; });
+          document.querySelectorAll('#loginModal [data-csrf]').forEach(box => { box.dataset.csrf = token; });
+        }
+        return true;
+      } catch (error) {
+        return false;
+      }
+    }
+
+    function askToTryAgain() {
+      const dialog = document.getElementById('sign-out-failed');
+      const button = dialog.querySelector('button');
+      if (dialog.open) dialog.querySelector('.sign-out-failed__again').textContent = 'That didn’t work either. Check your connection, then try again.';
+      else {
+        dialog.querySelector('.sign-out-failed__again').textContent = '';
+        dialog.showModal();
+      }
+      button.disabled = false;
+      button.textContent = 'Try again';
+      button.focus();
+      return new Promise(resolve => {
+        // Escape must not put it away: it stays until the sign-out has worked.
+        dialog.onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); } };
+        dialog.oncancel = event => event.preventDefault();
+        button.onclick = () => {
+          button.disabled = true;
+          button.textContent = 'Signing out…';
+          resolve();
+        };
+      });
+    }
+
+    // Google's button leaves this page, so it waits here first like the others.
+    let goingToGoogle = false;
+    document.getElementById('google-sign-in')?.addEventListener('submit', async event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      if (goingToGoogle) return;
+      goingToGoogle = true;
+      const generation = loginGeneration;
+      await passwordFinished;
+      await ending;
+      goingToGoogle = false;
+      if (generation === loginGeneration) form.submit();
+    });
 
     async function handleLogin(event) {
       event.preventDefault();
@@ -1083,7 +1198,7 @@
           const previous = passwordFinished;
           passwordFinished = new Promise(resolve => { finishPassword = resolve; });
           await previous;
-          await cancelling;
+          await ending;
           if (generation !== loginGeneration) return;
           const response = await fetch('/auth/login', {
             method: 'POST',
@@ -1107,14 +1222,14 @@
             }
           }
           
-          const data = await response.json();
+          const data = await response.json().catch(error => {
+            if (generation === loginGeneration) throw error;
+          });
           
           if (generation !== loginGeneration) {
             // Dismissed, but the server has already set a session: signed in, waiting for a code, or waiting
             // for 2FA setup. Logout ends all three, and a queued sign-in waits for it.
-            if (response.ok) {
-              await fetch('/auth/logout', { method: 'POST', credentials: 'include', keepalive: true });
-            }
+            if (response.ok) await endLeftSignIn('/auth/logout');
             return;
           }
           if (response.ok) {
@@ -1281,7 +1396,7 @@
       const generation = loginGeneration;
       if (!(await window.BizePasskeys.conditionalAvailable())) return;
       await passwordFinished;
-      await cancelling;
+      await ending;
       if (generation !== loginGeneration || conditionalAbort) return;
       const controller = new AbortController();
       conditionalAbort = controller;
@@ -1330,7 +1445,7 @@
       try {
         const generation = loginGeneration;
         await passwordFinished;
-        await cancelling;
+        await ending;
         if (generation !== loginGeneration) return;
         finishPasswordless(await window.BizePasskeys.passwordless({ csrf: passwordlessBox().dataset.csrf }));
       } catch (err) {
