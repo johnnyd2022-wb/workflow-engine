@@ -413,6 +413,76 @@ def test_marking_one_product_not_alcohol_keeps_what_was_typed_for_another(browse
     page.context.close()
 
 
+def test_products_from_before_outputs_had_ids_each_keep_their_own_row(browser, app_url, two_products):
+    """Codex on !1088: two of these have no id at all, so typing in one and saving another product lost a row."""
+    page = _open(browser, app_url, two_products)
+
+    def with_older_ones(route):
+        body = route.fetch().json()
+        blank = {**body["products"][0], "output_id": None, "profile_id": None, "workflow": "Old still"}
+        blank |= {"history": [], "not_alcohol": None}
+        body["products"] += [{**blank, "name": name} for name in ("Old Still A", "Old Still B", "Old Still B")]
+        route.fulfill(json=body)
+
+    page.route("**/excise/products", lambda r: with_older_ones(r) if r.request.method == "GET" else r.continue_())
+    page.goto(PAGE + "/settings")
+    rows = page.locator(".customs-product")
+    expect(rows).to_have_count(5)
+    second = page.locator(".customs-product", has_text="Old Still B").nth(1)
+    second.locator("[name=pack_volume_ml]").fill("333")
+    vodka = page.locator(".customs-product", has_text="Harbour Vodka")
+    vodka.locator("[name=pack_volume_ml]").fill("1000")
+    vodka.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved", has_text="Harbour Vodka")).to_be_visible()
+    expect(rows).to_have_count(5)
+    expect(page.locator(".customs-product", has_text="Old Still A")).to_have_count(1)
+    expect(second.locator("[name=pack_volume_ml]")).to_have_value("333")
+    drafts = rows.locator("[name=pack_volume_ml]").evaluate_all("all => all.filter(i => i.value === '333').length")
+    assert drafts == 1
+    page.context.close()
+
+
+@pytest.mark.parametrize("viewport", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_a_colleague_marking_a_product_not_alcohol_shows_on_a_row_being_typed_in(
+    browser, app_url, two_products, viewport
+):
+    """Codex on !1088: the kept row hid the mark and its Undo, so saving was refused with no way back."""
+    from app.core.db import SessionLocal
+    from app.core.db.models.user import User
+    from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+    from app.features.compliant.modules.nz_alcohol import not_alcohol
+
+    size = {"width": viewport[0], "height": viewport[1]}
+    page = _open(browser, app_url, two_products, size, path=PAGE + "/settings", ready=".customs-product")
+    gin, vodka = (page.locator(".customs-product", has_text=name) for name in (GIN, "Harbour Vodka"))
+    pack = vodka.locator("[name=pack_volume_ml]")
+    pack.fill("1000")
+    org_id = uuid.UUID(two_products["org_id"])
+    with SessionLocal() as colleague:
+        product = colleague.query(AlcoholProductProfile).filter_by(org_id=org_id, inventory_name="Harbour Vodka").one()
+        who = colleague.query(User).filter_by(org_id=org_id).first()
+        not_alcohol.mark(colleague, org_id, product.output_id, who.id, confirmed=False)
+        colleague.commit()
+
+    gin.locator("[name=abv_fallback]").fill("41")
+    gin.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved", has_text=GIN)).to_be_visible()
+    expect(vodka).to_contain_text("so what you typed here isn’t saved")
+    expect(vodka.locator(".customs-chip")).to_have_text("Not alcohol")
+    expect(vodka.get_by_role("button", name="Save")).to_have_count(0)
+    expect(pack).to_have_value("1000")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+    vodka.get_by_role("button", name="Undo not alcohol for Harbour Vodka").click()
+    expect(vodka.get_by_role("button", name="Save")).to_be_visible()
+    expect(vodka).not_to_contain_text("Marked by")
+    expect(pack).to_have_value("1000")
+    vodka.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved", has_text="Harbour Vodka")).to_be_visible()
+    expect(pack).to_have_value("1000")
+    page.context.close()
+
+
 def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser, app_url, excise_org):
     page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready="[data-lodging-eligibility]:not(:empty)")
     # The fixture's gin is its workflow output's product (NAMEID-EXCISE), already set up.
