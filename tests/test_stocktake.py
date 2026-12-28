@@ -6,9 +6,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
 from threading import Barrier, current_thread
+from time import monotonic, sleep
 from uuid import UUID
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.db.models.inventory_item import InventoryItem
@@ -870,3 +872,114 @@ def test_place_labels_tell_colliding_names_apart_without_ids(db):
     picker_labels = place_labels(db, org_id, locations, outside_suffix=" (outside)")
     for choices in (labels, picker_labels):
         assert len(choices) == len({label.casefold() for label in choices.values()})
+
+
+def test_stale_line_cannot_repeat_a_writeoff_or_recount(st):
+    db, org, client = st["db"], st["org"], st["client"]
+    lot = st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "47"})
+    line_id = UUID(_line(body, "VAT44")["id"])
+    reasons = [{"reason": "unexplained_loss", "quantity": "3"}]
+    with Session(db.get_bind()) as first, Session(db.get_bind()) as second:
+        left = first.get(StocktakeLine, line_id)
+        stale = second.get(StocktakeLine, line_id)
+        stocktake.resolve_line(first, org.id, left, reasons, None, TODAY)
+        first.commit()
+        with pytest.raises(ValueError, match="nothing left"):
+            stocktake.resolve_line(second, org.id, stale, reasons, None, TODAY)
+        second.rollback()
+        with pytest.raises(ValueError, match="already been resolved"):
+            stocktake.record_count(second, stale, "47")
+    db.refresh(lot)
+    assert lot.quantity == 47
+    assert db.query(StocktakeResolution).filter_by(org_id=org.id, line_id=line_id).count() == 1
+    assert db.query(StockTransfer).filter_by(org_id=org.id).count() == 1
+    draft = excise.draft(db, org.id, TODAY.replace(day=1), "monthly", today=TODAY)
+    assert draft["lines"][0]["units"] == "3"
+    assert len(draft["lines"][0]["removals"]) == 1
+
+
+def test_recount_refreshes_a_finished_stocktake(st):
+    db, client = st["db"], st["client"]
+    st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "50"})
+    with Session(db.get_bind()) as other:
+        stale = other.get(Stocktake, UUID(body["id"]))
+        line = other.get(StocktakeLine, UUID(_line(body, "VAT44")["id"]))
+        assert client.post(f"/api/core/stocktakes/{body['id']}/complete").status_code == 200
+        with pytest.raises(ValueError, match="finished"):
+            stocktake.record_count(other, line, "47")
+        assert stale.status == "done"
+
+
+def _until_waiting(first, pending):
+    """Return once the pending request waits on our transaction, however slow the machine is."""
+    blocked = text("""
+        SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                       AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+    """)
+    deadline = monotonic() + 10
+    while not first.scalar(blocked):
+        assert not pending.done(), pending.result().status_code
+        assert monotonic() < deadline, "the request never waited"
+        sleep(0.02)
+
+
+@pytest.mark.parametrize("operation", ["resolve", "complete"])
+def test_concurrent_request_waits_for_the_uncommitted_edit(st, operation):
+    db, org, client = st["db"], st["org"], st["client"]
+    lot = st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "47" if operation == "resolve" else "50"})
+    line_id = UUID(_line(body, "VAT44")["id"])
+    reasons = [{"reason": "unexplained_loss", "quantity": "3"}]
+    url = f"/api/core/stocktakes/{body['id']}"
+    with ThreadPoolExecutor(max_workers=1) as pool, unscoped(), Session(db.get_bind()) as first:
+        line = first.get(StocktakeLine, line_id)
+        if operation == "resolve":
+            stocktake.resolve_line(first, org.id, line, reasons, None, TODAY)
+            pending = pool.submit(client.post, f"{url}/lines/{line_id}/resolve", json={"reasons": reasons})
+        else:
+            stocktake.record_count(first, line, "47")
+            pending = pool.submit(client.post, f"{url}/complete")
+
+        _until_waiting(first, pending)
+        first.commit()
+        response = pending.result(timeout=10)
+    if operation == "resolve":
+        assert response.status_code == 400
+        assert "nothing left to resolve" in response.get_json()["error"]
+        db.refresh(lot)
+        assert lot.quantity == 47
+        assert db.query(StocktakeResolution).filter_by(org_id=org.id, line_id=line_id).count() == 1
+        assert db.query(StockTransfer).filter_by(org_id=org.id).count() == 1
+    else:
+        assert response.status_code == 409
+        assert "resolve or investigate" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize("operation", ["count", "resolve", "complete"])
+def test_the_organisation_is_locked_before_the_count(st, operation):
+    """Closing an account or changing its sites holds the organisation. A request that waits for it while already
+    holding the count or the line could leave each waiting on the other."""
+    db, org, client = st["db"], st["org"], st["client"]
+    st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "50" if operation == "complete" else "47"})
+    line_id = _line(body, "VAT44")["id"]
+    url = f"/api/core/stocktakes/{body['id']}"
+    send = {
+        "count": lambda: client.put(f"{url}/lines/{line_id}", json={"counted": "48"}),
+        "resolve": lambda: client.post(
+            f"{url}/lines/{line_id}/resolve", json={"reasons": [{"reason": "unexplained_loss", "quantity": "3"}]}
+        ),
+        "complete": lambda: client.post(f"{url}/complete"),
+    }[operation]
+    with ThreadPoolExecutor(max_workers=1) as pool, unscoped(), Session(db.get_bind()) as first:
+        first.execute(text("SELECT id FROM organisations WHERE id=:id FOR NO KEY UPDATE"), {"id": org.id})
+        pending = pool.submit(send)
+        try:
+            _until_waiting(first, pending)
+            for table, row in (("stocktakes", body["id"]), ("stocktake_lines", line_id)):
+                first.execute(text(f"SELECT id FROM {table} WHERE id=:id FOR UPDATE NOWAIT"), {"id": row})
+        finally:
+            first.rollback()
+        assert pending.result(timeout=10).status_code == 200
