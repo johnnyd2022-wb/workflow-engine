@@ -12,6 +12,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
+from uuid import UUID
+
+# No recipe has outputs that share an id (scripts/broken_recipe_links.sql lists any), and no save can make one.
+SHARED_ID = (
+    "{output} can't be told apart from another output in your workflows, so {what}. Contact biz-e support and we'll "
+    "put it right"
+)
 
 
 class RecipeLinkError(ValueError):
@@ -38,18 +45,43 @@ def _rows(value: Any) -> list[dict]:
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
 
 
+def as_uuid(value: Any) -> str | None:
+    """An id as every UUID is saved, however this one was typed; None when it isn't one, so no lot can have it."""
+    try:
+        return str(UUID(str(value)))
+    except ValueError:
+        return None
+
+
+def output_key(value: Any) -> str:
+    """The one form output ids are compared in. ``output_key_sql`` in process_repo.py is the same rule in SQL."""
+    return as_uuid(value) or str(value)
+
+
+def with_output_keys(rows: Any, field: str) -> Any:
+    """These inputs or outputs, as they should be saved: each output id in ``field`` in that one form."""
+    if not isinstance(rows, list):
+        return rows
+    return [
+        {**row, field: as_uuid(row[field]) or row[field]} if isinstance(row, dict) and row.get(field) else row
+        for row in rows
+    ]
+
+
 def links_of(step: Any) -> StepLinks:
     return StepLinks(
         id=step.id,
         name=step.name,
         position=step.position,
         uses=tuple(
-            (str(row["source_output_id"]), str(row.get("name") or "an output"))
+            (output_key(row["source_output_id"]), str(row.get("name") or "an output"))
             for row in _rows(step.inputs)
             if row.get("source_output_id")
         ),
-        makes={str(row["id"]): str(row.get("name") or "an output") for row in _rows(step.outputs) if row.get("id")},
-        output_ids=tuple(str(row["id"]) for row in _rows(step.outputs) if row.get("id")),
+        makes={
+            output_key(row["id"]): str(row.get("name") or "an output") for row in _rows(step.outputs) if row.get("id")
+        },
+        output_ids=tuple(output_key(row["id"]) for row in _rows(step.outputs) if row.get("id")),
     )
 
 

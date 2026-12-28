@@ -293,12 +293,6 @@
       }
     } catch (eInfer) {}
 
-    // Two outputs with one id: a lot of either would look like the right one, so say so instead.
-    const sharedOutputs = new Set((processData && processData.shared_output_ids) || []);
-    (stepDefinition.inputs || []).forEach(function (input) {
-      if (input && input.source_output_id) input.link_is_shared = sharedOutputs.has(String(input.source_output_id));
-    });
-
     // Render variable inputs (inventory selection)
     const variableInputs = (stepDefinition.inputs || []).filter(input => 
       input.requires_inventory_selection !== false && input.is_variable !== false

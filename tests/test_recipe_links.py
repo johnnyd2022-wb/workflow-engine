@@ -13,13 +13,19 @@ from sqlalchemy import text
 
 from app.core.db import SessionLocal
 from app.core.db.models.execution import Execution
+from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.models.process import Process
 from app.core.db.models.process_version import ProcessVersion
 from app.core.db.models.step import Step
+from app.core.db.repositories.execution_repo import ExecutionRepository
 from app.core.db.repositories.process_repo import ProcessRepository
+from app.core.domain.library_stock import library_output_id
 from app.core.domain.recipe_links import RecipeLinkError
+from tests.factories import InventoryItemFactory, OrganisationFactory, ProcessFactory
 from tests.test_process_design import _add_step, _create_process, _get_process, _reorder, admin_client  # noqa: F401
 
 QUERY = Path(__file__).resolve().parents[1] / "scripts" / "broken_recipe_links.sql"
+SHARED_QUERY = QUERY.with_name("shared_output_ids.sql")
 
 
 def _out(name):
@@ -36,6 +42,7 @@ class Recipe:
     def __init__(self, client, db, name="Gin"):
         self.client, self.db = client, db
         self.id = _create_process(client, name)["id"]
+        self.org_id = db.get(Process, UUID(self.id)).org_id
         self.base, self.spent, self.blended = _out("Base"), _out("Spent"), _out("Blended")
         self.ids = {}
         self.add("Mix", outputs=[self.base, self.spent])
@@ -68,7 +75,13 @@ class Recipe:
 
 @pytest.fixture
 def recipe(admin_client, db):
-    return Recipe(admin_client, db)
+    recipe = Recipe(admin_client, db)
+    yield recipe
+    db.rollback()
+    db.query(InventoryItem).filter_by(org_id=recipe.org_id).delete()
+    for batch in db.query(Execution).filter_by(org_id=recipe.org_id):
+        db.delete(batch)
+    db.commit()
 
 
 def _refused(response, field, words, status=400):
@@ -360,38 +373,148 @@ def test_two_people_adding_the_same_output_at_once(recipe, same_workflow):
     other = pid if same_workflow else UUID(Recipe(recipe.client, recipe.db, "Tonic").id)
     copied = _out("Copied")
 
-    def add(process_id, name):
+    def add(process_id, name, output):
         return lambda repo: repo.add_step(
-            process_id, org_id, 9, name, position=Decimal(9000), outputs=[copied], commit=False
+            process_id, org_id, 9, name, position=Decimal(9000), outputs=[output], commit=False
         )
 
-    result = _while_unsaved(add(pid, "Cut"), add(other, "Trim"))
+    result = _while_unsaved(add(pid, "Cut", copied), add(other, "Trim", _typed_differently(copied)))
     assert result.startswith("Copied is already an output of Cut in Gin.")
 
 
-def test_outputs_that_already_share_an_id_open_say_so_and_can_be_mended(recipe):
+SHARED = "can't be told apart from another output in your workflows"
+
+
+def _typed_differently(output):
+    return {**output, "id": "{" + output["id"].upper() + "}"}
+
+
+def test_an_id_is_the_same_however_it_is_typed(recipe):
+    """Codex on !1067: the same UUID in capitals got past every check."""
     tonic = Recipe(recipe.client, recipe.db, "Tonic")
-    heads = recipe.base | {"name": "Heads"}
-    assert _get_process(recipe.client, recipe.id)["shared_output_ids"] == []
-    tonic.force("Bottle", outputs=[heads, heads])
-    # Blend uses Base, and only the workflow that uses it needs telling.
-    assert _get_process(recipe.client, recipe.id)["shared_output_ids"] == [recipe.base["id"]]
-    assert _get_process(tonic.client, tonic.id)["shared_output_ids"] == []
+    copied = _typed_differently(recipe.base) | {"name": "Heads"}
+    _refused(tonic.put("Bottle", outputs=[copied]), "outputs", "Heads is already an output of Mix in Gin.")
+    _refused(
+        recipe.put("Mix", outputs=[recipe.base, recipe.spent, copied]), "outputs", "Heads is in Mix more than once."
+    )
+    # Its own step can send it like that, and an input can ask for it like that. Both are saved in one form.
+    assert recipe.put("Mix", outputs=[_typed_differently(recipe.base), recipe.spent]).status_code == 200
+    assert recipe.step("Mix")["outputs"] == [recipe.base, recipe.spent]
+    assert tonic.put("Mix", inputs=[_use(_typed_differently(recipe.base))]).status_code == 200
+    assert tonic.step("Mix")["inputs"] == [_use(recipe.base)]
+    # And in a recipe saved before that, a copy or a link is found all the same.
+    recipe.force("Mix", outputs=[_typed_differently(recipe.base), recipe.spent])
+    _refused(tonic.put("Bottle", outputs=[recipe.base]), "outputs", "Base is already an output of Mix in Gin.")
+    assert tonic.put("Mix", inputs=[]).status_code == 200
+    recipe.put("Blend", inputs=[])
+    tonic.force("Mix", inputs=[_use(_typed_differently(recipe.base))])
+    _refused(recipe.put("Mix", outputs=[recipe.spent]), "outputs", "Mix in Tonic uses Base.")
 
-    recipe.db.execute(text("SET TRANSACTION READ ONLY"))
-    found = recipe.db.execute(text(QUERY.read_text().replace(":", r"\:"))).mappings().all()
-    recipe.db.rollback()
-    ours = {(row["step"], row["input"]): row["problem"] for row in found if row["recipe"] in ("Gin", "Tonic")}
-    share = "shares its id: Base in Mix (Gin), Heads in Bottle (Tonic), Heads in Bottle (Tonic)"
-    assert ours[("Mix", "Base")] == ours[("Bottle", "Heads")] == share
 
-    # Blend meant its own workflow's Base, so the copy elsewhere doesn't make it safe to remove.
-    _refused(recipe.put("Mix", outputs=[recipe.spent]), "outputs", "Blend uses Base.")
-    _refused(recipe.delete("Mix"), None, "Blend uses Base.", 409)
+def _stock(recipe, output, name="Old stock"):
+    lot = InventoryItemFactory(org_id=recipe.org_id, name=name, source_output_id=UUID(output["id"]))
+    recipe.db.commit()
+    return lot
 
-    # Saving them as they are adds nothing new; taking the copies out is saved, one at a time.
-    assert tonic.put("Bottle", name="Bottle it", outputs=[heads, heads]).status_code == 200
-    _refused(tonic.put("Bottle", outputs=[heads, heads, heads]), "outputs", "Heads is in Bottle it more than once.")
-    for left in ([heads], [_out("Heads")]):
-        assert tonic.put("Bottle", outputs=left).status_code == 200
-    assert _get_process(recipe.client, recipe.id)["shared_output_ids"] == []
+
+def test_an_id_that_library_stock_was_made_under_is_never_used_again(recipe):
+    """A bottle kept as a reference sample has an id worked out from its output's."""
+    lot = {"id": str(library_output_id(recipe.spent["id"]))}
+    _stock(recipe, lot)
+    assert recipe.put("Mix", outputs=[recipe.base]).status_code == 200
+    _refused(recipe.add("Cut", outputs=[recipe.spent]), "outputs", "Spent can't be added like this")
+
+
+@pytest.mark.parametrize("typed", [dict, _typed_differently])
+def test_an_id_that_stock_was_made_under_is_never_used_again(recipe, typed):
+    """Codex on !1067: remove an output that has stock, give its id to another, and the old stock looks like that one."""
+    tonic = Recipe(recipe.client, recipe.db, "Tonic")
+    _stock(recipe, recipe.spent)
+    assert recipe.put("Mix", outputs=[recipe.base, recipe.spent]).status_code == 200  # still its own
+    assert recipe.put("Mix", outputs=[recipe.base]).status_code == 200
+    again = typed(recipe.spent) | {"name": "Heads"}
+    said = "Heads can't be added like this, because stock was already made"
+    for answer in (tonic.put("Bottle", outputs=[again]), recipe.add("Cut", outputs=[again])):
+        _refused(answer, "outputs", said)
+    _refused(recipe.put("Mix", outputs=[recipe.base, again]), "outputs", said)  # nor by the step that had it
+    assert tonic.put("Bottle", outputs=[_out("Heads")]).status_code == 200
+
+
+def test_another_businesss_output_and_stock_do_not_refuse_an_id(recipe, db):
+    theirs, fresh = ProcessFactory(org_id=OrganisationFactory().id), _out("Fresh")
+    db.add(
+        Step(org_id=theirs.org_id, process_id=theirs.id, step_number=1, position=1000, name="Theirs", outputs=[fresh])
+    )
+    db.commit()
+    lot = InventoryItemFactory(org_id=theirs.org_id, source_output_id=UUID(fresh["id"]))
+    db.commit()
+    assert recipe.add("Cut", outputs=[fresh]).status_code == 201
+    db.delete(lot)
+    db.query(Step).filter_by(process_id=theirs.id).delete()
+    db.commit()
+
+
+@pytest.mark.parametrize("typed", [dict, _typed_differently])
+@pytest.mark.parametrize("copy_in", ["the same step", "another workflow"])
+def test_outputs_that_already_share_an_id_are_left_for_support(recipe, db, typed, copy_in):
+    """Codex on !1067: mending one made its old stock look like the other's. So neither goes, and nothing uses them."""
+    tonic = Recipe(recipe.client, recipe.db, "Tonic")
+    heads = typed(recipe.base) | {"name": "Heads"}
+    if copy_in == "the same step":
+        recipe.force("Mix", outputs=[recipe.base, recipe.spent, heads])
+    else:
+        tonic.force("Bottle", outputs=[heads])
+    before = _get_process(recipe.client, recipe.id)["steps"]
+
+    called = "Heads" if copy_in == "the same step" else "Base"
+    _refused(recipe.put("Mix", outputs=[recipe.spent]), "outputs", f"{called} {SHARED}, so it can't be removed here.")
+    _refused(recipe.delete("Mix"), None, SHARED, 409)
+    _refused(recipe.client.delete(f"/api/core/processes/{recipe.id}"), None, SHARED, 409)
+    _refused(recipe.put("Bottle", inputs=[_use(recipe.base)]), "inputs", f"Base {SHARED}, so nothing can be linked")
+    if copy_in == "another workflow":
+        _refused(tonic.put("Bottle", outputs=[]), "outputs", f"Heads {SHARED}")
+        _refused(
+            tonic.put("Bottle", outputs=[_out("Heads")]), "outputs", "Contact biz-e support and we'll put it right"
+        )
+    assert _get_process(recipe.client, recipe.id)["steps"] == before
+    # Anything else about them can still be changed.
+    assert recipe.put("Mix", description="Slowly").status_code == 200
+    assert recipe.put("Mix", outputs=recipe.step("Mix")["outputs"]).status_code == 200
+
+    # And no more stock is made or used that nobody could place.
+    org_id = recipe.org_id
+    batch = ExecutionRepository(db).create_execution(org_id=org_id, process_id=UUID(recipe.id))
+    mix = next(step for step in batch.execution_steps if step.step_id == UUID(recipe.ids["Mix"]))
+    url = f"/api/core/executions/{batch.id}/steps/{mix.id}/complete"
+    made = {"output_id": recipe.base["id"], "name": "Base", "quantity": 1, "unit": "L"}
+    body = {"actual_inputs": [], "actual_outputs": [made], "execution_data": {}}
+    answer = recipe.client.post(url, json=body)
+    assert answer.status_code == 400 and SHARED in answer.get_json()["error"], answer.get_json()
+    assert "Mix can't be recorded yet. Contact biz-e support" in answer.get_json()["error"]
+    assert db.query(InventoryItem).filter_by(org_id=org_id).count() == 0
+
+
+def _query(recipe):
+    db, org_id = recipe.db, recipe.org_id
+    db.execute(text("SET TRANSACTION READ ONLY"))
+    found = db.execute(text(SHARED_QUERY.read_text().replace(":", r"\:"))).mappings().all()
+    db.rollback()
+    return {(row["problem"], row["found_in"]): row["lots"] for row in found if row["org_id"] == org_id}
+
+
+def test_the_query_before_a_deploy_lists_every_id_that_cannot_place_a_lot(recipe, db):
+    tonic = Recipe(recipe.client, recipe.db, "Tonic")
+    _stock(recipe, recipe.base)
+    assert _query(recipe) == {}
+    tonic.force("Bottle", outputs=[_typed_differently(recipe.base) | {"name": "Heads"}])
+    assert _query(recipe) == {("shared", "Base in Mix (Gin), Heads in Bottle (Tonic)"): 1}
+
+    # Blend made this one. The id has since gone to Mix.
+    tonic.force("Bottle", outputs=[])
+    org_id = recipe.org_id
+    batch = ExecutionRepository(db).create_execution(org_id=org_id, process_id=UUID(recipe.id))
+    blend = next(step for step in batch.execution_steps if step.step_id == UUID(recipe.ids["Blend"]))
+    lot = _stock(recipe, recipe.spent)
+    lot.source_execution_id, lot.source_execution_step_id = batch.id, blend.id
+    db.commit()
+    assert _query(recipe) == {("reused", "Spent in Mix (Gin)"): 1}

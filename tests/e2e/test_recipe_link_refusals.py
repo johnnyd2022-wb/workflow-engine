@@ -1,22 +1,28 @@
 """What a person sees when a change to a recipe would break a link between its steps, and that a batch still takes a
 lot made before the output was renamed (WB BUG-RECIPE-STALE-OUTPUT-LINKS)."""
 
+import os
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
 
 from tests.e2e.conftest import csrf_headers
-from tests.e2e.test_execution_flow import _execution_step, _open_batch_start, _start_execution, _with_process
+from tests.e2e.test_execution_flow import (
+    _execution_step,
+    _open_batch_start,
+    _record_step_and_confirm,
+    _start_execution,
+    _with_process,
+)
 from tests.e2e.test_process_step_edit_round_trip import _arrived, _next
 from tests.e2e.test_process_wizard_kept_inputs import _process_with_two_outputs, _steps
 from tests.e2e.test_process_wizard_link_problems import (
-    PROBLEM,
     _add_step,
     _as_saved_before,
     _change,
     _mix_and_blend,
-    _open_inputs,
     _pick_750_ml_of_base,
     _uses,
 )
@@ -38,21 +44,40 @@ def test_deleting_a_step_that_another_uses_says_which(logged_in_page: Page):
     expect(cards).to_have_count(2)
 
 
-def test_removing_an_output_that_another_step_uses_says_which(logged_in_page: Page):
-    page = logged_in_page
-    pid, mix, _ = _mix_and_blend(page)
-    page.goto(f"/core/flows/create/step-name?id={pid}&edit={mix['id']}")
+def _open_outputs(page: Page, pid: str, sid: str) -> None:
+    page.goto(f"/core/flows/create/step-name?id={pid}&edit={sid}")
     _arrived(page, "step-name")
     _next(page, "inputs")
     _next(page, "outputs")
-    rows = page.locator("#guided-outputs-list > div")
-    expect(rows).to_have_count(2)
-    rows.first.get_by_role("button", name="Remove").click()
-    expect(rows).to_have_count(1)
+    expect(page.locator("#guided-outputs-list > div")).to_have_count(2)
+
+
+def _save_from_outputs(page: Page) -> None:
     _next(page, "evidence-and-prompts")
     page.evaluate("window.createProcessFromGuidedFlow()")
     _arrived(page, "summary")
     page.evaluate("window.savePendingStepFromFlowWizard()")
+
+
+def _shot(page: Page, name: str) -> None:
+    """Set RECIPE_SHOTS to a directory for screenshots, in light and dark."""
+    if shots := os.environ.get("RECIPE_SHOTS"):
+        size = page.viewport_size["width"]
+        for theme in ("light", "dark"):
+            page.evaluate("theme => document.documentElement.setAttribute('data-spa-theme', theme)", theme)
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(Path(shots) / f"{name}-{size}-{theme}.png"))
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_removing_an_output_that_another_step_uses_says_which(logged_in_page: Page):
+    page = logged_in_page
+    pid, mix, _ = _mix_and_blend(page)
+    _open_outputs(page, pid, mix["id"])
+    rows = page.locator("#guided-outputs-list > div")
+    rows.first.get_by_role("button", name="Remove").click()
+    expect(rows).to_have_count(1)
+    _save_from_outputs(page)
     expect(page.get_by_text(REFUSED)).to_be_visible()
     assert "/create/summary" in page.url
     assert _steps(page, pid)["Mix"]["outputs"] == mix["outputs"]
@@ -75,13 +100,17 @@ def _made(page: Page, pid: str, output: dict) -> str:
     return eid
 
 
-def test_a_lot_made_before_its_output_was_renamed_is_still_the_expected_one(logged_in_page: Page):
+@pytest.mark.parametrize("typed_in_capitals", [False, True])
+def test_a_lot_made_before_its_output_was_renamed_is_still_the_expected_one(logged_in_page: Page, typed_in_capitals):
     page = logged_in_page
     pid, mix, blend = _mix_and_blend(page)
     base, spent = mix["outputs"]
     eid = _made(page, pid, base)
     _change(page, pid, mix["id"], outputs=[base | {"name": "Filtered base"}, spent])
-    assert _steps(page, pid)["Blend"]["inputs"][0]["name"] == "Filtered base"
+    asks = _steps(page, pid)["Blend"]["inputs"]
+    assert asks[0]["name"] == "Filtered base"
+    if typed_in_capitals:  # as an older recipe may have it
+        _as_saved_before(blend["id"], inputs=[asks[0] | {"source_output_id": base["id"].upper()}])
 
     _open_batch_start(page, pid, eid)
     expect(page.get_by_text("Filtered base").first).to_be_visible()  # what the step asks for now
@@ -103,21 +132,51 @@ def test_starting_a_draft_over_clears_every_old_step(logged_in_page: Page):
     assert _steps(page, pid) == {}
 
 
-def test_a_lot_whose_link_two_outputs_share_is_never_taken_as_the_right_one(logged_in_page: Page):
-    """Saved before the server refused it: Mix's two outputs have one id, so a lot of either would look right."""
-    page = logged_in_page
+SHARED = "Strained base can't be told apart from another output in your workflows"
+
+
+def _share_an_id(page: Page) -> tuple[str, dict, dict, str]:
+    """Saved before the server refused it: Mix's two outputs have one id, typed differently, and there is a lot of one."""
     pid, mix, blend = _mix_and_blend(page)
     base, spent = mix["outputs"]
-    _as_saved_before(mix["id"], outputs=[base, spent | {"id": base["id"]}])
-    _open_inputs(page, pid, blend["id"], 1)
-    share = "Strained base in Mix and Spent juniper in Mix share one link"
-    expect(page.locator(PROBLEM)).to_contain_text(share)
+    eid = _made(page, pid, base)
+    _as_saved_before(mix["id"], outputs=[base, spent | {"id": base["id"].upper()}])
+    return pid, mix, blend, eid
 
-    eid = _made(page, pid, spent | {"id": base["id"]})
+
+@pytest.mark.parametrize(("width", "height"), [(1440, 900), (1280, 800), (390, 844)])
+def test_a_step_that_uses_an_output_nobody_can_tell_apart_is_not_recorded(logged_in_page: Page, width, height):
+    page = logged_in_page
+    page.set_viewport_size({"width": width, "height": height})
+    pid, _mix, _blend, eid = _share_an_id(page)
+    [lot] = page.request.get(f"/api/core/inventory?process_id={pid}").json()["inventory_items"]
     _open_batch_start(page, pid, eid)
-    page.locator(".exec-picker-card", has_text="Spent juniper").click()
+    page.locator(f".exec-picker-card[data-inv-id='{lot['id']}']").click()
     page.get_by_role("button", name="Confirm input", exact=True).click()
-    expect(page.locator(".execute-input-unexpected-row-warning").first).to_contain_text("Check this is the right lot.")
+    page.locator(".execute-quantity-input").first.fill("1")
+    done = page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/complete"))
+    with done as recorded, _record_step_and_confirm(page):
+        said = page.get_by_text(f"{SHARED}, so Blend can't be recorded yet. Contact biz-e support").first
+        expect(said).to_be_visible()
+        _shot(page, "batch")
+    assert recorded.value.status == 400
+    items = page.request.get(f"/api/core/inventory?process_id={pid}").json()["inventory_items"]
+    assert [float(item["quantity"]) for item in items] == [5]
+
+
+@pytest.mark.parametrize(("width", "height"), [(1440, 900), (1280, 800), (390, 844)])
+def test_an_output_nobody_can_tell_apart_is_left_for_support(logged_in_page: Page, width, height):
+    page = logged_in_page
+    page.set_viewport_size({"width": width, "height": height})
+    pid, mix, _blend, _eid = _share_an_id(page)
+    before = _steps(page, pid)["Mix"]["outputs"]
+    _open_outputs(page, pid, mix["id"])
+    page.locator("#guided-outputs-list > div").last.get_by_role("button", name="Remove").click()
+    _save_from_outputs(page)
+    said = "Spent juniper can't be told apart from another output in your workflows, so it can't be removed here."
+    expect(page.get_by_text(f"{said} Contact biz-e support").first).to_be_visible()
+    _shot(page, "recipe")
+    assert _steps(page, pid)["Mix"]["outputs"] == before
 
 
 def _start_over_and_finish(page: Page, pid: str) -> None:

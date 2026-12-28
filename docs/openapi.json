@@ -19251,13 +19251,6 @@
                       "additionalProperties": true,
                       "type": "object"
                     },
-                    "shared_output_ids": {
-                      "description": "Outputs these steps use whose id more than one output has, from recipes saved before that was refused. A lot with one of these ids can't be matched to its output for certain.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
                     "steps": {
                       "description": "The steps in order. Each lists its declared inputs and outputs.",
                       "items": {

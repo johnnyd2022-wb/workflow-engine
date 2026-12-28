@@ -834,15 +834,12 @@ def register_routes(bp):
         if not process:
             return jsonify({"error": "Process not found"}), 404
 
-        # A lot of one of these can't be told from another output's by its id, so the batch page warns.
-        shared = repo.shared_outputs(org_id, process.steps)
         if selected_scope() is not None:
-            return jsonify(**workflow_for_recording(process), shared_output_ids=shared), 200
+            return jsonify(workflow_for_recording(process)), 200
 
         image_versions = ProductImageRepository(db_session).workflow_image_versions(g.current_org_id, [process.id])
         return jsonify(
             **_serialize_process(process, with_steps=True),
-            shared_output_ids=shared,
             product_image_url=workflow_image_url(process.id, image_versions),
         ), 200
 

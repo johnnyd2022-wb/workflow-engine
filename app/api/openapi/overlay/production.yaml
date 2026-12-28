@@ -115,12 +115,6 @@ operations:
             type: array
             description: The steps in order. Each lists its declared inputs and outputs.
             items: {type: object, additionalProperties: true}
-          shared_output_ids:
-            type: array
-            description: >-
-              Outputs these steps use whose id more than one output has, from recipes saved before that was refused.
-              A lot with one of these ids can't be matched to its output for certain.
-            items: {type: string}
       example:
         id: 7d1f4b52-3c64-4c70-9a9a-1c2f5e6a7b88
         name: Dry Gin

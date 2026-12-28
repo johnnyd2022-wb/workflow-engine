@@ -4,15 +4,28 @@ from collections import Counter
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, or_
-from sqlalchemy.dialects.postgresql import array
+from sqlalchemy import case, cast, func, literal, select
+from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.backend.event_writer import EventWriter
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.process import Process, ProcessCategory
 from app.core.db.models.process_version import ProcessVersion
 from app.core.db.models.step import Step
-from app.core.domain.recipe_links import RecipeLinkError, StepLinks, added_problems, links_of, moved, who_uses
+from app.core.domain.library_stock import library_output_id
+from app.core.domain.recipe_links import (
+    SHARED_ID,
+    RecipeLinkError,
+    StepLinks,
+    added_problems,
+    as_uuid,
+    links_of,
+    moved,
+    output_key,
+    who_uses,
+    with_output_keys,
+)
 from app.observability import start_span
 
 # Returned by the write methods below when an ``if_match`` token no longer matches the
@@ -102,6 +115,29 @@ def _step_diff(before: Step, after: Step) -> dict:
     return diff
 
 
+def _output_ids(outputs) -> list[str]:
+    return [output_key(row["id"]) for row in outputs or [] if isinstance(row, dict) and row.get("id")]
+
+
+def output_key_sql(value):
+    """``output_key`` for an id saved before every save wrote that one form."""
+    bare = func.regexp_replace(func.lower(value), "urn:|uuid:|[{}-]", "", "g")
+    as_uuid = func.regexp_replace(bare, "^(.{8})(.{4})(.{4})(.{4})(.{12})$", r"\1-\2-\3-\4-\5")
+    return case((bare.op("~")("^[0-9a-f]{32}$"), as_uuid), else_=value)
+
+
+def _lists(column, field: str, output_ids):
+    """Whether a step's inputs or outputs name one of these ids in ``field``, however it was typed."""
+    rows = case((func.jsonb_typeof(column) == "array", column), else_=cast(literal("[]"), JSONB))
+    row = func.jsonb_array_elements(rows).table_valued("value", joins_implicitly=True).alias("listed")
+    return (
+        select(1)
+        .select_from(row)
+        .where(output_key_sql(cast(row.c.value, JSONB)[field].astext).in_(output_ids))
+        .exists()
+    )
+
+
 class ProcessRepository:
     """Repository for process operations with automatic tenancy enforcement"""
 
@@ -117,7 +153,7 @@ class ProcessRepository:
         order, so that output can't be removed meanwhile. The lock doesn't hold up starting or recording a batch.
         """
         used = {
-            str(row["source_output_id"])
+            output_key(row["source_output_id"])
             for row in inputs or []
             if isinstance(row, dict) and row.get("source_output_id")
         }
@@ -137,7 +173,7 @@ class ProcessRepository:
             return []
         return (
             self.db.query(Step.process_id, Step.outputs)
-            .filter(Step.org_id == org_id, or_(*(Step.outputs.contains([{"id": oid}]) for oid in output_ids)))
+            .filter(Step.org_id == org_id, _lists(Step.outputs, "id", output_ids))
             .all()
         )
 
@@ -149,7 +185,7 @@ class ProcessRepository:
             self.db.query(Step.name, Process.name)
             .join(Process, Process.id == Step.process_id)
             .filter(Step.org_id == org_id, Step.process_id != process_id)
-            .filter(or_(*(Step.inputs.contains([{"source_output_id": oid}]) for oid in output_ids)))
+            .filter(_lists(Step.inputs, "source_output_id", output_ids))
             .order_by(Process.name, Step.position)
             .all()
         )
@@ -159,23 +195,17 @@ class ProcessRepository:
         self, process_id: UUID, org_id: UUID, before: list[StepLinks], after: list[StepLinks], saving=None
     ) -> None:
         """Raise RecipeLinkError for a problem this change would add. The workflow is locked."""
+        self._refuse_shared_outputs(process_id, org_id, before, after)
         gone = {oid: name for step in before for oid, name in step.makes.items()}
         for step in after:
             for oid in step.makes:
                 gone.pop(oid, None)
         added = added_problems(before, after, saving)
         missing = {oid for kind, _step, oid in added if kind == "missing"}
-        elsewhere = {
-            str(row["id"])
-            for _maker, outputs in self._steps_making(org_id, missing | set(gone))
-            for row in outputs
-            if isinstance(row, dict) and row.get("id")
-        }
+        elsewhere = {oid for _maker, outputs in self._steps_making(org_id, missing) for oid in _output_ids(outputs)}
         for oid, output in gone.items():
             users = [step.name for step in after if any(used == oid for used, _ in step.uses)]
-            # An old recipe's output elsewhere may share this id. Steps here still meant this one; others still have that.
-            if oid not in elsewhere:
-                users += self._used_elsewhere(process_id, org_id, {oid})
+            users += self._used_elsewhere(process_id, org_id, {oid})
             if users:
                 raise RecipeLinkError(
                     "outputs",
@@ -187,20 +217,20 @@ class ProcessRepository:
                 raise RecipeLinkError("position" if (step_id, oid) in had else "inputs", problem)
 
     def _refuse_copied_outputs(self, org_id: UUID, step: Step, before: list[StepLinks]) -> None:
-        """An output's id is how links find it, in this workflow and in others, so a save can't add a second one.
+        """An output's id is how links and lots find it, so a save can only add one that nothing has or had.
 
-        One saved twice before this check existed can still be saved again, and put right.
+        That is: no other output in the business has it, and no lot was made under it. One saved twice before this
+        check existed can still be saved again as it is.
         """
-        ids = links_of(step).output_ids
-        had = Counter(oid for links in before if links.id == step.id for oid in links.output_ids)
-        called = links_of(step).makes
-        for oid, times in Counter(ids).items():
+        links = links_of(step)
+        had = Counter(oid for old in before if old.id == step.id for oid in old.output_ids)
+        for oid, times in Counter(links.output_ids).items():
             if times > max(1, had[oid]):
                 raise RecipeLinkError(
                     "outputs",
-                    f"{called[oid]} is in {step.name} more than once. Keep one, then add another if you need it.",
+                    f"{links.makes[oid]} is in {step.name} more than once. Keep one, then add another if you need it.",
                 )
-        new = sorted(set(ids) - set(had))
+        new = sorted(set(links.output_ids) - set(had))
         if not new:
             return
         # Two people adding the same one, in any two workflows: the second waits here, then sees the first's.
@@ -209,30 +239,73 @@ class ProcessRepository:
         other = (
             self.db.query(Step.name, Process.name, Step.outputs)
             .join(Process, Process.id == Step.process_id)
-            .filter(Step.org_id == org_id, Step.id != step.id)
-            .filter(or_(*(Step.outputs.contains([{"id": oid}]) for oid in new)))
+            .filter(Step.org_id == org_id, Step.id != step.id, _lists(Step.outputs, "id", new))
             .order_by(Process.name, Step.position)
             .first()
         )
         if other:
             maker, workflow, outputs = other
-            oid = next(str(row["id"]) for row in outputs if isinstance(row, dict) and str(row.get("id")) in new)
+            called = next(links.makes[oid] for oid in _output_ids(outputs) if oid in new)
             raise RecipeLinkError(
                 "outputs",
-                f"{called[oid]} is already an output of {maker} in {workflow}. If you have just saved this step, reload "
-                f"the page. If not, remove {called[oid]} here and add it again as a new output.",
+                f"{called} is already an output of {maker} in {workflow}. If you have just saved this step, reload "
+                f"the page. If not, remove {called} here and add it again as a new output.",
+            )
+        # A bottle kept as a reference sample has an id of its own, worked out from its output's.
+        lots_of = {lot_id: oid for oid in new if as_uuid(oid) for lot_id in (UUID(oid), library_output_id(oid))}
+        lot = (
+            self.db.query(InventoryItem.source_output_id)
+            .filter(InventoryItem.org_id == org_id, InventoryItem.source_output_id.in_(lots_of))
+            .first()
+        )
+        if lot:
+            called = links.makes[lots_of[lot.source_output_id]]
+            raise RecipeLinkError(
+                "outputs",
+                f"{called} can't be added like this, because stock was already made as an output that has since been "
+                f"removed. Remove {called} here and add it again as a new output.",
             )
 
-    def shared_outputs(self, org_id: UUID, steps: list[Step]) -> list[str]:
-        """The outputs these steps use whose id more than one output has, so a lot's id can't say which made it."""
-        used = {oid for step in steps for oid, _called in links_of(step).uses}
-        made = Counter(
-            str(row["id"])
-            for _maker, outputs in self._steps_making(org_id, used)
-            for row in outputs
-            if isinstance(row, dict) and row.get("id")
-        )
-        return sorted(oid for oid in used if made[oid] > 1)
+    def _refuse_shared_outputs(
+        self, process_id: UUID, org_id: UUID, before: list[StepLinks], after: list[StepLinks]
+    ) -> None:
+        """Leave outputs that already share an id as they are.
+
+        Taking one away would make the id look like the other's, while lots made under it could be either's. So
+        neither goes, and nothing new is linked to them, until support has put the lots right too.
+        """
+        had, left = (Counter(oid for step in steps for oid in step.output_ids) for steps in (before, after))
+        gone = {oid for oid in had if left[oid] < had[oid]}
+        used = {(step.id, oid) for step in before for oid, _called in step.uses}
+        picked = {oid for step in after for oid, _called in step.uses if (step.id, oid) not in used}
+        shared = self._shared(org_id, gone | picked, {process_id: had})
+        for step in before:
+            for oid, output in step.makes.items():
+                if oid in shared & gone:
+                    raise RecipeLinkError("outputs", SHARED_ID.format(output=output, what="it can't be removed here"))
+        for step in after:
+            for oid, called in step.uses:
+                if oid in shared & picked:
+                    raise RecipeLinkError("inputs", SHARED_ID.format(output=called, what="nothing can be linked to it"))
+
+    def _shared(self, org_id: UUID, output_ids: set[str], known: dict[UUID, Counter] | None = None) -> set[str]:
+        """Which of these ids more than one output in the business has. ``known`` has a workflow's own, as read."""
+        made = Counter()
+        for counts in (known or {}).values():
+            made.update(counts)
+        for maker, outputs in self._steps_making(org_id, output_ids):
+            if maker not in (known or {}):
+                made.update(_output_ids(outputs))
+        return {oid for oid in output_ids if made[oid] > 1}
+
+    def refuse_recording_shared_outputs(self, org_id: UUID, step: Step) -> None:
+        """A step that uses or makes one of them can't be recorded: nobody could say which output a lot is."""
+        links = links_of(step)
+        called = {**dict(links.uses), **links.makes}
+        for oid in sorted(self._shared(org_id, set(called))):
+            raise RecipeLinkError(
+                "step", SHARED_ID.format(output=called[oid], what=f"{step.name} can't be recorded yet")
+            )
 
     def _rename_where_used(self, step: Step, before: list[StepLinks]) -> list[str]:
         """An input keeps its link by id. Where it still shows the output's old name, show the new one."""
@@ -243,10 +316,10 @@ class ProcessRepository:
             if other.id == step.id or not isinstance(other.inputs, list):
                 continue
             inputs = [
-                {**row, "name": new[str(row.get("source_output_id"))]}
+                {**row, "name": new[output_key(row.get("source_output_id"))]}
                 if isinstance(row, dict)
-                and str(row.get("source_output_id")) in new
-                and row.get("name") == old.get(str(row["source_output_id"]))
+                and output_key(row.get("source_output_id")) in new
+                and row.get("name") == old.get(output_key(row["source_output_id"]))
                 else row
                 for row in other.inputs
             ]
@@ -425,6 +498,7 @@ class ProcessRepository:
                 return False
 
             before = self._locked_links(process_id, org_id)
+            self._refuse_shared_outputs(process_id, org_id, before, [])
             users = self._used_elsewhere(process_id, org_id, {oid for step in before for oid in step.makes})
             if users:
                 raise RecipeLinkError(
@@ -466,6 +540,7 @@ class ProcessRepository:
             if not process:
                 return None
 
+            inputs, outputs = with_output_keys(inputs, "source_output_id"), with_output_keys(outputs, "id")
             before = self._locked_links(process_id, org_id, inputs)
             step = Step(
                 org_id=org_id,
@@ -533,6 +608,7 @@ class ProcessRepository:
             if not process:
                 return None
 
+            inputs, outputs = with_output_keys(inputs, "source_output_id"), with_output_keys(outputs, "id")
             links_before = self._locked_links(process_id, org_id, inputs)
             step = self.db.query(Step).filter(Step.id == step_id, Step.process_id == process_id).first()
             if not step:

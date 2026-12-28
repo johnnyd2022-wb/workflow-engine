@@ -22,8 +22,6 @@
     throw new Error("execution-inventory-row-renderer.js must load before execution-render-inputs.js");
   }
 
-  var SHARED_LINK_WARNING = "Check this is the right lot. Two outputs in your workflows share one link, so biz-e can't tell which made it.";
-
   /** Max inventory rows for which we reuse picker card DOM (see flows-and-batches-review cache guidance). */
   var PICKER_CARD_CACHE_MAX_ROWS = 400;
 
@@ -80,7 +78,7 @@
         // renamed is still the right one.
         function isLinkedLot(inv) {
           return Boolean(input && input.source_output_id && inv && inv.source_output_id &&
-            String(inv.source_output_id) === String(input.source_output_id));
+            String(inv.source_output_id).toLowerCase() === String(input.source_output_id).toLowerCase());
         }
 
         // Default list (no search): only inventory whose name exactly matches the expected input (trimmed, case-insensitive).
@@ -595,18 +593,13 @@
           if (!inv) return false;
           var expectsOutput = inputExpectsOutput();
           var invIsOutput = itemIsOutput(inv);
-          if (expectsOutput) return !invIsOutput || String(inv.source_output_id) !== String(input.source_output_id);
+          if (expectsOutput) return !isLinkedLot(inv);
           return invIsOutput;
-        }
-
-        // The lot has the id this input asks for, but so does another output. The row itself says so.
-        function linkCannotTell(inv) {
-          return Boolean(input.link_is_shared) && !isUnexpectedType(inv);
         }
 
         function isUnexpectedItem(inv) {
           if (!inv) return false;
-          if (isUnexpectedType(inv) || input.link_is_shared) return true;
+          if (isUnexpectedType(inv)) return true;
           if (inputExpectsOutput()) return false;
           return !nameMatchesExact(inv.name);
         }
@@ -616,7 +609,7 @@
           var inv = invId ? inventoryById.get(String(invId)) : null;
           if (!inv) return false;
           if (inputExpectsOutput()) {
-            return isLinkedLot(inv) && !input.link_is_shared;
+            return isLinkedLot(inv);
           }
           return !itemIsOutput(inv) && nameMatchesExact(inv.name);
         }
@@ -638,9 +631,7 @@
             el.textContent = '';
             return;
           }
-          el.textContent = linkCannotTell(inv)
-            ? SHARED_LINK_WARNING
-            : 'Warning - this selection is not the expected input for this step';
+          el.textContent = 'Warning - this selection is not the expected input for this step';
           el.style.display = 'block';
         }
 
@@ -687,7 +678,7 @@
             var sel = row.querySelector('.execute-inventory-select');
             if (sel && sel.value) {
               var inv = sel.value ? inventoryById.get(String(sel.value)) : null;
-              if (inv && isUnexpectedItem(inv) && !linkCannotTell(inv)) hasUnexpected = true;
+              if (inv && isUnexpectedItem(inv)) hasUnexpected = true;
             }
             updateRowUnexpectedWarning(row);
           });

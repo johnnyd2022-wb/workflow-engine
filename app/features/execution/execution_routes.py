@@ -581,13 +581,12 @@ def register_routes(bp):
         process = process_repo.get_process_with_steps(execution.process_id, org_id)
         if not process:
             return jsonify({"error": "Process not found"}), 404
-        shared = process_repo.shared_outputs(org_id, process.steps)
         if scope is not None:
             return jsonify(
                 {
                     "meta": {"bundle": "execution_with_process", "minimal": False},
                     "execution": batch_for_recording(execution),
-                    "process": {**workflow_for_recording(process), "shared_output_ids": shared},
+                    "process": workflow_for_recording(process),
                 }
             ), 200
 
@@ -649,7 +648,6 @@ def register_routes(bp):
             "is_draft": None if minimal else process.is_draft,
             "created_at": None if minimal else (process.created_at.isoformat() if process.created_at else None),
             "steps": steps,
-            "shared_output_ids": shared,
         }
 
         return jsonify(
