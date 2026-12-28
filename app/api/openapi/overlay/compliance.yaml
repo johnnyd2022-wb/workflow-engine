@@ -232,6 +232,13 @@ operations:
                   `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why.
                   In an entry lodged before late sales were added to totals, one with no `duty` was only listed.
                 items: {type: object, additionalProperties: true}
+              to_check:
+                type: array
+                description: >-
+                  Sales an entry lodged before 24 December 2026 may have already, under an invoice number that has
+                  changed since. Those entries name a sale by its number alone, so it can't be told. Each comes with
+                  its `duty` and the entry to look on (`belongs_to_label`), and is in no total.
+                items: {type: object, additionalProperties: true}
               returns:
                 type: array
                 description: >-
@@ -303,6 +310,7 @@ operations:
         - {path: "draft.lines[].removals[].reference", origin: xero}
         - {path: "draft.cca_transfers[].customer", origin: xero}
         - {path: "draft.adjustments[].reference", origin: xero}
+        - {path: "draft.to_check[].reference", origin: xero}
         - {path: "draft.entry.lines[].late.reference", origin: xero}
         - {path: "draft.left_out[].reference", origin: xero}
         - {path: "draft.returns[].reference", origin: xero}

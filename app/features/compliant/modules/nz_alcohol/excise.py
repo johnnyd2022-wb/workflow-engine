@@ -1582,6 +1582,7 @@ def draft(
                 "not_alcohol": [],
                 "adjustments": [],
                 "left_out": [],
+                "to_check": [],
                 "declared_elsewhere": [],
                 "duty_paid": [],
                 "problems": [
@@ -1607,6 +1608,7 @@ def draft(
             "not_alcohol": [],
             "declared_elsewhere": [],
             "duty_paid": [],
+            "to_check": [],
             **lodged.snapshot,
             # What each credit's bottles owe now: an answer can change after lodging, the entry can't.
             "returns": paid.describe(lodged.snapshot.get("returns", [])),
@@ -1650,6 +1652,7 @@ def draft(
         "status": "draft",
         "adjustments": adjustments,
         "left_out": late_removals.left_out_of_draft(session, org_id, start, licence_id),
+        "to_check": [row for row in paid.late(licence_id).to_check if row["belongs_to"] < start.isoformat()],
         "declared_elsewhere": elsewhere,
         "duty_paid": duty_paid + late_paid,
     }
@@ -1778,6 +1781,8 @@ class _Late:
     cuts: list[dict] = field(default_factory=list)  # what is left of each cut sale's credits (``DutyPaid``)
 
     open_units: dict[str, Decimal] = field(default_factory=dict)
+    # Sales an old entry may have under another number (``OldRows``): listed, and in no total.
+    to_check: list[dict] = field(default_factory=list)
 
     def reconcile(self, removals):
         return [
@@ -1814,13 +1819,15 @@ def _late_adjustments(
     return out, credits, _list_left_out(left_out, profiles), duty_paid
 
 
-def redated_since(session: Session, org_id: UUID, entry: ExciseLodgement, removals: list[Removal]) -> set[str]:
+def redated_since(
+    session: Session, org_id: UUID, entry: ExciseLodgement, removals: list[Removal], old_rows
+) -> set[str]:
     """The sales whose invoice was given a date in this period after the entry was lodged (EXCISE-REDATED-SALE-LOST).
     Their stock was taken before, so when that was recorded doesn't say they are late: the entry not naming them does.
 
     Only an invoice changed since counts, so what an entry never listed for another reason isn't raised years later.
-    An entry from before rows kept the sale's own record is read by invoice number. Stock sold from a place it was
-    moved out to is left alone: its duty was due when it moved."""
+    On an entry from before rows kept the sale's own record, ``old_rows`` says which invoices they are. Stock sold from
+    a place it was moved out to is left alone: its duty was due when it moved."""
     from app.features.crm.models.xero_invoice import XeroInvoice
 
     if entry.created_at is None:
@@ -1837,8 +1844,7 @@ def redated_since(session: Session, org_id: UUID, entry: ExciseLodgement, remova
     for part in ("adjustments", "duty_paid", "declared_elsewhere", "left_out", "cca_transfers"):
         rows += snapshot.get(part, [])
     named = {row["record"] for row in rows if row.get("record")}
-    numbers = {row.get("reference") for row in rows if not row.get("record")}
-    missing = {k: r for k, r in before.items() if k not in named and r.reference not in numbers}
+    missing = {k: r for k, r in before.items() if k not in named and not old_rows.on_entry(entry.id, r.invoice_id)}
     if not missing:
         return set()
     changed = {
@@ -1892,6 +1898,7 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         carried,
         paid.not_credits_now(licence_id),
         paid.listings(licence_id),
+        paid.old_rows,
     )
     open_sales = [
         r
@@ -1914,12 +1921,28 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         if r["record"]
     }
     late_left_out: list[tuple[Removal, dict, dict]] = []
+    to_check: list[dict] = []
+
+    def in_doubt(removal: Removal, moved: bool = False) -> ExciseLodgement | None:
+        """An old entry that may have this sale already, unless one has it for sure."""
+        if removal.kind != "sale" or (removal.invoice_id, removal.item.source_output_id) in declared.origins:
+            return None
+        return paid.old_rows.could_be(removal, moved)
+
+    def check(removal: Removal, entry: ExciseLodgement) -> dict:
+        label = period_label(entry.period_start, entry.period_end + timedelta(days=1))
+        return {
+            **_late_row(session, removal, profiles, rates),
+            "belongs_to": entry.period_start.isoformat(),
+            "belongs_to_label": label,
+        }
+
     for lodgement in entries_lodged:
         cutoff = lodgement.created_at
         in_period = removals_between(
             session, org_id, lodgement.period_start, lodgement.period_end + timedelta(days=1), licence_id
         )
-        redated = redated_since(session, org_id, lodgement, in_period)
+        redated = redated_since(session, org_id, lodgement, in_period, paid.old_rows)
         late = [
             r
             for r in in_period
@@ -1963,6 +1986,9 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         credits += [c for c in fewer if Decimal(c["lal"]) > 0 or not profiles.is_not_alcohol(c["output_id"])]
         matched |= counted
         for removal in removals:
+            if (entry := in_doubt(removal)) is not None:
+                to_check.append(check(removal, entry))
+                continue
             row = {
                 **period,
                 **_late_row(session, removal, profiles, rates),
@@ -1971,6 +1997,16 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
             }
             out.append(row)
             removal_of[id(row)] = removal
+    if paid.old_rows.entries:
+        # Dated in another month since: its own entry would charge for what an old one may have.
+        seen = {row["record"] for row in to_check} | {r.record for r in removal_of.values()}
+        since = min(e.period_start for e in entries_lodged)
+        for r in removals_between(session, org_id, since, date.max, licence_id):
+            if r.record in seen or r.record in declared.open_units or (entry := in_doubt(r, moved=True)) is None:
+                continue
+            if not _left_out(session, r, profiles):
+                to_check.append(check(r, entry))
+                declared.open_units[r.record] = Decimal("0")
     # A sale's carried units are in its declared total already.
     carried = [c for c in carried if id(c) not in matched and c.get("record") not in covered]
     # An entry can name a carried removal's lot but not its product: the lot's own product, by id, then.
@@ -1997,6 +2033,7 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         left_out=late_left_out,
         cuts=declared.cuts,
         open_units=declared.open_units,
+        to_check=to_check,
     )
 
 
@@ -2044,6 +2081,8 @@ def lodge(
         # Who left it out and whether it was put back since stay with the decision, not in the locked figures.
         apart = ("left_out_by", "put_back_at")
         snapshot["left_out"] = [{k: v for k, v in row.items() if k not in apart} for row in current["left_out"]]
+    if current["to_check"]:
+        snapshot["to_check"] = current["to_check"]
     if current["declared_elsewhere"]:
         snapshot["declared_elsewhere"] = current["declared_elsewhere"]
     if current["duty_paid"]:

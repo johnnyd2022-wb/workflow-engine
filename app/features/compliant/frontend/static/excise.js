@@ -511,6 +511,24 @@
     return box;
   }
 
+  // Sales an entry from before entries kept each invoice's own id may have under another number: in no total.
+  function toCheckPiece(d) {
+    var rows = d.to_check || [];
+    if (!rows.length) return null;
+    var one = rows.length === 1;
+    var known = rows.filter(function (a) { return a.duty != null; });
+    var duty = known.reduce(function (n, a) { return n + Number(a.duty); }, 0);
+    var box = el('div', { className: 'customs-note customs-late-sales customs-to-check', 'data-excise-to-check': '' });
+    box.append(el('strong', { text: 'Check ' + U.plural(rows.length, 'sale') + ': ' + (known.length ? money(duty) + ' duty is' : 'the duty is') + ' not in these totals' }),
+      el('p', { text: (one ? 'It' : 'Each') + ' may already be on an entry you lodged, under an invoice number that has changed since. biz-e can’t tell, so it hasn’t charged for ' + (one ? 'it' : 'them') + '.' }));
+    var ul = el('ul');
+    rows.forEach(function (a) {
+      ul.append(el('li', {}, [el('span', { text: lateLine(a) + '. Look for it on your ' + a.belongs_to_label + ' entry.' })]));
+    });
+    box.append(ul, el('p', { text: 'If ' + (one ? 'it isn’t' : 'one isn’t') + ' there, its duty is still owed. Add it when you file with Customs.' }));
+    return box;
+  }
+
   function declaredElsewherePiece(d) {
     var rows = d.declared_elsewhere || [];
     if (!rows.length) return null;
@@ -681,7 +699,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), weakPiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), toCheckPiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), weakPiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------

@@ -30,7 +30,7 @@ def redated_sales(session: Session, org_id: UUID) -> list[dict]:
         for row, removal in paid.late(licence).owed:
             for entry in paid.entries:
                 if entry.licence_id == licence and entry.period_start <= removal.occurred_on <= entry.period_end:
-                    if removal.record in excise.redated_since(session, org_id, entry, [removal]):
+                    if removal.record in excise.redated_since(session, org_id, entry, [removal], paid.old_rows):
                         found.append({**row, "lodged": entry.period_start.isoformat()})
     return found
 

@@ -127,6 +127,13 @@ class DutyPaid:
                     before[key] += _d(row["quantity"])
 
     @cached_property
+    def old_rows(self):
+        """The sales on entries from before entries kept each invoice's id."""
+        from app.features.compliant.modules.nz_alcohol.old_rows import OldRows
+
+        return OldRows(self.session, self.org_id, self.entries)
+
+    @cached_property
     def licences(self) -> list[UUID | None]:
         from app.features.compliant.modules.nz_alcohol import excise
 

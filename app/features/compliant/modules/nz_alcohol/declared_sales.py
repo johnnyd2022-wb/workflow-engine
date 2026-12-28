@@ -10,7 +10,7 @@ then put back and taken again in new records, so the whole sale looks newly reco
 - **The same:** nothing, whichever batch the bottles now come from.
 
 A sale is one invoice's units of one product. The invoice and the product are matched by id; an entry lodged before
-entries kept the invoice's id is matched by its number, and only when that is one invoice. Whatever can't be matched is
+entries kept the invoice's id is matched by ``OldRows``. Whatever can't be matched is
 left to ``excise._still_owed``. Lodged entries are only read here, never changed.
 """
 
@@ -58,12 +58,14 @@ class DeclaredSales:
         carried: list[dict],
         credited: list[dict],
         listings: dict[tuple, list[dict]],
+        old_rows,
     ):
         """``carried``: units declared on another entry, or dealt with without one. ``credited``: declared units whose
         duty no longer counts for the sale. ``listings``: the credits lodged entries have listed, by ``listing_key``."""
         from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 
         self.session, self.org_id = session, org_id
+        self._old, stock, self._row_of = old_rows.invoice_of, old_rows.stock_of, {}
         self.listings = listings
         # The credits of each lot of a sale now smaller: every listing of it, and how many units are still unused.
         self.cuts: list[dict] = []
@@ -75,9 +77,10 @@ class DeclaredSales:
             for line in (lodgement.snapshot or {}).get("lines", []):
                 for removal in line.get("removals", []):
                     if removal.get("kind") == "sale":
-                        self.facts[start].append(
-                            (1, {**removal, "product": line.get("product"), "output_id": line.get("output_id")})
-                        )
+                        fact = {**removal, "product": line.get("product"), "output_id": line.get("output_id")}
+                        fact |= stock.get(id(removal), {})
+                        self._row_of[id(fact)] = id(removal)
+                        self.facts[start].append((1, fact))
         for adjustment in carried:
             if adjustment.get("kind", "sale") == "sale" and not adjustment.get("frozen_basis"):
                 self.facts[adjustment["belongs_to"]].append((1, adjustment))
@@ -117,7 +120,7 @@ class DeclaredSales:
         self._group_sales(lodgements)
 
     def _resolve_invoices(self, facts: list[dict], allocations) -> None:
-        """Which invoice each declared sale is, by its id; else by its own sale record; else by a number only it has."""
+        """Which invoice each declared sale is, by its id; else by its own sale record; else as ``OldRows`` matched it."""
         from app.features.crm.models.xero_invoice import XeroInvoice
 
         self.invoices: dict[str, XeroInvoice] = {}
@@ -137,6 +140,7 @@ class DeclaredSales:
             else {}
         )
         ids = {fact["invoice_id"] for fact in facts if fact.get("invoice_id")} | set(by_record.values())
+        ids |= set(self._old.values()) - {None}
         numbers = {fact["reference"] for fact in unnamed if fact.get("reference")}
         rows = (
             self.session.query(XeroInvoice)
@@ -149,7 +153,10 @@ class DeclaredSales:
         known = {row.xero_invoice_id: row for row in rows}
         for fact in facts:
             invoice_id = fact.get("invoice_id") or by_record.get(fact.get("record"))
-            if invoice_id is None:
+            row = self._row_of.get(id(fact), id(fact))
+            if invoice_id is None and row in self._old:
+                invoice_id = self._old[row]
+            elif invoice_id is None:
                 alike = [r for r in rows if fact.get("reference") in (r.invoice_number, r.xero_invoice_id)]
                 if len(alike) == 1:
                     invoice_id = alike[0].xero_invoice_id
