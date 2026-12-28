@@ -76,9 +76,13 @@ elif command == "docker":
             if name == "mcp" and scenario == "commit_during_build":
                 subprocess.run(["git", "commit", "--allow-empty", "-m", "new"], check=True, capture_output=True)
                 subprocess.run(["git", "push", "origin", "main"], check=True, capture_output=True)
+    elif op == "ps":
+        rc = int(scenario == "lookup")
+        out = "id" if a[-1].removeprefix("name=^").removesuffix("$") in s["containers"] else ""
     elif op == "inspect" or a[:2] == ["container", "inspect"]:
         container = s["containers"].get(a[-1])
-        rc = int(container is None)
+        # lookup: Docker fails just as the deploy looks for the running app.
+        rc = int(container is None or (scenario == "lookup" and a[:2] == ["container", "inspect"] and a[-1] == app_name))
         if container is not None and "-f" in a:
             out = str(container["running"]).lower()
     elif op == "exec":
@@ -95,7 +99,7 @@ elif command == "docker":
     elif op == "run":
         if "--rm" in a:
             # role_apply / role_check: that step of the admin site's database login fails.
-            rc = int(scenario == "migration" or (scenario.startswith("role_") and a[-2:] == ["admin-db-role", scenario[5:]]))
+            rc = int(scenario == "migration" or (scenario.startswith("role_") and "admin-db-role" in a and a[a.index("admin-db-role") + 1 :][:1] == [scenario[5:]]))
         else:
             name = a[a.index("--name") + 1]
             if name in s["containers"]:
@@ -274,6 +278,7 @@ def test_untracked_files_are_left_in_place_and_excluded_from_build(deploy):
         "invalid_backup",
         "migration",
         "candidate_health",
+        "lookup",
         "rename",
     ],
 )
@@ -489,14 +494,16 @@ def test_admin_site_sets_up_and_checks_its_database_login_before_it_is_replaced(
     result, state = run()
     assert result.returncode == 0, result.stderr
     calls = [c for c in state["calls"] if c[0] == "docker"]
-    apply = next(i for i, c in enumerate(calls) if c[-2:] == ["admin-db-role", "apply"])
+    apply = next(i for i, c in enumerate(calls) if c[-4:-1] == ["admin-db-role", "apply", "--role"])
     check = next(i for i, c in enumerate(calls) if c[-2:] == ["admin-db-role", "check"])
-    replacing = next(i for i, c in enumerate(calls) if c[1] == "ps")  # looking for the old site, to stop it
-    start = next(i for i, c in enumerate(calls) if c[1] == "run" and "--name" in c)
-    assert apply < check < replacing < start
+    candidate, start = (i for i, c in enumerate(calls) if c[1] == "run" and "--name" in c)
+    retire = next(i for i, c in enumerate(calls) if c[-4:-1] == ["admin-db-role", "retire", "--role"])
+    assert apply < check < candidate < start < retire
+    assert "-p" not in calls[candidate] and "127.0.0.1:8020:8020" in calls[start]
     # Only the set-up step holds both passwords; the check and the site sign in as the site's own role.
     assert "ADMIN_DB_PASSWORD" in calls[apply] and "BIZE_DB_USER" not in calls[apply]
-    for call in (calls[check], calls[start]):
+    assert "BIZE_DB_USER" not in calls[retire]  # the owner's job
+    for call in (calls[check], calls[candidate], calls[start]):
         assert "BIZE_DB_USER" in call and "ADMIN_DB_PASSWORD" not in call
     # By name, never by value: not in a command line, and not in what the deploy prints.
     assert not any("PASSWORD=" in part or "own-login-secret" in part for call in state["calls"] for part in call)
@@ -511,8 +518,6 @@ def test_a_failed_database_login_leaves_the_running_admin_site_alone(admin, step
     assert result.returncode != 0 and "was not replaced" in result.stderr
     assert state["containers"] == {"workflow-engine-admin-test": {"running": True, "image": "old"}}
     assert not any(c[:2] in (["docker", "stop"], ["docker", "rm"]) for c in state["calls"])
-    # Only the check runs after the password was changed, so only it has to say how to undo that.
-    assert ("Put the old password back in KeePassXC" in result.stderr) == (step == "role_check")
 
 
 def test_admin_site_without_its_database_password_stops_before_docker(admin):

@@ -37,6 +37,7 @@ def create_admin_app(settings=None) -> Flask:
     app.extensions["admin_settings"] = settings
     app.secret_key = settings.secret_key
     app.config.update(
+        SIGNIN_SECRETS_WITHHELD=True,  # its database role may not read them (app/core/db/signin_secrets.py)
         # A cookie of its own: an admin session and a customer session never mix, even
         # when both sites are open in one browser on the same parent domain.
         SESSION_COOKIE_NAME="bize_admin_session",

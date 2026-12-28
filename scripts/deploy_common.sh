@@ -169,7 +169,11 @@ deploy_app() {
     candidate_created=0
 
     echo "== Port handover"
-    if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+    # A list, not an inspect: if Docker fails here the deploy stops, where a failed inspect would look like "no app
+    # is running". The new container's name would then clash, and cleanup would remove the running app.
+    local running_app
+    running_app="$(docker ps -aqf "name=^${CONTAINER}\$")"
+    if [ -n "$running_app" ]; then
         # Record intent before Docker: INT/TERM may arrive after the daemon renames it
         # but before the command returns. Cleanup reconciles whether PREVIOUS exists.
         old_moved=1

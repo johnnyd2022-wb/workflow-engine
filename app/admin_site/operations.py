@@ -17,7 +17,7 @@ from uuid import UUID
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from app.admin_site import documents
+from app.admin_site import db_role, documents
 from app.admin_site.models import AdminOrgDocument, AdminOrgNote
 from app.core.db import SessionLocal
 from app.core.db.models.audit_log import AuditLog
@@ -465,7 +465,9 @@ def needs_attention(db: Session, *, limit: int = 25) -> dict:
             .join(Organisation, Organisation.id == User.org_id)
             .filter(Organisation.status == OrganisationStatus.ACTIVE, *conditions)
         )
-        return [(user, org) for user, org in query.order_by(User.email).limit(limit).all()], query.count()
+        return [(user, org) for user, org in query.order_by(User.email).limit(limit).all()], query.with_entities(
+            User.id
+        ).count()
 
     with unscoped():
         has_admin = (
@@ -614,6 +616,30 @@ def reissue_invite(db: Session, org_id, user_id, *, actor: str) -> tuple[User, s
     return user, token
 
 
+def _signin_state(db: Session, user: User) -> tuple[bool, bool]:
+    if db.scalar(text("SELECT current_user")) in db_role.ROLES:
+        password, totp = db.execute(
+            text("SELECT * FROM public.admin_signin_state(:org, :person)"),
+            {"org": user.org_id, "person": user.id},
+        ).one()
+        return password, totp
+    return bool(user.password_hash), bool(user.totp_secret)
+
+
+def _audit_reset(db: Session, user: User, actor: str, action: str) -> None:
+    """The repository commit must persist both the reset and its audit record."""
+    LOGGER.info("admin_operation", action=action, entity="user", org_id=str(user.org_id), actor=actor)
+    db.add(
+        AuditLog(
+            org_id=user.org_id,
+            entity="user",
+            entity_id=user.id,
+            action=f"platform_admin.{action}",
+            meta_data={"platform_admin": actor, "email": user.email},
+        )
+    )
+
+
 def reset_password(
     db: Session, org_id, *, email: str | None = None, user_id=None, password: str | None = None, actor: str
 ) -> tuple[User, str]:
@@ -627,12 +653,12 @@ def reset_password(
     with unscoped():
         repo = UserRepository(db)
         user = _user_in_org(db, org, user_id=user_id, email=email)
+        _audit_reset(db, user, actor, "reset_password")
         user = repo.update_user(user.id, org_id=org.id, password_hash=AuthService.hash_password(password))
         repo.reset_failed_login_attempts(user.id)
         repo.unlock_account(user.id)
         # The new password ended their sessions (GL-A02); their Pulse streams end too.
         cut_streams(db, user.id, user.org_id)
-    _audit(org.id, "reset_password", "user", user.id, actor, email=user.email)
     return user, password
 
 
@@ -712,7 +738,7 @@ def reset_two_factor(db: Session, org_id, user_id, *, actor: str) -> User:
     with unscoped():
         user = _user_in_org(db, org, user_id=user_id)
         db.refresh(user, with_for_update={"key_share": True})
-        if not user.two_factor_enabled and not user.totp_secret:
+        if not user.two_factor_enabled and not _signin_state(db, user)[1]:
             raise AdminOperationError(f"{user.email} does not have 2FA switched on.")
         db.query(TwoFactorBackupCode).filter(
             TwoFactorBackupCode.org_id == org.id, TwoFactorBackupCode.user_id == user.id
@@ -720,9 +746,9 @@ def reset_two_factor(db: Session, org_id, user_id, *, actor: str) -> User:
         TrustedDeviceRepository(db).delete_user_devices(user.id)
         # Passkeys belong to the same enrolment (wb AUTH-PASSKEYS): a person who lost their devices loses them too.
         PasskeyRepository(db).delete_all_for_user(org.id, user.id)
+        _audit_reset(db, user, actor, "reset_two_factor")
         UserRepository(db).disable_two_factor(user.id)  # commits
         end_user_sessions(db, user)  # whoever holds the lost devices is signed out too
-    _audit(org.id, "reset_two_factor", "user", user.id, actor, email=user.email)
     return user
 
 
@@ -761,7 +787,7 @@ def unlink_google(db: Session, org_id, user_id, *, actor: str) -> User:
         linked = db.query(UserIdentity).filter(UserIdentity.org_id == org.id, UserIdentity.user_id == user.id)
         if linked.count() == 0:
             raise AdminOperationError(f"{user.email} has no Google account linked.")
-        if not user.password_hash:
+        if not _signin_state(db, user)[0]:
             raise AdminOperationError(f"{user.email} signs in with Google only. Reset their password first.")
         linked.delete(synchronize_session=False)
         db.commit()
@@ -812,14 +838,25 @@ def get_backup_codes(db: Session, org_id, user_id, *, actor: str) -> tuple[User,
             encryption = BackupCodeEncryption()
         except RuntimeError:
             raise AdminOperationError("This site has not been given the backup-code key.") from None
-        rows = BackupCodeRepository(db, encryption).get_all_codes_for_user(user.id)
+        restricted = db.scalar(text("SELECT current_user")) in db_role.ROLES
+        if restricted:
+            rows = db.execute(
+                text("SELECT * FROM public.admin_recovery_codes(:org, :person, :actor)"),
+                {"org": org.id, "person": user.id, "actor": actor},
+            ).all()
+            # Commit the access record before displaying any code.
+            db.commit()
+            LOGGER.info("admin_operation", action="view_backup_codes", entity="user", org_id=str(org.id), actor=actor)
+        else:
+            rows = BackupCodeRepository(db, encryption).get_all_codes_for_user(user.id)
         if not rows:
             raise AdminOperationError(f"{user.email} has no backup codes. Reset their 2FA instead.")
         try:
             codes = [(encryption.decrypt(row.encrypted_code), bool(row.consumed)) for row in rows]
         except Exception:
             raise AdminOperationError("The backup codes could not be decrypted with this site's key.") from None
-    _audit(org.id, "view_backup_codes", "user", user.id, actor, email=user.email)
+    if not restricted:
+        _audit(org.id, "view_backup_codes", "user", user.id, actor, email=user.email)
     return user, codes
 
 
