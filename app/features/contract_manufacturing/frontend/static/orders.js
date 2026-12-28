@@ -41,33 +41,37 @@
   document.querySelectorAll('form[data-contract-api]').forEach((form) => {
     if (form.dataset.contractBound) return;
     form.dataset.contractBound = 'true';
-    const shown = form.dataset.method === 'PATCH' ? shownBy(form) : null;
+    const editing = form.dataset.method === 'PATCH';
+    const shown = window.BizeEdits.open(editing ? shownBy(form) : {});
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = form.querySelector('button[type="submit"]');
       button.disabled = true;
-      try {
-        let body = {};
-        const line = {};
-        new FormData(form).forEach((value, name) => {
-          if (name.startsWith('line.')) line[name.slice(5)] = value;
-          else body[name] = value;
-        });
-        // An edit sends only what changed, so it can't put back what somebody else has just saved.
-        if (shown) body = window.BizeEdits.changes(shown, body);
-        if (!body) { window.location.reload(); return; }
-        if (body.seen && 'is_active' in body.seen) body.seen.is_active = String(body.seen.is_active) === 'true';
-        if ('is_active' in body) body.is_active = body.is_active === 'true';
-        if (form.hasAttribute('data-create-order')) body.lines = [mapping(line)];
-        mapping(body);
-        const saved = await request(form.dataset.contractApi, form.dataset.method, body);
-        if (form.hasAttribute('data-create-order')) {
-          window.location.assign('/core/contracts/' + encodeURIComponent(saved.order.id));
-        } else window.location.reload();
-      } catch (error) {
-        showError((shown && window.BizeEdits.refused(error, shown, 'reload the page')) || error.message);
+      const typed = {};
+      const line = {};
+      new FormData(form).forEach((value, name) => {
+        if (name.startsWith('line.')) line[name.slice(5)] = value;
+        else typed[name] = value;
+      });
+      // An edit sends only what changed, so it can't put back what somebody else has just saved.
+      const out = await window.BizeEdits.save({
+        shown, on: form, form: editing ? typed : undefined, name: typed.reference || typed.product_name || typed.name,
+        leave: 'reload the page', pairs: 'unit' in typed ? [['quantity', 'unit']] : [],
+        send: (changes) => {
+          const body = changes || typed;
+          if (body.seen && 'is_active' in body.seen) body.seen.is_active = String(body.seen.is_active) === 'true';
+          if ('is_active' in body) body.is_active = body.is_active === 'true';
+          if (form.hasAttribute('data-create-order')) body.lines = [mapping(line)];
+          return request(form.dataset.contractApi, form.dataset.method, mapping(body));
+        },
+      });
+      if (out.late) return;
+      if (out.error) {
+        showError(out.error);
         button.disabled = false;
-      }
+      } else if (form.hasAttribute('data-create-order')) {
+        window.location.assign('/core/contracts/' + encodeURIComponent(out.saved.order.id));
+      } else window.location.reload();
     });
   });
   document.querySelectorAll('[data-contract-delete]').forEach((button) => {
