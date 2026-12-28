@@ -115,7 +115,7 @@ function crmConfiguration() {
     showItemDialog: false,
     showDeleteItemModal: false,
     itemDraft: emptyItemDraft(),
-    itemOriginal: null,
+    itemShown: null,       // what the form opened with (seen-edits.js): an edit sends only what differs
     itemError: null,
     itemNote: '',
     savingItem: false,
@@ -914,9 +914,16 @@ function crmConfiguration() {
     openItemDialog(item = null) {
       this.itemError = null;
       this.itemNote = '';
+      this.fillItemDialog(item);
+      this.showItemDialog = true;
+      this.$nextTick(() => document.getElementById(item ? 'ss-item-description' : 'ss-item-code')?.focus());
+    },
+
+    fillItemDialog(item) {
       this.itemDraft = item
         ? {
           id: item.id,
+          updated_at: item.updated_at,
           original_code: item.code,
           code: item.code,
           description: item.description,
@@ -926,14 +933,57 @@ function crmConfiguration() {
           invoice_count: item.invoice_count || 0,
         }
         : emptyItemDraft();
-      this.itemOriginal = { ...this.itemDraft };
-      this.showItemDialog = true;
-      this.$nextTick(() => document.getElementById(item ? 'ss-item-description' : 'ss-item-code')?.focus());
+      this.itemShown = BizeEdits.open(this.itemValues());
     },
 
     closeItemDialog() {
       if (this.savingItem) return;
       this.showItemDialog = false;
+    },
+
+    // What the form holds.
+    itemValues() {
+      const d = this.itemDraft;
+      return {
+        code: String(d.code).trim(),
+        description: String(d.description).trim(),
+        unit_price: String(d.unit_price).trim(),
+        gst: d.gst === true,
+        product_key: d.product_key,
+      };
+    },
+
+    // The names of the fields that differ between two readings of the form.
+    itemChanges(before, after) {
+      return Object.keys(BizeEdits.changes(before, after) || {}).filter((field) => field !== 'seen');
+    },
+
+    // Someone saved this item while it was being edited. The form takes on what they changed, keeps what was changed
+    // here, and says both, so that saving again is a choice. As on an invoice (invoice-sheet.js).
+    async takeOnTheirItem() {
+      const before = this.itemShown;
+      await this.loadItems();
+      const now = this.items.find((item) => item.id === this.itemDraft.id);
+      if (this.itemsFailed || !now) return '';
+      if (now.product_mapping_id && !this.mappings.some((m) => m.id === now.product_mapping_id)) await this.reloadMappings();
+      const typed = this.itemDraft; // read now: the form could still be typed in while the item loaded
+      const ours = this.itemChanges(before, this.itemValues());
+      this.fillItemDialog(now);
+      const theirs = this.itemChanges(before, this.itemShown);
+      for (const field of ours) this.itemDraft[field] = typed[field];
+      const names = { code: 'code', description: 'description', unit_price: 'price', gst: 'GST', product_key: 'product' };
+      const say = (fields) => fields.map((field) => names[field]).join(', ').replace(/, ([^,]*)$/, ' and $1');
+      const both = ours.filter((field) => theirs.includes(field));
+      const words = [`Someone changed ${theirs.length ? `the ${say(theirs)}` : 'this item'} while you had it open. Nothing was saved.`];
+      if (both.includes('unit_price')) words.push(`Their price is $${now.unit_price}.`);
+      if (now.archived) words.push('It is archived now, so new invoices can’t use it.');
+      words.push(both.length ? `Save again to use your ${say(both)}, or cancel to keep theirs.` : 'What you typed is still here. Check the item, then save again.');
+      return words.join(' ');
+    },
+
+    async reloadMappings() {
+      const mappings = await CRMAPI.getProductMappings().catch(() => null);
+      if (mappings?.product_mappings) this.mappings = mappings.product_mappings;
     },
 
     productPayload(key) {
@@ -947,28 +997,31 @@ function crmConfiguration() {
       this.savingItem = true;
       this.itemError = null;
       const d = this.itemDraft;
-      const body = {
-        code: String(d.code).trim(),
-        description: String(d.description).trim(),
-        unit_price: String(d.unit_price).trim(),
-        gst: d.gst === true,
-      };
-      // On an edit, the product goes only when it changed: an item keeps a product since turned off.
-      if (!d.id || d.product_key !== this.itemOriginal.product_key) body.product = this.productPayload(d.product_key);
+      const values = this.itemValues();
+      const fields = d.id ? this.itemChanges(this.itemShown, values) : Object.keys(values);
+      if (!fields.length) {
+        this.savingItem = false;
+        this.showItemDialog = false;
+        return;
+      }
+      const body = Object.fromEntries(fields.map((field) => (
+        field === 'product_key' ? ['product', this.productPayload(d.product_key)] : [field, values[field]]
+      )));
+      if (d.id) body.seen = { updated_at: d.updated_at };
       try {
         const { item } = d.id ? await CRMAPI.updateInvoiceItem(d.id, body) : await CRMAPI.createInvoiceItem(body);
         const others = this.items.filter((i) => i.id !== item.id);
         this.items = [...others, item].sort((a, b) => a.code.toLowerCase().localeCompare(b.code.toLowerCase()));
         if (body.product && body.product.source_output_id) {
           // A product mapping was made for it: show it with the others.
-          const mappings = await CRMAPI.getProductMappings().catch(() => null);
-          if (mappings?.product_mappings) this.mappings = mappings.product_mappings;
+          await this.reloadMappings();
         }
         this.loadSuggestions();
         this.showItemDialog = false;
         this.itemNote = d.id ? `Saved ${item.code}.` : `Added ${item.code}.`;
       } catch (e) {
         this.itemError = e.message || 'Could not save the item.';
+        if (e.body?.code === 'changed_elsewhere') this.itemError = (await this.takeOnTheirItem()) || this.itemError;
       } finally {
         this.savingItem = false;
       }

@@ -521,8 +521,8 @@
           <small>Lines from this item take stock from this product and count in its sales.</small>
         </label>
         <p class="ss-note" x-show="itemDraft.id && itemDraft.invoice_count > 0" x-cloak x-text="'On ' + invoiceWords(itemDraft.invoice_count) + '. Changes apply to new lines; those invoices keep what they say.'"></p>
-        <p class="ss-section-error" role="alert" x-show="itemError" x-text="itemError" x-cloak></p>
       </div>
+      <p class="ss-section-error ss-dialog__error" role="alert" x-show="itemError" x-text="itemError" x-cloak></p>
       <footer class="ss-dialog__foot">
         <button type="button" class="ss-link ss-link--danger ss-dialog__aside" x-show="itemDraft.id" x-cloak @click="openDeleteItemModal()" x-text="itemDraft.invoice_count > 0 ? 'Archive item' : 'Delete item'" data-ss-remove-item>Delete item</button>
         <button type="button" class="workspace-button" @click="closeItemDialog()" :disabled="savingItem">Cancel</button>

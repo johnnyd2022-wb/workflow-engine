@@ -5,6 +5,7 @@ Requests go into the Flask test client; ``shop`` fails the test if a Xero API cl
 
 from __future__ import annotations
 
+import os
 from decimal import Decimal
 
 import pytest
@@ -52,6 +53,60 @@ def test_a_suggested_code_is_checked_added_and_its_sales_take_stock(sales_page, 
     SalesTraceabilityService(db).reconcile_org(store.org_id, source="xero")
     db.commit()
     assert rules._stock(db, store) == [Decimal("0"), Decimal("19")]
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_an_edit_from_an_old_page_keeps_what_somebody_else_saved(sales_page, store, size):
+    """Bea has the item open while Ari changes its price, twice."""
+    item = rules._item(store, product={"product_mapping_id": str(store.mapping.id)})
+    page = sales_page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+
+    def ari(price):
+        saved = store.client.patch(f"/api/crm/invoice-items/{item['id']}", json={"unit_price": price})
+        assert saved.status_code == 200
+
+    def now():
+        return store.client.get("/api/crm/invoice-items").get_json()["items"][0]
+
+    _settings(page)
+    edit = page.get_by_role("button", name="Edit WG700")
+    dialog = page.get_by_role("dialog", name="Edit WG700")
+    save, said = dialog.get_by_role("button", name="Save changes"), dialog.get_by_role("alert")
+    price = dialog.get_by_label("Unit price")
+    edit.click()
+    ari("50")
+    dialog.get_by_label("Description").fill("Gin 700ml")
+    save.click()
+    expect(said).to_contain_text("Someone changed the price while you had it open. Nothing was saved.")
+    expect(price).to_have_value("50.00")
+    save.click()
+    expect(dialog).to_be_hidden()
+    assert (now()["description"], now()["unit_price"]) == ("Gin 700ml", "50.00")
+
+    edit.click()
+    ari("55")
+    price.fill("48")
+    save.click()
+    if shots := os.environ.get("ITEM_SHOTS"):
+        page.wait_for_timeout(1200)
+        for theme in ("light", "dark"):
+            page.evaluate("theme => document.documentElement.setAttribute('data-spa-theme', theme)", theme)
+            page.wait_for_timeout(300)
+            page.screenshot(path=f"{shots}-{size[0]}-{theme}.png")
+    expect(said).to_contain_text("Their price is $55.00. Save again to use your price, or cancel to keep theirs.")
+    expect(said).to_be_in_viewport()
+    expect(price).to_have_value("48")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    assert now()["unit_price"] == "55.00"
+
+    dialog.get_by_role("button", name="Cancel").click()
+    edit.click()
+    expect(price).to_have_value("55.00")  # theirs, without loading the page again
+    price.fill("48")
+    save.click()
+    expect(dialog).to_be_hidden()
+    assert now()["unit_price"] == "48.00"
 
 
 def test_a_product_on_an_item_is_turned_off_not_deleted_and_back_on(sales_page, store):
