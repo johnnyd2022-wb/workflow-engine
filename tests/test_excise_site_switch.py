@@ -59,14 +59,14 @@ class Switch:
         self.db.commit()
         return site
 
-    def second_lot(self, site):
+    def second_lot(self, site, batch="BOND"):
         lot = self.world["repo"].create_inventory_item(
             org_id=self.org_id,
             name=GIN,
             quantity="100",
             unit="bottles",
             inventory_type="final_product",
-            supplier_batch_number="BOND",
+            supplier_batch_number=batch,
             extra_data={"abv_percent": "44"},
             site_id=site.id,
             source_output_id=output_for(self.db, self.org_id, GIN),
@@ -267,19 +267,65 @@ def test_a_part_lodged_period_asks_only_for_the_rest_before_a_licence_is_registe
 
 def resize(switch, invoice, units):
     """As an edited invoice does: the stock goes back and is taken again in a new record."""
+    retake(switch, invoice, (switch.lot, units))
+
+
+def retake(switch, invoice, *lines):
+    """The same, with ``(lot, units)`` for each line."""
     switch.db.query(SalesFifoAllocation).filter_by(xero_invoice_id=invoice.xero_invoice_id).delete()
+    for line, (lot, units) in enumerate(lines):
+        switch.db.add(
+            SalesFifoAllocation(
+                org_id=switch.org_id,
+                xero_invoice_id=invoice.xero_invoice_id,
+                xero_line_key=f"l{line + 1}",
+                inventory_item_id=lot.id,
+                product_name=lot.name,
+                quantity=units,
+                unit=lot.unit,
+            )
+        )
+    switch.db.commit()
+
+
+def test_a_second_batch_on_a_declared_sale_is_not_a_credit_afterwards(switch):
+    """Codex on !1058: 10 on July's one-site entry, then 4 more from another batch on CCA-1's August entry."""
+    invoice, other = switch.sell(10, JUL), switch.second_lot(switch.main)
+    switch.lodge(JUL)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    invoice.date = AUG.replace(day=10)
     switch.db.add(
         SalesFifoAllocation(
             org_id=switch.org_id,
             xero_invoice_id=invoice.xero_invoice_id,
-            xero_line_key="l1",
-            inventory_item_id=switch.lot.id,
-            product_name=switch.lot.name,
-            quantity=units,
-            unit=switch.lot.unit,
+            xero_line_key="l2",
+            inventory_item_id=other.id,
+            product_name=other.name,
+            quantity=4,
+            unit=other.unit,
         )
     )
     switch.db.commit()
+    assert charged(switch.draft(AUG, first)) == 4
+    switch.lodge(AUG, first)
+    september = switch.draft(SEP, first)
+    assert (charged(september), september["returns"]) == (0, [])
+
+
+def test_splitting_a_sale_two_kinds_of_entry_declared_charges_nothing(switch):
+    """Codex on !1058: 10 as one site and 4 by licence. The same 14 on two lines owe nothing more."""
+    invoice = switch.sell(10, JUL)
+    switch.lodge(JUL)
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    invoice.date = AUG.replace(day=10)
+    resize(switch, invoice, 14)
+    assert charged(switch.lodge(AUG, first).snapshot) == 4
+    invoice.date = SEP.replace(day=10)
+    retake(switch, invoice, (switch.lot, 7), (switch.lot, 7))
+    september = switch.draft(SEP, first)
+    assert (charged(september), september["returns"]) == (0, [])
 
 
 @pytest.mark.parametrize("units, credit", [(10, 4), (6, 8), (14, 0)])

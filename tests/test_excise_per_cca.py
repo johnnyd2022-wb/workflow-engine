@@ -5,7 +5,10 @@ the Customs register (premises.licence_for_area); stock outside any licence was 
 already. Each licence is lodged, reminded and listed on its own.
 """
 
+import os
+import random
 from datetime import date
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -26,6 +29,7 @@ from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
 
 AUG = date(2026, 8, 1)
+HISTORIES = int(os.environ.get("EXCISE_HISTORIES", "4"))
 TODAY = date(2026, 9, 5)
 HOME_CONSUMPTION = {
     "destination_activity": "selling",
@@ -439,3 +443,124 @@ def test_random_resales_after_a_declared_sale_changes_licence(two_ccas, seed, lo
         adjust(source, sale, -units)
     draft = excise.draft(db, org.id, date(2027, 1, 1), "monthly", today=later, licence_id=main.id)
     assert (charged(draft), free(draft)) == (2, 10)
+
+
+def _resell(two_ccas, day, *parts):
+    """The sale as it is now: ``(batch, units)`` for each of its lines."""
+    from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+
+    db, invoice = two_ccas["db"], two_ccas["invoice"]
+    mine = {"org_id": two_ccas["org"].id, "xero_invoice_id": invoice.xero_invoice_id}
+    db.query(SalesFifoAllocation).filter_by(**mine).delete()
+    invoice.date = day
+    for line, (item, units) in enumerate(parts):
+        db.add(
+            SalesFifoAllocation(
+                **mine,
+                xero_line_key=f"l{line}",
+                inventory_item_id=item.id,
+                product_name=item.name,
+                quantity=units,
+                unit=item.unit,
+            )
+        )
+    db.commit()
+
+
+def test_a_sale_an_entry_found_already_declared_is_still_sold_afterwards(two_ccas):
+    """Ten in August; then five, from another batch, in September. September's entry lists the other five as a credit.
+    The five sold are on no line of it, yet October has no credit for them."""
+    db, org, main = two_ccas["db"], two_ccas["org"], two_ccas["lma"].id
+    second = two_ccas["repo"].create_inventory_item(
+        org_id=org.id,
+        name=GIN,
+        quantity="100",
+        unit="bottles",
+        inventory_type="final_product",
+        supplier_batch_number="MAIN-2",
+        extra_data={"abv_percent": "44"},
+        site_id=two_ccas["source"].site_id,
+        source_output_id=two_ccas["source"].source_output_id,
+    )
+    later, said = date(2026, 12, 5), []
+    for month in (AUG, date(2026, 9, 1)):
+        entry = excise.lodge(db, org.id, month, "monthly", later, None, None, today=later, licence_id=main)
+        said.append([row["quantity"] for row in entry.snapshot["returns"]])
+        _resell(two_ccas, date(2026, 9, 17), (second, 5))
+    october = excise.draft(db, org.id, date(2026, 10, 1), "monthly", today=later, licence_id=main)
+    assert (said, october["returns"], october["adjustments"]) == ([[], ["5"]], [], [])
+
+
+@pytest.mark.parametrize("seed", range(HISTORIES))
+def test_each_licence_declares_what_it_sold_and_no_bottle_twice(two_ccas, seed):
+    """One sale, split, resized, redated and moved between two batches of each licence, around both licences' entries.
+
+    After every step, for each licence and so for the business: what it charged for is all it sold, and any more than
+    that is listed as a possible credit."""
+    from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+    from tests.test_excise_duty_paid import charged
+
+    db, org, invoice = two_ccas["db"], two_ccas["org"], two_ccas["invoice"]
+    main, bond = two_ccas["lma"].id, two_ccas["oss"].id
+    rng, later = random.Random(seed), date(2027, 2, 5)
+    months = [date(2026, month, 1) for month in (8, 9, 10, 11)]
+    lots = {main: [two_ccas["source"]], bond: [two_ccas["destination"]]}
+    for licence, (item,) in list(lots.items()):
+        lots[licence].append(
+            two_ccas["repo"].create_inventory_item(
+                org_id=org.id,
+                name=GIN,
+                quantity="100",
+                unit="bottles",
+                inventory_type="final_product",
+                supplier_batch_number=f"{item.supplier_batch_number}-2",
+                extra_data={"abv_percent": "44"},
+                site_id=item.site_id,
+                source_output_id=item.source_output_id,
+            )
+        )
+    other = (
+        two_ccas["db"]
+        .query(SalesFifoAllocation)
+        .filter(SalesFifoAllocation.org_id == org.id, SalesFifoAllocation.xero_invoice_id != invoice.xero_invoice_id)
+    )
+    other.delete(synchronize_session=False)
+    db.commit()
+    sold, lowest = {main: 10, bond: 0}, {main: 10, bond: 0}
+    entries, todo, told = {main: [], bond: []}, {main: list(months), bond: list(months)}, []
+
+    def draft(licence, month):
+        return excise.draft(db, org.id, month, "monthly", today=later, licence_id=licence)
+
+    def units(rows):
+        return sum((Decimal(row["quantity"]) for row in rows), Decimal(0))
+
+    for _step in range(12):
+        if rng.random() < 0.45:
+            licence = rng.choice([main, bond])
+            if len(todo[licence]) == 1:
+                continue
+            month = todo[licence].pop(0)
+            entry = excise.lodge(db, org.id, month, "monthly", later, None, None, today=later, licence_id=licence)
+            entries[licence].append(entry.snapshot)
+            told.append(f"lodge {'main' if licence == main else 'bond'} {month}")
+        else:
+            sold, parts = {main: 0, bond: 0}, []
+            day = rng.choice(months).replace(day=rng.randint(1, 28))
+            for _line in range(rng.randint(1, 3)):
+                licence, quantity = rng.choice([main, bond]), rng.randint(1, 6)
+                parts.append((rng.choice(lots[licence]), quantity))
+                sold[licence] += quantity
+            _resell(two_ccas, day, *parts)
+            told.append(f"{day} {[(item.supplier_batch_number, quantity) for item, quantity in parts]}")
+        db.commit()
+        for licence in (main, bond):
+            following, *others = [draft(licence, month) for month in todo[licence]]
+            assert draft(licence, todo[licence][0]) == following  # reading it changes nothing
+            own = [Decimal(line["units"]) for d in others for line in d["lines"]]
+            paid = sum(map(charged, [*entries[licence], following])) + sum(own)
+            credit = sum(units(d["returns"]) for d in [*entries[licence], following])
+            now = sold[licence]
+            lowest[licence] = min(lowest[licence], now)
+            story = f"{told} licence {'main' if licence == main else 'bond'}: sold {now}, paid {paid}, credit {credit}"
+            assert paid >= now and paid - now <= credit <= paid - lowest[licence], story

@@ -31,13 +31,16 @@ LATER = date(2027, 3, 2)  # when every entry that could carry something from 202
 MONTHS = [JUL, AUG, SEP, OCT, date(2026, 11, 1), date(2026, 12, 1), date(2027, 1, 1), date(2027, 2, 1)]
 
 
+PLACES = ("main", "bond", "main's second batch")
+
+
 class History:
     def __init__(self, switch, seed):
         self.switch, self.db, self.org_id = switch, switch.db, switch.org_id
         self.rng, self.told = random.Random(seed), []
         switch.several()
         self.bond = switch.second_site()
-        self.lots = [switch.lot, switch.second_lot(self.bond)]
+        self.lots = [switch.lot, switch.second_lot(self.bond), switch.second_lot(switch.main, "MAIN-2")]
         switch.several(False)
         self.sales, self.several, self.licensed = [], False, False
 
@@ -48,7 +51,7 @@ class History:
 
     def step(self):
         steps = [self.sell, self.sell, self.lodge, self.lodge, self.lodge, self.switch_sites]
-        steps += [self.resize, self.resize, self.redate] if self.sales else []
+        steps += [self.resize, self.resize, self.split, self.redate] if self.sales else []
         self.rng.choice(steps)()
 
     def day(self):
@@ -58,24 +61,42 @@ class History:
         lot, units, day = self.rng.choice((0, 0, 1)), self.rng.randint(1, 9), self.day()
         invoice = self.switch.world["sell"](self.lots[lot], units, day, f"INV-{len(self.sales) + 1}")
         self.sales.append({"invoice": invoice, "units": units, "was": [units], "lot": lot})
-        self.tell("sell", invoice.invoice_number, units, "from", ("main", "bond")[lot], day)
+        self.tell("sell", invoice.invoice_number, units, "from", PLACES[lot], day)
 
     def resize(self):
         """As an edited invoice does: the stock goes back and is taken again in a new record. 0 voids it."""
         sale = self.rng.choice(self.sales)
         sale["units"] = units = self.rng.choice((0, *range(1, 13)))
         sale["was"].append(units)
-        invoice, lot = sale["invoice"], self.lots[sale["lot"]]
+        self.take(sale["invoice"], [(sale["lot"], units)] if units else [])
+        self.tell("resize", sale["invoice"].invoice_number, "to", units, "from", PLACES[sale["lot"]])
+
+    def split(self):
+        """The same units on two lines, of any batch each. Or all of them from another batch."""
+        sale = self.rng.choice(self.sales)
+        units, first = sale["units"], self.rng.randint(0, sale["units"])
+        lots = self.rng.choice(self.batches(sale)), self.rng.choice(self.batches(sale))
+        parts = [(lot, part) for lot, part in zip(lots, (first, units - first), strict=True) if part]
+        self.take(sale["invoice"], parts)
+        self.tell("split", sale["invoice"].invoice_number, [(part, PLACES[lot]) for lot, part in parts])
+
+    def batches(self, _sale):
+        """Any, so its bottles can change licence: the first then has a credit, and the second owes them."""
+        return 0, 1, 2
+
+    def take(self, invoice, parts):
+        """Put the invoice's stock back and take ``(lot, units)`` for each of its lines."""
         self.db.query(SalesFifoAllocation).filter_by(
             org_id=self.org_id, xero_invoice_id=invoice.xero_invoice_id
         ).delete()
-        invoice.status = "AUTHORISED" if units else "VOIDED"
-        if units:
+        invoice.status = "AUTHORISED" if parts else "VOIDED"
+        for line, (place, units) in enumerate(parts):
+            lot = self.lots[place]
             self.db.add(
                 SalesFifoAllocation(
                     org_id=self.org_id,
                     xero_invoice_id=invoice.xero_invoice_id,
-                    xero_line_key="l1",
+                    xero_line_key=f"l{line + 1}",
                     inventory_item_id=lot.id,
                     product_name=lot.name,
                     quantity=units,
@@ -83,7 +104,6 @@ class History:
                 )
             )
         self.db.commit()
-        self.tell("resize", invoice.invoice_number, "to", units)
 
     def redate(self):
         invoice = self.rng.choice(self.sales)["invoice"]
@@ -147,11 +167,35 @@ class History:
     def check(self):
         """Declared as often as it was sold. Units declared and no longer sold were listed as a possible credit, once:
         never more than the sale ever came down by. (A listed credit whose sale went back up stays in its entry.)"""
+        self.compare(*self.lodged())
+
+    def check_now(self):
+        """The same before everything is lodged: what the entries say, and what is owed or to check as things stand."""
+        if self.several and not self.licensed:
+            return  # nobody to lodge the open months yet
+        declared, credited, charged = self.lodged()
+        paid = DutyPaid(self.db, self.org_id)
+        waiting = [r for x in paid.lodging for r in excise.unlodged_removals(self.db, self.org_id, JUL, x, paid)]
+        waiting += [r for x in paid.ledgers for found in (paid.late(x).owed, paid.late(x).to_check) for _, r in found]
+        records = [r.record for r in waiting]
+        assert len(records) == len(set(records)), "\n".join(["a sale waits twice", *self.told])
+        for removal in waiting:
+            declared[removal.invoice_id] += removal.quantity
+            charged += removal.quantity
+        for ledger in paid.ledgers:
+            for row in paid.late(ledger).credits:
+                credited[row["invoice_id"]] += Decimal(row["quantity"])
+        self.compare(declared, credited, charged)
+
+    def lodged(self):
         declared, credited, charged = defaultdict(Decimal), defaultdict(Decimal), Decimal(0)
         for entry in DutyPaid(self.db, self.org_id).entries:
             for row, what, units in self.accounted(entry):
                 (credited if what == "credit" else declared)[row["invoice_id"]] += units
                 charged += units if what in ("charged", "late") else 0
+        return declared, credited, charged
+
+    def compare(self, declared, credited, charged):
         wrong = []
         for sale in self.sales:
             name, key = sale["invoice"].invoice_number, sale["invoice"].xero_invoice_id
@@ -169,6 +213,7 @@ def test_every_sale_is_declared_exactly_once(switch, seed):
     history = History(switch, seed)
     for _ in range(12):
         history.step()
+        history.check_now()
     while history.lodge(LATER, first=True):
         pass
     history.check()
@@ -186,6 +231,10 @@ class OldHistory(History):
             self.rng.choice((self.renumber, self.swap_numbers))()
         else:
             super().step()
+
+    def batches(self, sale):
+        """Of the same site: one that changes licence is charged for by both, beside a credit (``History.compare``)."""
+        return (1,) if sale["lot"] == 1 else (0, 2)
 
     def renumber(self):
         invoice = self.rng.choice(self.sales)["invoice"]
