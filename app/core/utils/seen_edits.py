@@ -115,8 +115,13 @@ def refuse_if_changed(
 
     facts = []
     for pair, mine in moved:
-        now, was, own = (" ".join(words(field, row[field]) for field in pair) for row in (current, seen, mine))
-        facts.append(f"{labels[pair[0]]} is now {now} (it was {was}). Your version is {own}.")
+        # A number and its unit read as one thing: "450 litres". Anything else is named in full.
+        amount = isinstance(current[pair[0]], Decimal)
+        now, was, own = (
+            (" " if amount else ", ").join(words(field, row[field]) for field in pair) for row in (current, seen, mine)
+        )
+        what = f"{labels[pair[0]]} is" if amount else f"{' and '.join(labels[field] for field in pair)} are"
+        facts.append(f"{what} now {now} ({'it was' if amount else 'they were'} {was}). Your version is {own}.")
     for field in changed:
         now, was = words(field, current[field]), words(field, seen[field])
         short = len(now) <= _SHORT and len(was) <= _SHORT

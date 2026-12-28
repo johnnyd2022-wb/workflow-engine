@@ -1,0 +1,102 @@
+"""Closing an open compliance record from each page that lists them (SCOUT-20261226). It stays on the page, saying who
+closed it, when and why; someone who can only read is never offered it."""
+
+# ruff: noqa: F811 -- re-exported pytest fixtures
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
+
+import pytest
+from playwright.sync_api import expect
+
+from app.core.db.models.user import User, UserRole
+from tests.test_compliance_record_state import _customs, _log, client  # noqa: F401
+from tests.test_compliant_routes import flask_app  # noqa: F401
+
+pytestmark = pytest.mark.e2e
+HOST = "closing.test"
+NP3_PAGE = "/compliant/nz-alcohol/np3-audit/check/maintenance"
+CUSTOMS_PAGE = "/compliant/nz-alcohol/customs/records/record-retention"
+
+
+@pytest.fixture
+def visit(browser, client, db):
+    who = db.query(User).filter(User.org_id == client.org_id).one()
+    who.first_name, who.last_name = "Ana", "Smith"
+    db.commit()
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+
+    def proxy(route):
+        request = route.request
+        url = urlsplit(request.url)
+        if url.netloc != HOST:
+            route.abort()
+            return
+        response = client.open(
+            url.path + (f"?{url.query}" if url.query else ""),
+            method=request.method,
+            data=request.post_data,
+            headers={k: v for k, v in request.headers.items() if k in ("content-type", "idempotency-key")},
+        )
+        route.fulfill(status=response.status_code, body=response.data, headers={"Content-Type": response.content_type})
+
+    page.route("**/*", proxy)
+
+    def go(path):
+        page.goto(f"https://{HOST}{path}")
+        return page
+
+    yield go
+    page.close()
+
+
+def test_a_follow_up_on_a_food_check(visit, client):
+    _log(client, "action-required")
+    page = visit(NP3_PAGE)
+    entry = page.locator(".np3-entry").first
+    expect(entry).to_contain_text("Follow-up open")
+    entry.get_by_text("Close this follow-up").click()
+    entry.get_by_label("What was done").fill("Seal replaced")
+    entry.get_by_role("button", name="Close follow-up").click()
+    expect(page.locator(".np3-entry").first).to_contain_text("Follow-up closed")
+    expect(page.locator(".np3-entry__closed").first).to_contain_text("by Ana Smith: Seal replaced")
+
+
+def test_a_failed_customs_record(visit, client):
+    _customs(client, status="failed")
+    page = visit(CUSTOMS_PAGE)
+    row = page.locator(".customs-rec-row").first
+    expect(row).to_contain_text("Failed")
+    row.get_by_text("Close this record").click()
+    row.get_by_label("What was done").fill("Backup moved to NZ")
+    row.get_by_role("button", name="Close record").click()
+    expect(page.locator(".customs-rec-row").first).to_contain_text("by Ana Smith: Backup moved to NZ")
+    expect(page.get_by_text("Close this record")).to_have_count(0)
+
+
+def test_a_reported_wine_problem(visit, client):
+    settings = {"food_control_programme": "np3", "alcohol_product_types": ["wine"]}
+    assert client.put("/api/compliant/profile", json={"enabled": True, "settings": settings}).status_code == 200
+    problem = {"kind": "critical", "description": "Glass in a bottle"}
+    assert client.post("/api/compliant/wine/problems", json=problem).status_code == 201
+    page = visit("/compliant/nz-alcohol/wine")
+    row = page.locator(".wine-row").filter(has_text="Glass in a bottle")
+    row.get_by_role("button", name="Close", exact=True).click()
+    dialog = page.locator('[data-dialog="close"]')
+    expect(dialog).to_contain_text("Glass in a bottle")
+    dialog.get_by_label("What was done").fill("Told MPI, stock destroyed")
+    dialog.get_by_role("button", name="Close record").click()
+    expect(page.locator("[data-checklist]")).to_contain_text("by Ana Smith: Told MPI, stock destroyed")
+
+
+def test_an_auditor_sees_it_is_open_but_is_not_offered_to_close_it(visit, client, db):
+    _log(client, "action-required")
+    _customs(client, status="open")
+    who = db.query(User).filter(User.org_id == client.org_id).one()
+    who.role, who.access_expires_at = UserRole.AUDITOR, datetime.now(UTC) + timedelta(days=5)
+    db.commit()
+    page = visit(NP3_PAGE)
+    expect(page.locator(".np3-entry").first).to_contain_text("Follow-up open")
+    expect(page.get_by_text("Close this follow-up")).to_have_count(0)
+    page = visit(CUSTOMS_PAGE)
+    expect(page.locator(".customs-rec-row").first).to_contain_text("Open")
+    expect(page.get_by_text("Close this record")).to_have_count(0)
