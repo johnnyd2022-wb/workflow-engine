@@ -168,10 +168,16 @@ class CRMTaskRepository:
 
     def update(self, task: CRMTask, **fields) -> CRMTask:
         self.refuse_tasting(task)
+        was = task.status
         for k, v in fields.items():
             setattr(task, k, v)
-        if fields.get("status") == "completed" and not task.completed_at:
-            task.completed_at = utc_now()
+        # Only a change of status touches the date: any other edit, saved from what was read before somebody else
+        # finished the task, would clear theirs.
+        if task.status == "completed":
+            if was != "completed" or not task.completed_at:  # finished again: not the date it was finished before
+                task.completed_at = utc_now()
+        elif was == "completed":
+            task.completed_at = None
         task.updated_at = utc_now()
         return task
 
