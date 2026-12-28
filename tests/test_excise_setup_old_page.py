@@ -87,12 +87,29 @@ def test_a_page_from_before_this_check_cannot_replace_a_saved_value(gin, change)
     assert _setup(gin["row"]()) == _setup(page)
 
 
-def test_a_page_from_before_this_check_can_still_set_up_an_empty_value(gin):
+def _whole_form(page, **changes):
+    """What the page sent before this check: all four values as it showed them, and not that it saw them."""
+    shown = {field: page[field] for field in FIELDS}
+    return {"profile_id": page["profile_id"], "output_id": page["output_id"], **shown, **changes}
+
+
+@pytest.mark.parametrize("changes", [{}, {"pack_volume_ml": "750"}], ids=["nothing", "the-pack-size"])
+def test_a_page_from_before_this_check_cannot_put_back_a_value_somebody_cleared(gin, changes):
+    """Codex on !1077: the excise item was cleared on purpose, and an old page's save filled it in again."""
     page = gin["row"]()
-    whole = {**{field: page[field] for field in FIELDS}, "excise_category": "gin"}
-    body = {"profile_id": page["profile_id"], "output_id": page["output_id"], **whole}
+    assert gin["save"](page, tariff_item="").status_code == 200
+    refused = gin["client"].put(PRODUCTS_API, json=_whole_form(page, **changes))
+    assert (refused.status_code, refused.get_json()["code"]) == (409, "reload_needed")
+    assert _setup(gin["row"]()) == [None, "700", "40", None]
+
+
+def test_a_page_from_before_this_check_can_still_set_up_a_product_with_no_setup(gin):
+    gin["db"].query(AlcoholProductProfile).filter_by(org_id=gin["org"].id, output_id=gin["harbour"]).delete()
+    gin["db"].commit()
+    body = _whole_form(gin["row"](), excise_category="gin", pack_volume_ml="700")
     assert gin["client"].put(PRODUCTS_API, json=body).status_code == 200
-    assert _setup(gin["row"]()) == ["gin", "700", "40", "TEST-HARBOUR"]
+    assert _setup(gin["row"]()) == ["gin", "700", None, None]
+    assert gin["client"].put(PRODUCTS_API, json={**body, "abv_fallback": "40"}).status_code == 409, "saved since"
 
 
 def test_a_product_set_up_by_somebody_else_meanwhile_is_not_replaced(gin):

@@ -309,7 +309,7 @@ def test_move_endpoint_and_product_setup(world):
             "pack_volume_ml": "750",
             "tariff_item": "2208.50.00",
             "abv_fallback": "40",
-            "seen": {"pack_volume_ml": "700"},
+            "seen": {"pack_volume_ml": "700", "tariff_item": None, "abv_fallback": None},
         },
     )
     assert saved.status_code == 200

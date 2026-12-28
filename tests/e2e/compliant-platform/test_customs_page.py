@@ -255,6 +255,22 @@ def test_saving_a_product_from_an_old_page_keeps_a_colleagues_change(browser, ap
     page.context.close()
 
 
+def test_a_tab_opened_before_the_save_helper_existed_can_still_save_a_product(browser, app_url, excise_org):
+    """Codex on !1077: Customs Entry was open during the deploy, and Settings is opened by its link, not a reload."""
+    page = _open(browser, app_url, excise_org)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.evaluate("delete window.BizeEdits; window.__sameTab = true")
+    page.get_by_role("link", name="Settings", exact=True).and_(page.locator("[href$='/customs/settings']")).click()
+    product = page.locator(".customs-product", has_text=GIN)
+    product.locator("[name=abv_fallback]").fill("41")
+    product.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved [name=abv_fallback]")).to_have_value("41")
+    assert page.evaluate("window.__sameTab"), "the page reloaded, so this proves nothing"
+    assert errors == []
+    page.context.close()
+
+
 def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser, app_url, excise_org):
     page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready="[data-lodging-eligibility]:not(:empty)")
     # The fixture's gin is its workflow output's product (NAMEID-EXCISE), already set up.
