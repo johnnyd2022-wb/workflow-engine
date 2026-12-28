@@ -167,6 +167,19 @@ def returned_on_copies(session: Session, org_id: UUID, *, stock_only: bool = Fal
     return covered
 
 
+def _refuse_held_sale(session: Session, org_id: UUID, allocation: SalesFifoAllocation) -> None:
+    """A Xero sale that biz-e already has gives its stock back by itself, so goods can't come back against it too.
+    Call with the sale line locked: whoever holds the sale needs that lock before its stock moves."""
+    held = session.query(XeroInvoice.overlap).filter(
+        XeroInvoice.org_id == org_id, XeroInvoice.xero_invoice_id == allocation.xero_invoice_id
+    )
+    if held.scalar() is not None:
+        raise ReturnConflictError(
+            "This Xero invoice isn't counted any more: biz-e already has the sale, or it's from before your sales "
+            "count. Reload the page, then record the return against the invoice that counts."
+        )
+
+
 def _returned_on_allocation(session: Session, org_id: UUID, allocation_id: UUID) -> Decimal:
     total = (
         session.query(func.coalesce(func.sum(SalesReturn.quantity), 0))
@@ -652,6 +665,7 @@ def record_return(
         )
         if allocation is None:
             raise LookupError("Sale line not found")
+        _refuse_held_sale(session, org_id, allocation)
         left = _stored(allocation.quantity) - _returned_on_allocation(session, org_id, allocation.id)
         if qty > left:
             raise ReturnError(f"Only {left.normalize():f} more can be returned from this sale")
@@ -718,6 +732,8 @@ def record_return(
             product_name = mapping.biz_e_product_name
             source_output_id = mapping.biz_e_source_output_id
             allocation = _sale_line_for(session, org_id, note_row, mapping, qty)
+            if allocation is not None:
+                _refuse_held_sale(session, org_id, allocation)
     if allocation is None:
         product_name = (product_name or "").strip()
         if not product_name:

@@ -460,6 +460,11 @@ class SalesTraceabilityService:
 
         ``chosen`` is the site a person said each line ships from; ``shipped`` is ``_shipped_from`` for lines
         whose stock the caller has already put back."""
+        if invoice.overlap is not None:
+            from app.features.crm.services.sale_overlaps import SaleOverlapService
+
+            if SaleOverlapService(self.db).stock_stays(org_id, invoice):
+                return {"kept_for_return": 1}
         line_items = (
             self.db.query(XeroInvoiceLineItem)
             .filter(XeroInvoiceLineItem.org_id == org_id, XeroInvoiceLineItem.invoice_id == invoice.id)

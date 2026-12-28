@@ -9,6 +9,7 @@ twice. Stock a biz-e invoice couldn't move, because somebody else had the batch,
 import threading
 from datetime import timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -18,11 +19,14 @@ from sqlalchemy.orm import Session
 from app.core.db import SessionLocal, engine
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from app.features.crm.models.xero_invoice import XeroInvoice
+from app.features.crm.models.xero_tenant import XeroTenant
 from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from app.features.crm.services.xero_sync_service import XeroSyncService
-from app.features.xero_sync.services.org_lock import _LOCK_NAMESPACE
+from app.features.xero_sync.services.org_lock import _LOCK_NAMESPACE, org_lock_key
 from app.features.xero_sync.services.runner import org_lock
 from tests.sales_xero_helpers import remote_contact, remote_invoice, remote_line, sync
 from tests.test_compliant_routes import flask_app  # noqa: F401
@@ -120,23 +124,27 @@ def test_two_runs_at_once_take_each_sales_stock_once(db, two, monkeypatch):
     assert _left(db, two.lots) == [0, 8]
 
 
-def _end_the_connection_holding_the_lock():
+def _end_the_connection_holding_the_lock(org_id):
+    """Only the one with this org's lock. Other tests and people use this database too."""
+    params = {"ns": _LOCK_NAMESPACE, "key": org_lock_key(org_id) & 0xFFFFFFFF}
     with SessionLocal() as other:
-        ended = other.execute(
+        (pid,) = other.scalars(
             text(
-                "SELECT pg_terminate_backend(l.pid) FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
-                "WHERE l.locktype = 'advisory' AND l.classid = :ns AND d.datname = current_database()"
+                "SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
+                "WHERE l.locktype = 'advisory' AND l.objsubid = 2 AND l.granted AND l.classid = :ns "
+                "AND l.objid = CAST(:key AS oid) AND d.datname = current_database()"
             ),
-            {"ns": _LOCK_NAMESPACE},
-        ).all()
-    assert ended == [(True,)]
+            params,
+        )
+        assert other.scalar(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
 
 
 def test_the_sync_lock_ends_with_its_connection(shop):
-    with pytest.raises(DBAPIError):  # letting go of it fails
+    with org_lock(engine, uuid4()) as somebody_elses, pytest.raises(DBAPIError):  # letting go of it fails
+        assert somebody_elses, "and letting go of this one works, after that"
         with org_lock(engine, shop.org_id) as taken:
             assert taken
-            _end_the_connection_holding_the_lock()
+            _end_the_connection_holding_the_lock(shop.org_id)
             with org_lock(engine, shop.org_id, wait_ms=5000) as again:
                 assert again
     with org_lock(engine, shop.org_id) as taken:
@@ -148,7 +156,7 @@ def test_a_run_whose_lock_connection_dies_still_says_it_finished(db, two, monkey
     match_lines = SalesTraceabilityService._match_lines
 
     def dies(self, *args, **options):
-        _end_the_connection_holding_the_lock()
+        _end_the_connection_holding_the_lock(two.shop.org_id)
         return match_lines(self, *args, **options)
 
     monkeypatch.setattr(SalesTraceabilityService, "_match_lines", dies)
@@ -181,6 +189,48 @@ def test_a_sync_that_stops_reports_what_it_matched(db, shop, xero, monkeypatch):
     assert _stock(db, shop) == 23
     sync(db, shop.org_id)
     assert _stock(db, shop) == 21
+
+
+def test_a_sync_with_nothing_new_that_stops_reports_what_it_matched(db, shop, xero, monkeypatch):
+    """Two Xero sales waited for stock. It has arrived, and Xero has sent nothing since."""
+    remote = remote_contact("Corner Store")
+    xero.contacts.append(remote)
+    xero.invoices += [remote_invoice(remote, [remote_line(CODE, 2)], invoice_number=f"INV-{n}") for n in (7, 8)]
+    xero.connect(db, shop.org_id)
+    batches = [db.get(InventoryItem, lot.id) for lot in shop.lots]
+    repo = InventoryRepository(db)
+    held = [batch.quantity for batch in batches]
+    for batch in batches:
+        repo.set_inventory_item_quantity(batch.id, shop.org_id, "0")
+    sync(db, shop.org_id)
+    for batch, quantity in zip(batches, held, strict=True):
+        repo.set_inventory_item_quantity(batch.id, shop.org_id, str(quantity))
+    xero.contacts.clear()
+    xero.invoices.clear()
+    tenant = db.query(XeroTenant).filter_by(org_id=shop.org_id).one()
+    resume = tenant.last_successful_sync_at
+    db.query(EntityEvent).filter_by(org_id=shop.org_id, event_type="crm_xero.sync_failed").delete()
+    db.commit()
+    reached = []
+    match_lines = SalesTraceabilityService._match_lines
+
+    def stops(self, org_id, invoice, **options):
+        reached.append(invoice)
+        if len(reached) == 2:
+            raise RuntimeError("the database went away")
+        return match_lines(self, org_id, invoice, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SalesTraceabilityService, "_match_lines", stops)
+        result = XeroSyncService(db).incremental_sync(shop.org_id, triggered_by="test")
+    assert (result.contacts_synced, result.invoices_synced, result.sales_allocated) == (0, 0, 1)
+    assert (result.success, result.partial) == (False, True)
+    assert "The 1 line it matched is saved" in result.errors[0]
+    said = db.query(EntityEvent).filter_by(org_id=shop.org_id, event_type="crm_xero.sync_failed").one().payload
+    assert (said["status"], said["sales_allocated"]) == ("partial", 1)
+    db.expire_all()
+    assert tenant.last_successful_sync_at == resume, "the next sync starts from the same place"
+    assert _stock(db, shop) == 23
 
 
 # --- a biz-e invoice whose Xero copy's batch is busy ----------------------------------------------
@@ -231,3 +281,63 @@ def test_editing_says_when_a_held_xero_sale_still_has_its_stock(db, shop, xero):
     sync(db, shop.org_id)
     assert _pairs(shop)["held"]["stock_to_put_back"] == 0
     assert _stock(db, shop) == 22
+
+
+def _held_with_its_stock_out(db, shop, xero):
+    """One sale of 3, in biz-e and in Xero. The Xero copy was just held, but its batch was busy, so both still have
+    their stock: 19 of 25."""
+    long_ago = sales_today() - timedelta(days=10)
+    bize = _approve(shop, _draft(shop, [_line(shop, 3)], invoice_date=long_ago.isoformat())["id"])
+    remote = remote_contact("Corner Store")
+    xero.contacts.append(remote)
+    copy = remote_invoice(remote, [remote_line(CODE, 3)], invoice_number="INV-7")
+    copy.reference = "PO 9"
+    xero.invoices.append(copy)
+    xero.connect(db, shop.org_id)
+    sync(db, shop.org_id)
+    with Session(engine) as other:
+        _hold(other, shop.lots[0].id)
+        assert shop.client.patch(f"/api/crm/invoices/{bize['id']}", json={"reference": "PO 9"}).status_code == 200
+    assert _stock(db, shop) == 19
+    sale_line = db.query(SalesFifoAllocation).filter_by(org_id=shop.org_id, xero_invoice_id=copy.invoice_id).first()
+    return bize, sale_line
+
+
+def _return_one(shop, sale_line):
+    body = {
+        "allocation_id": str(sale_line.id),
+        "condition": "resaleable",
+        "quantity": "1",
+        "received_on": sales_today().isoformat(),
+    }
+    return shop.client.post("/api/crm/returns", json=body, headers={"Idempotency-Key": str(uuid4())})
+
+
+def test_goods_cannot_come_back_against_a_xero_copy_whose_stock_is_going_back(db, shop, xero):
+    """Codex on !1071: a return from a page left open on the Xero invoice left stock one short."""
+    bize, sale_line = _held_with_its_stock_out(db, shop, xero)
+    refused = _return_one(shop, sale_line)
+    assert refused.status_code == 409, refused.get_json()
+    assert "record the return against the invoice that counts" in refused.get_json()["error"]
+    assert _stock(db, shop) == 19
+    sync(db, shop.org_id)
+    assert _stock(db, shop) == 22
+    (counted,) = db.query(SalesFifoAllocation).filter_by(org_id=shop.org_id)
+    assert counted.xero_invoice_id == f"bize:{bize['id']}"
+    assert _return_one(shop, counted).status_code == 201
+    sync(db, shop.org_id)
+    assert _stock(db, shop) == 23
+
+
+def test_a_return_saved_just_before_the_copy_was_held_keeps_both_sales_counted(db, shop, xero, monkeypatch):
+    """It read the sale before it was held and finished after. Its stock can't go back whole, so somebody decides."""
+    _bize, sale_line = _held_with_its_stock_out(db, shop, xero)
+    with monkeypatch.context() as patch:
+        patch.setattr("app.features.crm.services.sales_returns._refuse_held_sale", lambda *_args: None, raising=False)
+        assert _return_one(shop, sale_line).status_code == 201
+    for _run in range(2):
+        sync(db, shop.org_id)
+        assert _stock(db, shop) == 20
+        assert db.query(XeroInvoice).filter_by(org_id=shop.org_id, source="xero").one().overlap is None
+        (pair,) = _pairs(shop)["items"]
+        assert pair["stock_tied"] is True

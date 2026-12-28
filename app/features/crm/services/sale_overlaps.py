@@ -261,6 +261,27 @@ class SaleOverlapService:
         if tied:
             self.stage_credits(org_id)  # a credit held only because its sale was counts again too
 
+    def stock_stays(self, org_id: UUID, invoice: XeroInvoice) -> bool:
+        """Whether a held sale's stock can't be put back after all, because goods were returned against it after it was
+        held. Call with its sale lines locked. It counts again, and the pair says so, as in ``release_tied``; one a
+        person decided is a duplicate stays held, and its stock stays as it is."""
+        if invoice.overlap is None or not self._tied(org_id, [invoice]):
+            return False
+        decided = (
+            self.db.query(SaleOverlap.id)
+            .filter(
+                SaleOverlap.org_id == org_id,
+                SaleOverlap.xero_invoice_id == invoice.id,
+                SaleOverlap.status == DUPLICATE,
+            )
+            .first()
+        )
+        if decided is None:
+            invoice.overlap = None
+            self.db.flush()
+            self.stage_credits(org_id)
+        return True
+
     def _counting_from(self, org_id: UUID) -> dict:
         """The Xero organisations this business moved to, and the date each one's sales count from."""
         return dict(

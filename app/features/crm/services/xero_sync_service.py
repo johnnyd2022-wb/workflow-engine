@@ -34,6 +34,9 @@ RESUME_OVERLAP = timedelta(minutes=5)
 # locks) for minutes (spec xero_sync, round 1 G3). Each record is already its own savepoint.
 COMMIT_EVERY = 200
 
+# What a matching run changed, among the counts it reports.
+MATCHING_CHANGES = ("allocated", "reversed", "auto_confirmed", "size_recorded")
+
 
 @dataclass
 class SyncResult:
@@ -47,6 +50,7 @@ class SyncResult:
     purchases_synced: int = 0
     purchases_status: str | None = None  # live-cogs 8.1b: synced | not_enabled | needs_reconnect | failed
     sales_phases_ok: int = 0  # sales phases that finished without a phase-level exception
+    matching_saved: bool = False  # matching stopped part way, with some of it saved
     records_changed: int = 0  # contacts, invoices and credit notes actually written (spec xero_sync AC5)
     errors: list[str] = field(default_factory=list)
 
@@ -61,6 +65,7 @@ class SyncResult:
             or self.invoices_synced > 0
             or self.credit_notes_synced > 0
             or self.purchases_synced > 0
+            or self.matching_saved  # nothing new from Xero, but sales already here were matched before it stopped
             # live-cogs 8.1b: sales phases finished (even with zero rows) but purchases failed
             or (self.purchases_status == "failed" and self.sales_phases_ok > 0)
         )
@@ -149,6 +154,7 @@ class XeroSyncService:
                 result.records_changed += invoices_result.records_changed
                 self.db.commit()
                 result.sales_allocated = invoices_result.sales_allocated
+                result.matching_saved = invoices_result.matching_saved
                 result.sales_unmapped = invoices_result.sales_unmapped
                 result.sales_insufficient_stock = invoices_result.sales_insufficient_stock
                 result.errors.extend(invoices_result.errors)
@@ -297,6 +303,7 @@ class XeroSyncService:
                 result.records_changed += r.records_changed
                 self.db.commit()
                 result.sales_allocated = r.sales_allocated
+                result.matching_saved = r.matching_saved
                 result.sales_unmapped = r.sales_unmapped
                 result.sales_insufficient_stock = r.sales_insufficient_stock
                 result.errors.extend(r.errors)
@@ -545,8 +552,13 @@ class XeroSyncService:
                 raise  # nothing was saved, the invoices above included
             self.db.rollback()
             logger.exception("xero_sync_matching_stopped", org_id=str(org_id))
-            result.errors.append(f"Matching sales to batches stopped part way: {e}")
             allocation_summary = matching.saved
+            matched = allocation_summary.get("allocated", 0)
+            kept = {0: "No new lines were matched", 1: "The 1 line it matched is saved"}.get(
+                matched, f"The {matched} lines it matched are saved"
+            )
+            result.errors.append(f"Matching sales to batches stopped part way. {kept}. {e}")
+            result.matching_saved = any(allocation_summary.get(key) for key in MATCHING_CHANGES)
         result.sales_allocated = allocation_summary.get("allocated", 0)
         result.sales_unmapped = allocation_summary.get("unmapped", 0)
         result.sales_insufficient_stock = allocation_summary.get("insufficient_stock", 0)
