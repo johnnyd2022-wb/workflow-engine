@@ -1,0 +1,173 @@
+"""Wastage recorded after a count: the same bottles, or a separate loss? (WB STOCKTAKE-WASTAGE-SAME-SHORTAGE)
+
+Only the person counting can say, so resolving the line shows them what was recorded and asks. The same bottles
+means counting again; a separate loss is resolved as usual, and the resolution keeps that answer.
+"""
+
+# ruff: noqa: F811 -- re-exported pytest fixtures
+from sqlalchemy.orm.attributes import flag_modified
+
+from app.core.db.models.entity_event import EntityEvent
+from app.core.db.models.inventory_movement import InventoryMovement
+from app.core.db.models.inventory_wastage import InventoryWastage
+from app.core.db.models.stocktake import StocktakeLine, StocktakeResolution
+from tests.factories import UserFactory
+from tests.test_compliant_routes import flask_app  # noqa: F401
+from tests.test_excise import world  # noqa: F401
+from tests.test_stocktake import MAIN, _count, _line, _start, st  # noqa: F401
+
+
+def _waste(st, lot, quantity=3, reason="Dropped"):
+    body = {"entries": [{"inventory_item_id": str(lot.id), "quantity_wasted": quantity, "reason": reason}]}
+    answer = st["client"].post("/api/core/inventory/wastage", json=body)
+    assert answer.status_code == 201, answer.get_json()
+    return answer.get_json()["wastage_records"][0]["id"]
+
+
+def _resolve(st, body, reason="unexplained_loss", quantity="3", different=(), batch="VAT44"):
+    url = f"/api/core/stocktakes/{body['id']}/lines/{_line(body, batch)['id']}/resolve"
+    reasons = [{"reason": reason, "quantity": quantity}]
+    answer = {"different_wastage_ids": list(different)} if different else {}
+    return st["client"].post(url, json={"reasons": reasons, **answer})
+
+
+def _counted(st, counted="47"):
+    """VAT44: 50 on hand, ``counted`` found in a stocktake that is still open."""
+    lot = st["lot"]("VAT44", 50)
+    return lot, _count(st["client"], _start(st["client"]), {(MAIN, "VAT44"): counted})
+
+
+def _left(st, lot):
+    st["db"].expire_all()
+    return lot.quantity
+
+
+def test_it_shows_the_wastage_and_changes_nothing_until_answered(st):
+    lot, body = _counted(st)
+    wastage = _waste(st, lot)
+    answer = _resolve(st, body)
+    assert answer.status_code == 409, answer.get_json()
+    assert "Say whether it is part of this shortage" in answer.get_json()["error"]
+    (shown,) = answer.get_json()["wastage"]
+    record = st["db"].get(InventoryWastage, wastage)
+    assert shown == {
+        "id": wastage,
+        "quantity": "3",
+        "unit": "bottles",
+        "recorded_at": record.recorded_at.isoformat(),
+        "recorded_by": record.recorded_by,
+        "reason": "Dropped",
+    }
+    assert _left(st, lot) == 47
+    assert st["db"].query(StocktakeResolution).filter_by(org_id=st["org"].id).count() == 0
+
+
+def test_it_names_who_recorded_it(st):
+    lot, body = _counted(st)
+    record = st["db"].get(InventoryWastage, _waste(st, lot))
+    someone = UserFactory(org_id=st["org"].id, first_name="Robin", last_name="Hale")
+    record.recorded_by = someone.email
+    st["db"].commit()
+    assert _resolve(st, body).get_json()["wastage"][0]["recorded_by"] == "Robin Hale"
+
+
+def test_the_same_bottles_are_counted_again_and_leave_stock_once(st):
+    lot, body = _counted(st)
+    _waste(st, lot)
+    assert _resolve(st, body).status_code == 409
+    body = _count(st["client"], body, {(MAIN, "VAT44"): "47"})
+    assert _line(body, "VAT44")["status"] == "matched"
+    assert _left(st, lot) == 47
+
+
+def test_a_separate_loss_is_resolved_and_the_answer_is_kept(st):
+    lot, body = _counted(st)
+    wastage = _waste(st, lot, 5)
+    done = _resolve(st, body, different=[wastage])
+    assert done.status_code == 200, done.get_json()
+    assert _left(st, lot) == 42
+    (resolution,) = _line(done.get_json(), "VAT44")["resolutions"]
+    (kept,) = resolution["separate_wastage"]
+    assert (kept["id"], kept["quantity"], kept["reason"]) == (wastage, "5", "Dropped")
+
+
+def test_a_split_shortage_keeps_the_answer_on_every_part(st):
+    lot, body = _counted(st)
+    wastage = _waste(st, lot)
+    url = f"/api/core/stocktakes/{body['id']}/lines/{_line(body, 'VAT44')['id']}/resolve"
+    reasons = [{"reason": "broken", "quantity": "1"}, {"reason": "unexplained_loss", "quantity": "2"}]
+    done = st["client"].post(url, json={"reasons": reasons, "different_wastage_ids": [wastage]})
+    assert done.status_code == 200, done.get_json()
+    kept = [r["separate_wastage"][0]["id"] for r in _line(done.get_json(), "VAT44")["resolutions"]]
+    assert kept == [wastage, wastage]
+    assert _left(st, lot) == 44
+
+
+def test_wastage_recorded_while_they_decide_is_asked_about_too(st):
+    lot, body = _counted(st)
+    first = _waste(st, lot, 1)
+    second = _waste(st, lot, 2, "Cracked")
+    answer = _resolve(st, body, different=[first])
+    assert answer.status_code == 409
+    assert [row["id"] for row in answer.get_json()["wastage"]] == [first, second]
+    assert _resolve(st, body, different=[first, second]).status_code == 200
+    assert _left(st, lot) == 44
+
+
+def test_wastage_the_count_already_saw_is_not_asked_about(st):
+    lot, client = st["lot"]("VAT44", 50), st["client"]
+    body = _start(client)
+    _waste(st, lot, 5)
+    body = _count(client, body, {(MAIN, "VAT44"): "42"})
+    done = _resolve(st, body)
+    assert done.status_code == 200, done.get_json()
+    assert _line(done.get_json(), "VAT44")["resolutions"][0]["separate_wastage"] == []
+
+
+def test_wastage_of_another_batch_is_not_asked_about(st):
+    _lot, body = _counted(st)
+    _waste(st, st["lot"]("VAT45", 20))
+    assert _resolve(st, body).status_code == 200
+
+
+def test_a_surplus_and_a_line_held_open_do_not_ask(st):
+    over, short = st["lot"]("VAT44", 50), st["lot"]("VAT45", 50)
+    body = _count(st["client"], _start(st["client"]), {(MAIN, "VAT44"): "52", (MAIN, "VAT45"): "47"})
+    _waste(st, over)
+    _waste(st, short)
+    assert _resolve(st, body, "unexplained_gain", "2").status_code == 200
+    assert _resolve(st, body, "investigating", batch="VAT45").status_code == 200
+
+
+def test_a_customers_broken_return_is_not_asked_about(st):
+    """It arrived and was written off at once, so it never was one of the bottles counted."""
+    lot, body = _counted(st)
+    wastage = _waste(st, lot)
+    movement = st["db"].query(InventoryMovement).filter_by(source_wastage_id=wastage).one()
+    movement.movement_metadata = {**movement.movement_metadata, "customer_return": True}
+    flag_modified(movement, "movement_metadata")
+    st["db"].commit()
+    assert _resolve(st, body).status_code == 200
+
+
+def test_wastage_or_a_count_from_before_the_order_was_kept_is_asked_about(st):
+    lot, body = _counted(st)
+    wastage, db = _waste(st, lot), st["db"]
+    db.query(EntityEvent).filter_by(org_id=st["org"].id, event_type="inventory_item.wasted").delete()
+    db.commit()
+    assert _resolve(st, body).status_code == 409
+    db.query(StocktakeLine).filter_by(org_id=st["org"].id).update({"counted_after_seq": None})
+    db.commit()
+    assert _resolve(st, body).status_code == 409
+    assert _resolve(st, body, different=[wastage]).status_code == 200
+
+
+def test_the_wastage_page_writes_an_event_for_the_activity_page(st):
+    lot, _body = _counted(st)
+    wastage = _waste(st, lot)
+    (event,) = st["db"].query(EntityEvent).filter_by(org_id=st["org"].id, event_type="inventory_item.wasted")
+    assert (event.entity_id, event.payload["wastage_id"], float(event.payload["quantity_wasted"])) == (
+        lot.id,
+        wastage,
+        3,
+    )

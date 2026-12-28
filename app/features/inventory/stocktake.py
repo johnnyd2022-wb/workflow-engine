@@ -46,6 +46,10 @@ treatment should be confirmed with Customs. Bulk liquid can have a measurement t
 The expected quantity is taken when each line is counted, not when the stocktake starts,
 so sales made during a count don't show up as variances.
 
+Wastage recorded on a lot after it was counted may be the very shortage the count found, or a new
+loss. Resolving that line shows it and asks which: the same means counting again, and a separate loss is
+remembered on the resolution (``different_wastage_ids``).
+
 Kept in its own blueprint so backend.py doesn't grow.
 """
 
@@ -61,6 +65,7 @@ from uuid import UUID
 from flask import Blueprint, Response, g, jsonify, render_template, request
 from pydantic import Field, StringConstraints
 from sqlalchemy import and_, exists, func, or_
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
@@ -76,6 +81,7 @@ from app.core.db.models.site import Site
 from app.core.db.models.site_transfer import SiteStockTransfer
 from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation, StockTransfer
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
+from app.core.db.models.user import User
 from app.core.db.repositories.inventory_repo import InventoryRepository, linked_stock_lots, physical_stock_predicate
 from app.core.db.repositories.wastage_repo import WastageRepository
 from app.core.db.site_guard import SiteScopeError
@@ -135,6 +141,16 @@ class StocktakeReason(JsonInput):
 
 class ResolveStockInput(JsonInput):
     reasons: Annotated[list[StocktakeReason], Field(min_length=1, max_length=100)]
+    # The wastage the person was shown and said was a separate loss.
+    different_wastage_ids: Annotated[list[UUID], Field(max_length=1000)] = []
+
+
+class WastageSinceCountError(ValueError):
+    """Wastage was recorded after the count, and nobody has said whether it is the shortage being resolved."""
+
+    def __init__(self, message: str, wastage: list[dict]):
+        super().__init__(message)
+        self.wastage = wastage
 
 
 class StocktakeSettingsInput(JsonInput):
@@ -607,6 +623,66 @@ def can_count(count: Stocktake, line: StocktakeLine) -> bool:
     return line.status == "investigating" or (line.status == "open" and line.counted_quantity is not None)
 
 
+def _wastage_since_counted(session, count: Stocktake, line: StocktakeLine) -> list[InventoryWastage]:
+    """Wastage recorded on this line's lot after it was counted. The lot must be locked, as above.
+
+    It may be a new loss, or the very shortage the count found, and only a person can say. A stocktake's own
+    breakage isn't here (``_corrected_since_counted`` has it), nor is a customer's return written off as it arrived.
+    Wastage with no event, from before the wastage page wrote one, can't be placed, so it is included.
+    """
+    records = (
+        session.query(InventoryWastage)
+        .join(InventoryMovement, InventoryMovement.source_wastage_id == InventoryWastage.id, isouter=True)
+        .filter(
+            InventoryWastage.org_id == line.org_id,
+            InventoryWastage.inventory_item_id == line.inventory_item_id,
+            InventoryWastage.recorded_at >= count.created_at,
+            or_(
+                InventoryMovement.id.is_(None),
+                InventoryMovement.movement_metadata.is_(None),
+                ~InventoryMovement.movement_metadata.has_any(array(["stocktake_line_id", "customer_return"])),
+            ),
+        )
+        .order_by(InventoryWastage.recorded_at.asc(), InventoryWastage.id.asc())
+        .all()
+    )
+    if not records or line.counted_after_seq is None:
+        return records
+    counted_with = {
+        wastage_id
+        for (wastage_id,) in session.query(EntityEvent.payload["wastage_id"].astext).filter(
+            EntityEvent.org_id == line.org_id,
+            EntityEvent.entity_type == "inventory_item",
+            EntityEvent.entity_id == line.inventory_item_id,
+            EntityEvent.seq <= line.counted_after_seq,
+            EntityEvent.payload["wastage_id"].astext.in_([str(record.id) for record in records]),
+        )
+    }
+    return [record for record in records if str(record.id) not in counted_with]
+
+
+def _wastage_rows(session, org_id: UUID, records: list[InventoryWastage]) -> list[dict]:
+    """What the page shows of each: how much, when, who and why."""
+    emails = {record.recorded_by for record in records if record.recorded_by}
+    names = {}
+    if emails:
+        people = session.query(User).filter(User.org_id == org_id, User.email.in_(emails)).all()
+        names = {
+            who.email: " ".join(part for part in (who.first_name, who.last_name) if part).strip() for who in people
+        }
+    return [
+        {
+            "id": str(record.id),
+            "quantity": _s(_d(record.quantity_wasted)),
+            "unit": record.unit,
+            "recorded_at": record.recorded_at.isoformat(),
+            "recorded_by": names.get(record.recorded_by) or record.recorded_by,
+            "reason": record.reason,
+        }
+        for record in records
+    ]
+
+
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
     """Record a count against what the system holds right now.
 
@@ -731,8 +807,14 @@ def _parse_parts(line: StocktakeLine, parts: list[dict], variance: Decimal) -> l
     return cleaned
 
 
-def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], user_id, today: date) -> list:
-    """Apply one or more reasons that together explain the line's difference."""
+def resolve_line(
+    session, org_id: UUID, line: StocktakeLine, parts: list[dict], user_id, today: date, different_wastage_ids=()
+) -> list:
+    """Apply one or more reasons that together explain the line's difference.
+
+    Raises ``WastageSinceCountError`` when a shortage's lot had wastage recorded after the count, unless every such
+    record is in ``different_wastage_ids``. Holding the line open changes no stock, so it never asks.
+    """
     count, line = _lock_line(session, org_id, line)
     if line.counted_quantity is None:
         raise ValueError("Record the count first")
@@ -778,6 +860,14 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         )
         names = {place: known[place].name for place in moves_with}
         _refuse_explained_twice(session, org_id, line, item, names, others, cleaned)
+    wasted_since = []
+    if variance < 0 and any(reason != "investigating" for reason, *_ in cleaned):
+        wasted_since = _wastage_since_counted(session, count, line)
+        if {record.id for record in wasted_since} - set(different_wastage_ids):
+            raise WastageSinceCountError(
+                f"Wastage of {item.name} was recorded after you counted it. Say whether it is part of this shortage",
+                _wastage_rows(session, org_id, wasted_since),
+            )
     if return_places:
         lots = (
             session.query(InventoryItem)
@@ -814,6 +904,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             note=note,
             created_by_user_id=user_id,
             stock_records=[],
+            different_wastage_ids=[record.id for record in wasted_since] or None,
         )
         if reason == "found_elsewhere":
             if loc_id is None:
@@ -960,6 +1051,15 @@ def serialise(session, stocktake: Stocktake, only_sites=None) -> dict:
             .order_by(StocktakeResolution.created_at.asc())
             .all()
         )
+        separate = {wastage_id for r in found for wastage_id in r.different_wastage_ids or ()}
+        wasted = {}
+        if separate:
+            records = (
+                session.query(InventoryWastage)
+                .filter(InventoryWastage.org_id == stocktake.org_id, InventoryWastage.id.in_(separate))
+                .all()
+            )
+            wasted = {row["id"]: row for row in _wastage_rows(session, stocktake.org_id, records)}
         for r in found:
             resolutions.setdefault(r.line_id, []).append(
                 {
@@ -971,6 +1071,11 @@ def serialise(session, stocktake: Stocktake, only_sites=None) -> dict:
                     "dutiable": r.dutiable,
                     "raise_with_customs": r.raise_with_customs,
                     "note": r.note,
+                    "separate_wastage": [
+                        wasted[str(wastage_id)]
+                        for wastage_id in r.different_wastage_ids or ()
+                        if str(wastage_id) in wasted
+                    ],
                 }
             )
     variances = [
@@ -1615,8 +1720,12 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
             data.model_dump(mode="json")["reasons"],
             g.current_user.id,
             date.today(),
+            data.different_wastage_ids,
         )
         db_session.commit()
+    except WastageSinceCountError as e:
+        db_session.rollback()
+        return jsonify({"error": str(e), "wastage": e.wastage}), 409
     except ValueError as e:
         db_session.rollback()
         return jsonify({"error": str(e)}), 400

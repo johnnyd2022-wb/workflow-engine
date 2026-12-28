@@ -31,7 +31,11 @@
       body: body === undefined ? undefined : JSON.stringify(body) });
     var data = {};
     try { data = await resp.json(); } catch (_) { /* empty */ }
-    if (!resp.ok) throw new Error(data.error || ('Request failed (' + resp.status + ')'));
+    if (!resp.ok) {
+      var failed = new Error(data.error || ('Request failed (' + resp.status + ')'));
+      failed.wastage = data.wastage;
+      throw failed;
+    }
     return data;
   }
 
@@ -345,6 +349,7 @@
           if (r.dutiable) bits.push('dutiable removal');
           if (r.raise_with_customs) bits.push(r.reason === 'broken' ? 'claim remission' : 'raise with ' + (labels.authority || 'the regulator'));
           if (r.note) bits.push(r.note);
+          (r.separate_wastage || []).forEach(function (w) { bits.push('separate from the wastage of ' + wastageText(w)); });
           ul.append(el('li', { text: bits.join(' · ') }));
         });
         box.append(el('div', { className: 'st-resolve' }, [ul]));
@@ -368,6 +373,11 @@
       if (!hasPlaces) list = list.filter(function (r) { return !NEEDS_PLACE[r]; });
       if (!short && !hasPlaces) list.unshift(list.splice(list.indexOf('under_recorded'), 1)[0]);
       return list;
+    }
+
+    function wastageText(w) {
+      var when = new Date(w.recorded_at).toLocaleString('en-NZ', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+      return w.quantity + ' ' + w.unit + ' on ' + when + (w.recorded_by ? ' by ' + w.recorded_by : '') + (w.reason ? ' (' + w.reason + ')' : '');
     }
 
     function renderResolve(line) {
@@ -411,23 +421,54 @@
       var go = el('button', { type: 'button', className: 'workspace-button workspace-button--primary st-primary', text: 'Resolve' });
       // Beside the button: on a long count the message at the top of the page is off screen.
       var problem = el('div', { className: 'st-message st-message--error', role: 'alert', hidden: true });
-      go.addEventListener('click', async function () {
+      // Wastage recorded after the count may be this same shortage. Only the person counting can say.
+      var ask = el('div', { className: 'st-ask', role: 'group', tabindex: '-1', 'aria-label': 'Wastage recorded since you counted', hidden: true });
+      function askAbout(wastage) {
+        var same = el('button', { type: 'button', className: 'workspace-button', text: 'Yes, count again' });
+        var separate = el('button', { type: 'button', className: 'workspace-button', text: 'No, a separate loss' });
+        same.addEventListener('click', function () {
+          ask.hidden = true;
+          actions.hidden = false;
+          problem.textContent = 'Count it again, so the wastage isn\'t taken off twice.';
+          problem.hidden = false;
+          wrap.parentNode.querySelector('.st-count input').focus();
+        });
+        separate.addEventListener('click', function () {
+          same.disabled = separate.disabled = true;
+          resolve(wastage.map(function (w) { return w.id; }));
+        });
+        ask.replaceChildren(
+          el('p', { text: 'Wastage was recorded after you counted this:' }),
+          el('ul', {}, wastage.map(function (w) { return el('li', { text: wastageText(w) }); })),
+          el('p', { className: 'st-ask__question', text: 'Is it part of the ' + total + ' ' + line.unit + ' short?' }),
+          el('div', { className: 'st-row' }, [same, separate]));
+        ask.hidden = false;
+        actions.hidden = true;
+        ask.focus();
+      }
+      async function resolve(differentWastage) {
         go.disabled = true;
         problem.hidden = true;
         try {
           var reasons = Array.prototype.map.call(partsBox.children, function (r) { return r._value(); });
-          current = await api('POST', '/api/core/stocktakes/' + current.id + '/lines/' + line.id + '/resolve', { reasons: reasons });
+          current = await api('POST', '/api/core/stocktakes/' + current.id + '/lines/' + line.id + '/resolve',
+            { reasons: reasons, different_wastage_ids: differentWastage });
           renderCount();
           loadRecon().catch(fail);
           say('Recorded.', true);
         } catch (err) {
+          go.disabled = false;
+          if (err.wastage) { askAbout(err.wastage); return; }
           console.error(err);
+          ask.hidden = true;
+          actions.hidden = false;
           problem.textContent = err.message || String(err);
           problem.hidden = false;
-          go.disabled = false;
         }
-      });
-      wrap.append(problem, el('div', { className: 'st-row' }, [more, go]));
+      }
+      go.addEventListener('click', function () { resolve([]); });
+      var actions = el('div', { className: 'st-row' }, [more, go]);
+      wrap.append(problem, ask, actions);
       return wrap;
     }
 

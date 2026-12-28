@@ -78,6 +78,8 @@ class StocktakeResolution(TenantScoped, Base):
     # What it wrote, as "move:<stock transfer id>" or "wastage:<id>", so a reconciliation can tell
     # this correction from stock that really left. NULL: written before these were kept.
     stock_records = Column(ARRAY(Text), nullable=True)
+    # Wastage recorded after the count that the person said was a separate loss. NULL: they weren't asked.
+    different_wastage_ids = Column(ARRAY(UUID(as_uuid=True)), nullable=True)
     # The line was counted again after this, so its expected quantity already has this correction in it.
     before_recount = Column(Boolean, nullable=False, default=False, server_default="false")
     created_by_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
