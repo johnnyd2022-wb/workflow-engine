@@ -96,6 +96,30 @@ def test_what_it_was_before_is_what_was_saved_not_what_this_session_last_read(gi
     ]
 
 
+def test_a_record_stands_or_falls_with_its_change_through_savepoints(gin, profile):  # noqa: F811
+    """Codex on !1083: a savepoint undone after the change must take only its own change's record with it."""
+    db, already = gin["db"], len(_events(gin))
+
+    def save(strength):
+        before = history.values(profile)
+        profile.abv_percent = strength
+        history.record_change(db, profile, before)
+
+    save(45)
+    undone = db.begin_nested()
+    with db.begin_nested():
+        save(50)
+    undone.rollback()
+    db.commit()
+    assert [event.diff["abv_percent"] for event in _events(gin)[already:]] == [{"before": "40", "after": "45"}]
+    assert gin["row"]()["abv_fallback"] == "45"
+
+    save(60)
+    db.close()  # without a commit; the session is used again
+    db.commit()
+    assert len(_events(gin)) == already + 1
+
+
 def test_a_save_that_is_refused_records_nothing_and_a_lost_record_saves_nothing(gin, monkeypatch):  # noqa: F811
     before, page = len(_events(gin)), gin["row"]()
     assert gin["save"]({**page, "pack_volume_ml": "1000"}, pack_volume_ml="750").status_code == 409
