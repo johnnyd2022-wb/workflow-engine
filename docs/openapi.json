@@ -4544,6 +4544,82 @@
       }
     },
     "/api/compliant/licensing/log": {
+      "get": {
+        "operationId": "compliant_compliant_licensing_get_older_log",
+        "parameters": [
+          {
+            "description": "The id of the last entry you have. Returns the ones after it, which are older.",
+            "in": "query",
+            "name": "before",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many entries to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "log": []
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "log": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "log"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The entries, newest first."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Older licensing log entries",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.view",
+          "schema_status": "documented"
+        }
+      },
       "post": {
         "operationId": "compliant_compliant_licensing_add_log_entry",
         "parameters": [],

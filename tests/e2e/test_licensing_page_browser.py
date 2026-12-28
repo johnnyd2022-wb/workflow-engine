@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 
-from tests.test_licensing import _licence, flask_app, world  # noqa: F401
+from tests.test_licensing import _busy_log, _licence, flask_app, world  # noqa: F401
 
 pytestmark = pytest.mark.e2e
 
@@ -15,6 +15,7 @@ HOST = "licensing.test"
 PAGE = f"https://{HOST}/compliant/nz-alcohol/licensing"
 READY = "[data-licensing-root][aria-busy='false']"
 PHONE = {"width": 390, "height": 844}
+SMALL = {"width": 1280, "height": 800}
 LAPTOP = {"width": 1440, "height": 900}
 WALL = {"width": 1920, "height": 1080}
 
@@ -106,6 +107,37 @@ def test_the_log_shows_the_latest_five_then_all_on_request(world, browser):  # n
         expect(page.locator(".lic-row--log")).to_have_count(5)
         page.get_by_role("button", name="Show all 7 entries").click()
         expect(page.locator(".lic-row--log")).to_have_count(7)
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, SMALL, LAPTOP], ids=["phone", "laptop", "desktop"])
+def test_the_first_entry_of_a_long_log_can_be_reached(world, db, browser, viewport):  # noqa: F811
+    """LICENSING-WINE-LISTS-CAPPED: the page stopped at the newest 200, and said that was all of them."""
+    _busy_log(world, db, days_ago=1)
+    page = _open(browser, world["client"], viewport=viewport)
+    try:
+        log, rows = page.locator("#lic-log"), page.locator(".lic-row--log")
+        expect(_fact(page, "Incident and refusal log")).to_have_text("206 entries")
+        expect(log).to_contain_text("Showing 5 of 206 entries.")
+        for shown in (55, 105, 155, 205):
+            log.get_by_role("button", name="Show older entries").click()
+            expect(rows).to_have_count(shown)
+        log.get_by_role("button", name="Show all 206 entries").click()
+        expect(rows).to_have_count(206)
+        expect(rows.last).to_contain_text("The first refusal")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # Adding one starts again from the newest, still with the way to the rest.
+        page.get_by_role("button", name="Log a refusal or incident").click()
+        page.locator("[data-log-form] textarea[name='description']").fill("One more")
+        page.locator("[data-log-form]").get_by_role("button", name="Add to the log").click()
+        expect(rows.first).to_contain_text("One more")
+        expect(log).to_contain_text("Showing 200 of 207 entries.")
+        log.get_by_role("button", name="Show all 207 entries").click()
+        expect(rows).to_have_count(207)
+        log.get_by_role("button", name="Show the latest 5").click()
+        expect(rows).to_have_count(5)
     finally:
         page.close()
 
