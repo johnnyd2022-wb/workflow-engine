@@ -18,6 +18,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.utils.time import nz_date_words
 from app.features.compliant.models import ComplianceRecord
 from app.features.compliant.modules.nz_alcohol.catalogue import framework_applies, framework_by_slug
@@ -365,17 +366,47 @@ def _levy_year(day: date) -> tuple[date, date]:
     return start, date(start.year + 1, 6, 30)
 
 
+def _consignments(session: Session, org_id: UUID) -> list[ComplianceRecord]:
+    """Every shipment on record, the latest to ship first."""
+    rows = [
+        r
+        for r in _records(session, org_id, "wine-export", "customs-export-clearance")
+        if r.status != "superseded" and not is_closing(r)
+    ]
+    return sorted(rows, key=lambda r: (r.period_start or date.min, r.created_at, r.id), reverse=True)
+
+
+def _with_lot_names(session: Session, org_id: UUID, rows: list[ComplianceRecord]) -> list[dict]:
+    lots = {UUID((r.details or {})["lot_id"]) for r in rows if (r.details or {}).get("lot_id")}
+    names = {}
+    if lots:
+        found = session.query(InventoryItem.id, InventoryItem.name)
+        names = dict(found.filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(lots)).tuples())
+    return [
+        {
+            **record_dict(r),
+            "lot_name": names.get(UUID(r.details["lot_id"])) if (r.details or {}).get("lot_id") else None,
+        }
+        for r in rows
+    ]
+
+
+def older_consignments(session: Session, org_id: UUID, before: UUID, limit: int) -> list[dict]:
+    """The shipments after ``before`` in that order. Raises ``LookupError`` when it isn't one of them."""
+    rows = _consignments(session, org_id)
+    for index, row in enumerate(rows, start=1):
+        if row.id == before:
+            return _with_lot_names(session, org_id, rows[index : index + limit])
+    raise LookupError("There is no such consignment")
+
+
 def export_register(session: Session, org_id: UUID, today: date) -> dict:
     eligibilities = [
         r
         for r in _records(session, org_id, "wine-export", "batch-eligibility")
         if r.status != "superseded" and not is_closing(r)
     ]
-    consignments = [
-        r
-        for r in _records(session, org_id, "wine-export", "customs-export-clearance")
-        if r.status != "superseded" and not is_closing(r)
-    ]
+    consignments = _consignments(session, org_id)
     shipped: dict[str, Decimal] = {}
     for row in consignments:
         key = (row.details or {}).get("eligibility_id")
@@ -411,7 +442,8 @@ def export_register(session: Session, org_id: UUID, today: date) -> dict:
     levy = max(Decimal(0), year_l - EXPORT_LEVY_FREE_L) * EXPORT_LEVY_PER_L
     return {
         "eligibilities": rows,
-        "consignments": [record_dict(r) for r in consignments[:100]],
+        "consignments": _with_lot_names(session, org_id, consignments[:100]),
+        "consignment_total": len(consignments),
         "levy": {
             "year_start": start.isoformat(),
             "year_end": end.isoformat(),

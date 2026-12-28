@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 from datetime import date, timedelta
+from uuid import UUID
 
 import pytest
 
@@ -22,6 +23,7 @@ from app.features.compliant.modules.nz_alcohol.wine import label, roles, rules, 
 from app.features.compliant.modules.nz_alcohol.wine.service import validate_plan
 from app.features.compliant.modules.nz_alcohol.workflow_rules import ABV_PROMPT_LABEL
 from tests.dag_traversal_helpers import clear_org_synthetic_data
+from tests.factories import OrganisationFactory
 from tests.test_compliant_routes import _admin_client, flask_app  # noqa: F401 -- fixture re-export
 
 BODY = {"actual_inputs": [], "actual_outputs": []}
@@ -418,6 +420,70 @@ def test_export_register_enforces_eligibility_volume_expiry_and_samples(db, wine
     (row,) = reg["eligibilities"]
     assert row["exported_litres"] == 300.0 and row["remaining_litres"] == 200.0  # samples don't use eligibility
     assert reg["levy"]["litres_exported"] == 300.0 and reg["levy"]["levy_due"] == 0.0
+
+
+def _consignments(db, org_id, lot, eligibility_id=None, count=105):
+    """``count`` shipments, two each day going back from today, recorded in the opposite order. The last is a sample."""
+    from app.features.compliant.models import ComplianceRecord
+
+    for n in reversed(range(count)):
+        kind = "trade_sample" if n == count - 1 else "commercial"
+        details = {"kind": kind, "litres": "1", "market": "GB", "consignee": f"Buyer {n}", "lot_id": str(lot.id),
+                   "eligibility_id": None if kind == "trade_sample" else eligibility_id}  # fmt: skip
+        db.add(
+            ComplianceRecord(
+                org_id=org_id, framework_slug="wine-export", control_id="customs-export-clearance",
+                record_type="lodgement", status="complete", title=f"1 L to Buyer {n}, GB",
+                period_start=date.today() - timedelta(days=n // 2), details=details,
+            )
+        )  # fmt: skip
+        db.flush()
+    db.commit()
+
+
+def _exporting(client):
+    plan = {"mode": "registered", "plan_reference": "WSMP 9", "wine_exporter": True}
+    assert client.put("/api/compliant/wine/plan", json=plan).status_code == 200
+
+
+def test_every_consignment_can_be_reached_from_the_latest_to_ship(db, wine_org):
+    """WINE-CONSIGNMENTS-NOT-SHOWN: the server sent the newest 100 and nothing said there were more."""
+    org, client = wine_org
+    lot = _bottled_org(db, client, org.id)
+    _exporting(client)
+    _consignments(db, org.id, lot)
+    register = client.get("/api/compliant/wine").get_json()["export"]
+    seen = register["consignments"]
+    assert (len(seen), register["consignment_total"]) == (100, 105)
+    assert seen[0]["lot_name"] == lot.name
+    # Somebody records one meanwhile: nothing is skipped or repeated.
+    _consignments(db, org.id, lot, count=1)
+    while True:
+        url = f"/api/compliant/wine/export/consignments?limit=2&before={seen[-1]['id']}"
+        older = client.get(url).get_json()["consignments"]
+        if not older:
+            break
+        seen = seen + older
+    assert len(seen) == len({r["id"] for r in seen}) == 105
+    shipped = [r["period_start"] for r in seen]
+    assert shipped == sorted(shipped, reverse=True), "by ship date, not by when each was recorded"
+    assert (seen[-1]["details"]["kind"], seen[-1]["details"]["consignee"]) == ("trade_sample", "Buyer 104")
+    assert seen[-1]["lot_name"] == lot.name
+
+
+def test_older_consignments_are_refused_without_one_of_yours(db, wine_org):
+    from app.features.compliant.modules.nz_alcohol.wine.register import older_consignments
+
+    org, client = wine_org
+    lot = _bottled_org(db, client, org.id)
+    _exporting(client)
+    _consignments(db, org.id, lot, count=2)
+    mine = client.get("/api/compliant/wine").get_json()["export"]["consignments"][0]["id"]
+    url = "/api/compliant/wine/export/consignments"
+    for asked in ("", "?before=nonsense", f"?before={org.id}", f"?before={mine}&limit=0"):
+        assert client.get(url + asked).status_code == 400, asked
+    with pytest.raises(LookupError):
+        older_consignments(db, OrganisationFactory().id, UUID(mine), 50)
 
 
 def test_exempt_makers_cannot_export(db, wine_org):

@@ -7529,6 +7529,82 @@
       }
     },
     "/api/compliant/wine/export/consignments": {
+      "get": {
+        "operationId": "compliant_compliant_wine_get_older_consignments",
+        "parameters": [
+          {
+            "description": "The id of the last consignment you have. Returns the ones after it, which shipped earlier.",
+            "in": "query",
+            "name": "before",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many consignments to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "consignments": []
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "consignments": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "consignments"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The consignments, latest to ship first."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Older wine export consignments",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.view",
+          "schema_status": "documented"
+        }
+      },
       "post": {
         "operationId": "compliant_compliant_wine_add_consignment",
         "parameters": [],

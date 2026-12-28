@@ -6,6 +6,7 @@ for this surface before this audit (see .agents/feature-index.md "execution" sli
 uploaded_by regression found and fixed during review.
 """
 
+import os
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
@@ -30,6 +31,7 @@ from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService
+from app.features.execution.evidence.evidence_storage import _dir_for
 from app.utils.config_loader import config
 from tests.factories import DEFAULT_TEST_PASSWORD, ExecutionFactory, ProcessFactory
 
@@ -446,6 +448,23 @@ class TestEvidenceDelete:
         assert len(_storage_files(execution.org_id, execution.id)) == 1
         assert any("file left behind" in args[0] and str(args[1]) == evidence_id for args in logged)
 
+    def test_a_folder_that_cannot_be_looked_into_does_not_pass_for_an_empty_one(
+        self, app_client, org_process_execution, monkeypatch
+    ):
+        """EVIDENCE-DELETE-STAT-ERROR, with a failure that also happens to root: a link that only leads to itself."""
+        execution = org_process_execution["execution"]
+        evidence_id = self._uploaded(app_client, execution)
+        logged = []
+        monkeypatch.setattr(evidence_service_module.logger, "error", lambda *args, **_kw: logged.append(args))
+        folder = _dir_for(execution.org_id, execution.id)
+        aside = folder.with_name("aside")
+        folder.rename(aside)
+        folder.symlink_to(folder)
+        resp = app_client.delete(f"/api/core/evidence/{evidence_id}")
+        assert resp.status_code == 200
+        assert len(list(aside.iterdir())) == 1
+        assert any("file left behind" in args[0] and str(args[1]) == evidence_id for args in logged)
+
     def test_delete_is_idempotent_on_missing(self, app_client):
         missing_id = str(uuid4())
         resp = app_client.delete(f"/api/core/evidence/{missing_id}")
@@ -822,6 +841,57 @@ class TestEvidenceStorageHelpers:
 
         assert storage.delete_file("org1", "exec1", filename) is True
         assert not (dest_dir / filename).exists()
+
+    @pytest.mark.parametrize("kept_as", ["evidence", "process document"])
+    def test_a_file_that_cannot_be_looked_up_is_not_called_missing(self, tmp_path, monkeypatch, kept_as):
+        """EVIDENCE-DELETE-STAT-ERROR: no access to the folder was taken for no file, so it stayed on disk unnoticed."""
+        import app.features.execution.evidence.evidence_storage as evidence
+        import app.features.process_design.process_docs.process_docs_storage as documents
+
+        storage, folders = (evidence, ("org1", "exec1")) if kept_as == "evidence" else (documents, ("org1", "p1", "s1"))
+        monkeypatch.setattr(storage, "get_storage_root", lambda: tmp_path)
+        folder = tmp_path.joinpath(*folders)
+        folder.mkdir(parents=True)
+        filename = f"{uuid4()}.pdf"
+        (folder / filename).write_bytes(_PNG_BYTES)
+        folder.chmod(0)
+        try:
+            if os.access(folder, os.X_OK):
+                pytest.skip("running as a user no folder permission applies to")
+            assert storage.delete_file(*folders, filename) is False
+        finally:
+            folder.chmod(0o700)
+        assert (folder / filename).exists()
+        assert storage.delete_file(*folders, filename) is True
+        assert not (folder / filename).exists()
+
+    def test_a_process_document_left_behind_is_logged_with_its_id(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import app.features.process_design.process_docs.process_docs_service as service
+
+        ids = {name: uuid4() for name in ("id", "org_id", "process_id", "step_id")}
+        doc = SimpleNamespace(**ids, title="SOP", storage_path=f"o/p/s/{uuid4()}.pdf")
+        repo = SimpleNamespace(get_by_id=lambda *_a, **_k: doc, soft_delete=lambda *_a: None)
+        logged = []
+        monkeypatch.setattr(service, "ProcessStepDocumentRepository", lambda _session: repo)
+        monkeypatch.setattr(service, "db_session", SimpleNamespace(commit=lambda: None))
+        monkeypatch.setattr(service, "_emit_doc_event", lambda *_a: None)
+        monkeypatch.setattr(service, "storage_delete_file", lambda *_a: False)
+        monkeypatch.setattr(service.logger, "error", lambda *args, **_kw: logged.append(args))
+        assert service.delete_document(doc.id, doc.org_id) == (True, "", 200)
+        assert any("file left behind" in args[0] and args[1] == doc.id for args in logged)
+
+    def test_deleting_never_reaches_outside_the_storage_root(self, tmp_path, monkeypatch):
+        import app.features.execution.evidence.evidence_storage as storage
+
+        root, filename = tmp_path / "root", f"{uuid4()}.png"
+        (root / "org1").mkdir(parents=True)
+        (tmp_path / "outside").mkdir()
+        (tmp_path / "outside" / filename).write_bytes(_PNG_BYTES)
+        monkeypatch.setattr(storage, "get_storage_root", lambda: root)
+        storage.delete_file("org1", "../../outside", filename)
+        assert (tmp_path / "outside" / filename).exists()
 
 
 class TestEvidenceValidationHelpers:

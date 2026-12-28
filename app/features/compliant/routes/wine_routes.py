@@ -17,7 +17,7 @@ from app.features.compliant.routes.wine_payloads import (
     WineProblemInput,
     WineRecordInput,
 )
-from app.utils.request_validation import InvalidInputError, query_text, read_json
+from app.utils.request_validation import InvalidInputError, query_int, query_text, read_json
 
 wine_bp = Blueprint("compliant_wine", __name__, template_folder="../frontend/templates")
 
@@ -175,6 +175,24 @@ def add_eligibility():
     except ValueError as exc:
         return _refused(exc)
     return _done({"record": register.record_dict(row)})
+
+
+@wine_bp.get("/api/compliant/wine/export/consignments")
+@requires_auth
+@requires_org_scope
+def get_older_consignments():
+    """Consignments after the one named by ``before``: the page starts with the latest to ship."""
+    from app.features.compliant.modules.nz_alcohol.wine import register
+
+    try:
+        before = query_text("before", max_length=36)
+        limit = query_int("limit", default=50, minimum=1, maximum=200)
+    except InvalidInputError as exc:
+        return exc.response()
+    try:
+        return jsonify({"consignments": register.older_consignments(db_session, _org(), UUID(before or ""), limit)})
+    except (LookupError, ValueError):
+        return InvalidInputError({"before": "Send the id of one of your consignments."}).response()
 
 
 @wine_bp.post("/api/compliant/wine/export/consignments")
