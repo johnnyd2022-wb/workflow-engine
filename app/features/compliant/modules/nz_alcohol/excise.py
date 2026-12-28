@@ -1712,8 +1712,9 @@ def on_no_entry(session: Session, org_id: UUID, since: date, paid) -> list[dict]
     ever a warning: which licence should answer for it, or whether its duty was paid another way, a person has to say.
 
     Not listed: stock from a place never licensed, or sent there as a removal, whose duty was paid then; days lodged as
-    one site, whose late sales the next entry carries; and what owes nothing."""
-    if not paid.register or paid.licences == [None]:
+    one site, whose late sales the next entry carries; and what owes nothing. A business that works as one site again
+    has the rest on its own entries, all but the days lodged by licence."""
+    if not paid.register or (paid.licences == [None] and not paid.switched):
         return []
     whole = [(e.period_start, e.period_end) for e in paid.entries if e.licence_id is None]
     found = [
@@ -1723,6 +1724,7 @@ def on_no_entry(session: Session, org_id: UUID, since: date, paid) -> list[dict]
         and paid.place.of(r) is None
         and not paid.place.never_licensed(r)
         and not any(first <= r.occurred_on <= last for first, last in whole)
+        and (paid.licences != [None] or paid.by_licence(r.occurred_on))
     ]
     sent_out = _arrived_duty_paid(session, org_id, {r.item.id for r in found if r.item.transfer_receipt_id})
     profiles = ProductProfiles(session, org_id)
@@ -1732,9 +1734,10 @@ def on_no_entry(session: Session, org_id: UUID, since: date, paid) -> list[dict]
     sites = {s.id: s.name for s in session.query(Site).filter(Site.org_id == org_id)}
     rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
     out = []
+    on_entries = paid.declared_sales(found)
     for removal in found:
-        # Units an entry lodged as one site declared, when the sale had another date.
-        declared = paid.late(None).declared.get(removal.record, Decimal("0")) if whole else Decimal("0")
+        # Units an entry declared when the sale had another date.
+        declared = on_entries.get(removal.record, Decimal("0"))
         if declared >= removal.quantity:
             continue
         row = _late_row(session, less(removal, removal.quantity - declared) if declared else removal, profiles, rates)
@@ -1843,7 +1846,7 @@ def draft(
         "credited_waiting": credited_waiting(session, org_id, start, end),
         "on_no_entry": [],
     }
-    if by_licence:
+    if by_licence or paid.switched:
         # A lodged entry names those of its own days; one still to lodge, earlier ones too, so none is forgotten.
         since = start if lodged is not None else min(start, paid.tracked_from)
         base["on_no_entry"] = paid.on_no_entry(since, end)

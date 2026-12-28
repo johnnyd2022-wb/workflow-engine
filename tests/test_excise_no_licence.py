@@ -2,21 +2,24 @@
 with the duty at stake, and never adds it by itself (WB EXCISE-SALE-BEFORE-LICENCE)."""
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
+import threading
 from datetime import date
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from app.core.db import engine
 from app.core.db.models.inventory_item import InventoryItem
 from app.features.compliant.models import ComplianceProfile
 from app.features.compliant.modules.nz_alcohol import excise, premises
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
-from tests.test_customs_premises import coverage_data
+from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
 from tests.test_excise_duty_paid import charged
 from tests.test_excise_per_cca import _dispatch_for_home_consumption, two_ccas  # noqa: F401 -- shared fixture
-from tests.test_excise_site_switch import AUG, JUL, SEP, TODAY, switch  # noqa: F401 -- shared fixture
+from tests.test_excise_site_switch import AUG, JUL, SEP, TODAY, resize, switch  # noqa: F401 -- shared fixture
 
 JUN = date(2026, 6, 1)
 
@@ -185,6 +188,70 @@ def test_earlier_ones_stop_at_the_day_reminders_start(switch):
 def test_one_site_names_nothing(switch):
     switch.sell(3, JUL)
     assert switch.draft(JUL)["on_no_entry"] == []
+
+
+def test_one_site_again_names_what_left_on_a_day_only_licences_lodged(switch):
+    """August was lodged by CCA-2 alone. The main site's sale that month is on no entry, then or since."""
+    tracked(switch, "2026-07-01")
+    switch.several()
+    bond = switch.licence("CCA-2", switch.second_site(), kind="oss")
+    switch.licence("CCA-1", switch.main, since="2026-09-10")
+    switch.lodge(AUG, bond)
+    switch.several(False)
+    switch.sell(4, AUG)
+    switch.sell(2, SEP)  # the one-site entry has this
+    september = switch.draft(SEP)
+    assert (charged(september), [(r[1], r[2]) for r in named(september)]) == (2, [("2026-08-10", "4")])
+
+
+@pytest.mark.parametrize("units, undeclared", [(5, None), (3, None), (8, "3")])
+def test_a_declared_sale_moved_to_a_day_before_the_licence_is_only_named_for_its_extra(switch, units, undeclared):
+    """5 bottles declared on CCA-1's August entry, then dated 11 July, before the licence began on the 15th."""
+    tracked(switch, "2026-07-01")
+    switch.several()
+    licence = switch.licence("CCA-1", switch.main, since="2026-07-15")
+    switch.lodge(JUL, licence)
+    invoice = switch.sell(5, AUG)
+    assert charged(switch.lodge(AUG, licence).snapshot) == 5
+    invoice.date = date(2026, 7, 11)
+    if units != 5:
+        resize(switch, invoice, units)
+    switch.db.commit()
+    for month in (JUL, SEP):
+        assert [r[2] for r in named(switch.draft(month, licence))] == ([undeclared] if undeclared else [])
+
+
+def test_cover_registered_while_an_entry_is_lodged_never_loses_the_duty(switch):
+    """Someone registers the area's missing days, and before that is saved someone else lodges July. Lodging waits, so
+    July has the sale. Were it not to wait, July wouldn't, and no later entry would say so."""
+    switch.several()
+    licence = premises.add_licence(switch.db, switch.org_id, licence_data(number="CCA-1", valid_from="2026-01-01"))
+    premises.add_coverage(
+        switch.db, switch.org_id, coverage_data(licence, switch.main, valid_from="2026-07-15", valid_until=None)
+    )
+    switch.sell(3, JUL)
+    switch.db.commit()
+    licence_id, org_id, lodged = licence.id, switch.org_id, []
+    premises.add_coverage(
+        switch.db, org_id, coverage_data(licence, switch.main, valid_from="2026-01-01", valid_until="2026-07-14")
+    )
+
+    def lodge():
+        with Session(engine) as other:
+            entry = excise.lodge(other, org_id, JUL, "monthly", TODAY, None, None, today=TODAY, licence_id=licence_id)
+            lodged.append(entry.snapshot)
+            other.commit()
+
+    meanwhile = threading.Thread(target=lodge)
+    meanwhile.start()
+    meanwhile.join(1.5)
+    waited = not lodged
+    switch.db.commit()
+    meanwhile.join(60)
+    assert waited, "July was lodged while its licence was being changed"
+    switch.db.expire_all()
+    assert (charged(lodged[0]), named(switch.draft(JUL, licence))) == (3, [])
+    assert switch.draft(AUG, licence)["adjustments"] == []
 
 
 def test_the_reminder_says_so(switch):

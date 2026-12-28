@@ -42,7 +42,7 @@ from app.core.db.models.stock_location import StockTransfer
 from app.core.utils.unit_conversion import convert_to_inventory_unit_decimal
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_credit_answer import ExciseCreditAnswer
-from app.features.compliant.modules.nz_alcohol.declared_sales import CUT, REDUCED, cut_record, listing_key
+from app.features.compliant.modules.nz_alcohol.declared_sales import CUT, REDUCED, WAITING, cut_record, listing_key
 from app.features.compliant.product_profiles import as_uuid
 
 _ZERO = Decimal("0")
@@ -277,6 +277,31 @@ class DutyPaid:
             for sale, lots in self.late(other).standing.items():
                 for lot, units in lots.items():
                     out[sale][lot] += units
+        return out
+
+    def declared_sales(self, removals: list) -> dict[str, Decimal]:
+        """Units of each of these sales, by record, that any entry declared, whatever date the sale had then. Of the
+        same lot first, then of any lot of the same product on the invoice."""
+        sales = defaultdict(list)
+        for removal in removals:
+            if removal.kind == "sale" and removal.invoice_id:
+                sales[(removal.invoice_id, removal.item.source_output_id)].append(removal)
+        units = {sale: defaultdict(lambda: _ZERO) for sale in sales}
+        for ledger in dict.fromkeys(entry.licence_id for entry in self.entries) if sales else []:
+            for sale, lots in self.late(ledger).standing.items():
+                if sale in units:
+                    for lot, standing in lots.items():
+                        units[sale][lot] += standing if lot != WAITING else _ZERO  # those have taken no stock
+        out: dict[str, Decimal] = defaultdict(lambda: _ZERO)
+        for sale, rows in sales.items():
+            left = units[sale]
+            for same_lot in (True, False):
+                for removal in rows:
+                    for lot in [removal.item.id] if same_lot else list(left):
+                        taken = min(left.get(lot, _ZERO), removal.quantity - out[removal.record])
+                        if taken > 0:
+                            left[lot] -= taken
+                            out[removal.record] += taken
         return out
 
     def owed(self, ledger: UUID | None) -> list[tuple[dict, object]]:
