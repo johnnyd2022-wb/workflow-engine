@@ -64,6 +64,7 @@ from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
+from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.execution import Execution
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
@@ -73,7 +74,7 @@ from app.core.db.models.organisation import Organisation
 from app.core.db.models.process import Process
 from app.core.db.models.site import Site
 from app.core.db.models.site_transfer import SiteStockTransfer
-from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation
+from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation, StockTransfer
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
 from app.core.db.repositories.inventory_repo import InventoryRepository, linked_stock_lots, physical_stock_predicate
 from app.core.db.repositories.wastage_repo import WastageRepository
@@ -445,6 +446,64 @@ def _lock_line(session, org_id: UUID, line: StocktakeLine) -> tuple[Stocktake, S
     return count, current
 
 
+def _corrected_since_counted(session, org_id: UUID, line: StocktakeLine) -> bool:
+    """Whether someone corrected this line's lot after it was counted, so the difference may be explained already.
+
+    A correction is a stocktake's own, or a quantity typed in by hand. Sales, production, moves and wastage are not:
+    they are real changes, and the difference still stands beside them. The lot must be locked, which makes the event
+    order safe: a correction takes the lot first and its ``seq`` after, and ``seq`` is handed out in commit order. A
+    time can't do this, because one transaction can start before a count and finish after it.
+    """
+    lot, since = line.inventory_item_id, line.counted_after_seq
+    pairs = (
+        session.query(StockTransfer.id, StockTransfer.from_item_id, StockTransfer.to_item_id)
+        .filter(StockTransfer.org_id == org_id, or_(StockTransfer.from_item_id == lot, StockTransfer.to_item_id == lot))
+        .all()
+    )
+    events = (
+        session.query(EntityEvent.payload, EntityEvent.diff)
+        .filter(
+            EntityEvent.org_id == org_id,
+            EntityEvent.entity_type == "inventory_item",
+            EntityEvent.seq > (since or 0),
+            # A move is an event of the lot it left. Named by id, so the index finds them in a long history.
+            EntityEvent.entity_id.in_({lot, *(left for _, left, _ in pairs)}),
+            or_(
+                EntityEvent.payload["transfer_id"].astext.in_([str(move_id) for move_id, *_ in pairs]),
+                and_(
+                    EntityEvent.entity_id == lot,
+                    or_(
+                        EntityEvent.payload.has_key("wastage_id"),
+                        EntityEvent.payload["reason"].astext.in_(("manual_correction", "manual_edit")),
+                    ),
+                ),
+            ),
+        )
+        .all()
+    )
+    if any(
+        payload.get("reason") == "manual_correction"
+        or (payload.get("reason") == "manual_edit" and "quantity" in (diff or {}))
+        for payload, diff in events
+    ):
+        return True
+    corrections = session.query(StocktakeResolution.id).filter(
+        StocktakeResolution.org_id == org_id,
+        StocktakeResolution.line_id != line.id,
+        StocktakeResolution.reason != "investigating",
+    )
+    if since is not None:
+        records = {f"move:{p['transfer_id']}" for p, _ in events if "transfer_id" in p}
+        records |= {f"wastage:{p['wastage_id']}" for p, _ in events if "wastage_id" in p}
+        corrections = corrections.filter(StocktakeResolution.stock_records.overlap(sorted(records)))
+        return bool(records) and corrections.first() is not None
+    # Counted before the position was kept, so nothing says which came first. Any correction of this lot, or of one
+    # its stock moved to or from, asks for a recount: at worst one that wasn't needed.
+    near = {lot, *(item_id for _, *ends in pairs for item_id in ends)}
+    corrections = corrections.join(StocktakeLine, StocktakeLine.id == StocktakeResolution.line_id)
+    return corrections.filter(StocktakeLine.inventory_item_id.in_(near)).first() is not None
+
+
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
     """Record a count against what the system holds right now.
 
@@ -473,8 +532,13 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
     session.query(StocktakeResolution).filter(
         StocktakeResolution.org_id == line.org_id, StocktakeResolution.line_id == line.id
     ).update({"before_recount": True}, synchronize_session=False)
+    # Held while its quantity and the last event are read, so no correction of it can fall between the two.
+    InventoryRepository(session).lock_lots(line.org_id, lambda: [line.inventory_item_id])
     item = session.get(InventoryItem, line.inventory_item_id)
     line.expected_quantity = item.quantity
+    line.counted_after_seq = (
+        session.query(func.coalesce(func.max(EntityEvent.seq), 0)).filter(EntityEvent.org_id == line.org_id).scalar()
+    )
     line.counted_quantity = value
     expected = _d(line.expected_quantity)
     allowed = expected * _tolerance(line.unit, settings) / 100
@@ -597,6 +661,11 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         return sorted(found)
 
     linked = {lot.id for lot in repo.lock_lots(org_id, lots_to_change)} - {item.id}
+    if _corrected_since_counted(session, org_id, line):
+        raise ValueError(
+            f"The stock of {item.name} was corrected after you counted it, so this difference may already be "
+            f"explained. It holds {_s(item.quantity)} {item.unit} now. Count it again first"
+        )
     if return_places:
         lots = (
             session.query(InventoryItem)

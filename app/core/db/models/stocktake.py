@@ -4,6 +4,7 @@ import uuid
 
 from sqlalchemy import (
     TIMESTAMP,
+    BigInteger,
     Boolean,
     Column,
     Date,
@@ -57,6 +58,9 @@ class StocktakeLine(TenantScoped, Base):
     unit = Column(String(50), nullable=False)
     status = Column(String(20), nullable=False, default="open", server_default="open")
     investigate_until = Column(Date, nullable=True)
+    # The business's last stock event (EntityEvent.seq) when this was counted: a correction after it changed what
+    # was counted. NULL: not counted, or counted before this was kept.
+    counted_after_seq = Column(BigInteger, nullable=True)
 
 
 class StocktakeResolution(TenantScoped, Base):

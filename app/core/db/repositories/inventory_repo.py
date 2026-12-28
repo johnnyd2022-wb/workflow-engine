@@ -1014,6 +1014,7 @@ class InventoryRepository:
             created_by_user_id=user_id,
         )
         self.db.add(transfer)
+        self.db.flush()  # gives the transfer the id its event names
         EventWriter(self.db, org_id).emit(
             event_type="inventory_item.quantity_adjusted",
             entity_type="inventory_item",
@@ -1025,6 +1026,7 @@ class InventoryRepository:
                 "delta": str(-amount),
                 "reason": "stock_transfer",
                 "reference": f"moved to {new_item.id}",
+                "transfer_id": str(transfer.id),
             },
             diff={"quantity": {"before": quantity_before, "after": str(item.quantity)}},
         )
