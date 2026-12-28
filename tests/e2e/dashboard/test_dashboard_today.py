@@ -381,7 +381,7 @@ def test_home_uses_the_recording_queue_and_preserves_the_step_link(expired_stock
         "step_total": 3,
         "href": "/core/flows/batches/start?id=example&execution_id=batch42&return_to=/core/record",
     }
-    page.route("**/api/core/record-options", lambda route: route.fulfill(json={"batches": [batch]}))
+    page.route("**/api/core/record-options?view=home", lambda route: route.fulfill(json={"batches": [batch]}))
     _open(page)
     link = page.locator("[data-home-steps] a")
     expect(link).to_have_attribute("href", batch["href"])
@@ -393,7 +393,7 @@ def test_home_uses_the_recording_queue_and_preserves_the_step_link(expired_stock
 
 def test_home_keeps_actions_and_plan_when_the_queue_is_unavailable(expired_stock_page):
     page = expired_stock_page
-    page.route("**/api/core/record-options", lambda route: route.fulfill(status=503))
+    page.route("**/api/core/record-options?view=home", lambda route: route.fulfill(status=503))
     _open(page)
     expect(page.locator("[data-home-steps]")).to_contain_text("We couldn’t load your next steps")
     expect(page.locator(".home-actions a[href='/core/record']")).to_be_visible()

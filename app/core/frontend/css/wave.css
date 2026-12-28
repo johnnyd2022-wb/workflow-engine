@@ -94,6 +94,7 @@ html body .app-layout #page-content.page-content {
 .home-name, #page-content .workspace-header h1:not(:has(.home-name)) [data-greeting] {
   background: linear-gradient(100deg, #305790, #784996);
   color: transparent;
+  -webkit-background-clip: text;
   background-clip: text;
 }
 html[data-spa-theme="dark"] .home-name, html[data-spa-theme="dark"] #page-content .workspace-header h1:not(:has(.home-name)) [data-greeting] { background-image: linear-gradient(100deg,#a2ddfe,#e8baff); }
@@ -186,7 +187,6 @@ html[data-spa-theme="dark"] .home-name, html[data-spa-theme="dark"] #page-conten
   .app-layout:has(.bee-menu-open) #page-content:has([data-dashboard-root]) .section-head { z-index: 1; }
 }
 /* Keep existing form handlers, focus management and backdrop dismissal. */
-body .app-layout dialog[open],
 body .app-layout :is(.modal-overlay,.sm-modal-overlay,.ss-overlay,.crm-task-sheet-overlay,.crm-lane-sheet-overlay,.batch-record-confirm) {
   align-items: flex-end !important;
   justify-content: center !important;

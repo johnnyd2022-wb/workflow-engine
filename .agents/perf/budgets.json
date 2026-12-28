@@ -84,6 +84,7 @@
     ],
     "api": [
       "/api/core/dashboard/summary",
+      "/api/core/record-options?view=home",
       "/api/core/system-findings",
       "/api/core/metrics",
       "/api/core/processes",

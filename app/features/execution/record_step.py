@@ -120,6 +120,7 @@ def record_options(
     now: datetime | None = None,
     recorded: str | None = None,
     scope: StaffSiteScope | None = None,
+    home: bool = False,
 ) -> dict:
     """``scope``: someone limited to some sites. The batches, and every count and date over them, are then the
     batches at those sites. The workflows are the whole business's, as a workflow has no site."""
@@ -127,11 +128,33 @@ def record_options(
     if scope is not None:
         at_sites += (Execution.site_id.in_(scope.site_ids),)
     now = now or datetime.now(UTC)
-    names = {p.id: p.name for p in session.query(Process.id, Process.name).filter(Process.org_id == org_id)}
+    processes = session.query(Process.id, Process.name).filter(Process.org_id == org_id)
 
     # Only batches with a step to record, so the limit is spent on rows the page can show.
     recordable = exists().where(ExecutionStep.execution_id == Execution.id, ExecutionStep.status.in_(_CURRENT))
     open_batches = session.query(Execution).filter(*at_sites, Execution.status.in_(_OPEN), recordable)
+    if home:
+        # Rank by the same timestamp as _batch_row before loading steps. Home
+        # needs only two links, never the full workflow picker or its counts.
+        last_done = (
+            select(func.max(ExecutionStep.completed_at))
+            .where(ExecutionStep.execution_id == Execution.id, ExecutionStep.status == ExecutionStepStatus.COMPLETED)
+            .correlate(Execution)
+            .scalar_subquery()
+        )
+        waiting_since = func.coalesce(last_done, Execution.started_at, Execution.created_at)
+        rows = (
+            open_batches.options(selectinload(Execution.execution_steps).selectinload(ExecutionStep.step))
+            .order_by(waiting_since, Execution.id)
+            .limit(2)
+            .all()
+        )
+        names = (
+            {p.id: p.name for p in processes.filter(Process.id.in_([row.process_id for row in rows]))} if rows else {}
+        )
+        return {"batches": [batch for row in rows if (batch := _batch_row(row, names, now)) is not None]}
+
+    names = {p.id: p.name for p in processes}
     batches_total = open_batches.count()
     executions = (
         open_batches.options(selectinload(Execution.execution_steps).selectinload(ExecutionStep.step))
@@ -205,7 +228,11 @@ def record_page():
 @requires_auth
 def get_record_options():
     options = record_options(
-        db_session, UUID(str(g.org_id)), recorded=request.args.get("recorded"), scope=selected_scope()
+        db_session,
+        UUID(str(g.org_id)),
+        recorded=request.args.get("recorded"),
+        scope=selected_scope(),
+        home=request.args.get("view") == "home",
     )
     return jsonify(options), 200
 
