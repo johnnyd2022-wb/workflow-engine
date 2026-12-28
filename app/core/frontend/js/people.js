@@ -52,7 +52,7 @@
 
   var STATUS_LABELS = { active: 'Active', invited: 'Invited', deactivated: 'Deactivated', expired: 'Access ended' };
   var STATUS_ORDER = { active: 0, invited: 1, expired: 2, deactivated: 3 };
-  var AREAS = { production: 'Production', inventory: 'Inventory', sales: 'Sales', compliance: 'Compliance', users: 'People', settings: 'Settings' };
+  var AREAS = { production: 'Production', inventory: 'Inventory', costs: 'Costs', hub: 'Producer Hub', sales: 'Sales', compliance: 'Compliance', users: 'People', settings: 'Settings' };
 
   function init(root) {
     if (!root || root.dataset.peopleBound === '1') return;
