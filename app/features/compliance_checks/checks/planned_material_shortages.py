@@ -71,5 +71,12 @@ def run_planned_material_shortages_check(org_id: UUID, session: Session) -> Chec
         # Only an order that should already have gone out changes system health.
         flagged=flagged,
         message=f"{len(alerts)} planned material shortage(s)." if alerts else None,
-        data={"system_alerts": alerts, "system_finding": {"area": "Production"}},
+        data={
+            "system_alerts": alerts,
+            "system_finding": {
+                "category": "Material orders",
+                "area": "Production",
+                "action": {"href": "/core/planner/board", "label": "Open the board"},
+            },
+        },
     )

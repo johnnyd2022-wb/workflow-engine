@@ -10,6 +10,8 @@ import pytest
 from app.core.db.models.step import Step
 from app.core.db.models.supplier import Supplier
 from app.features.compliance_checks.checks.planned_material_shortages import run_planned_material_shortages_check
+from app.features.compliance_checks.system_status import _signals_from_results
+from app.features.dashboard.routes.dashboard_routes import _dashboard_build_action_board
 from app.features.inventory import suppliers
 from app.features.planning import batch_service
 from app.features.planning import material_adapter as adapter
@@ -83,6 +85,20 @@ def test_a_shortage_becomes_a_notification_due_on_its_order_by_date(db, short_wo
 def test_an_order_already_late_flags_system_health(db, short_world):
     org_id, _, _ = short_world(3)
     assert run_planned_material_shortages_check(org_id, db).flagged is True
+
+
+def test_a_late_order_goes_by_one_name_and_opens_the_board(db, short_world):
+    """The health bar, Home and Notifications all say it is a Production matter about material orders."""
+    org_id, _, _ = short_world(3)
+    result = run_planned_material_shortages_check(org_id, db)
+    (signal,) = _signals_from_results([result])
+    assert (signal["message"], signal["href"], signal["action_label"]) == (
+        "Material orders",
+        "/core/planner/board",
+        "Open the board",
+    )
+    (item,) = _dashboard_build_action_board({}, {}, check_results=[result], today=TODAY)["items"]
+    assert (item["label"], item["workspace"]) == ("Order 1 kg of Sugar · overdue", "Production")
 
 
 def test_a_stale_check_raises_no_notification(db, short_world):

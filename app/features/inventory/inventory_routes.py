@@ -43,6 +43,7 @@ from app.features.inventory.inventory_payloads import (
 )
 from app.features.inventory.site_recording import delivery_site, own_lot
 from app.features.inventory.site_stock import site_stock
+from app.features.inventory.stock_edits import moved_since_opened
 from app.features.reconciliation.service import find_producing_step
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, read_json
@@ -1094,19 +1095,23 @@ def register_routes(bp):
         except InvalidInputError as exc:
             return exc.response()
         data = payload.model_dump(mode="json", exclude_unset=True)
-        name = payload.name
-        quantity = payload.quantity
-        unit = payload.unit
-        inventory_type = payload.inventory_type.value
-        purchase_date = payload.purchase_date.date() if payload.purchase_date else None
-        expiry_date = payload.expiry_date.date() if payload.expiry_date else None
 
         repo = InventoryRepository(db_session)
         try:
-            # Get existing item
-            item = repo.get_inventory_item_by_id(item_uuid, org_id)
+            # Locked, so a sale can't change the quantity between this check and the save.
+            item = repo.get_inventory_item_by_id_for_update(item_uuid, org_id)
             if not item:
                 return jsonify({"error": "Inventory item not found"}), 404
+            moved = moved_since_opened(
+                item,
+                quantity=payload.quantity,
+                unit=payload.unit,
+                quantity_seen=payload.quantity_seen,
+                unit_seen=payload.unit_seen,
+            )
+            if moved and ("quantity" in data or "unit" in data):
+                db_session.rollback()
+                return jsonify(moved), 409
 
             # Validate before anything changes: "pack" present means set it (null clears it).
             pack_given = "pack" in data
@@ -1126,30 +1131,30 @@ def register_routes(bp):
                 "barcode": item.barcode,
             }
 
-            # Apply updates
-            item.name = name
-            with allow_inventory_quantity_write(InventoryQuantityWriteReason.MANUAL_API_UPDATE):
-                item.quantity = coerce_stored_quantity(quantity)
-                # Flush the quantity change while the write reason is still active. The guard
-                # (inventory_quantity_guard._before_flush) authorizes quantity writes at FLUSH
-                # time, not at assignment time. Without this flush the change stays pending and
-                # is first written during EventWriter.emit() below — outside this context —
-                # where the guard rejects it and every quantity-changing edit 500s.
-                db_session.flush()
-            item.unit = unit
-            item.inventory_type = inventory_type
-            item.supplier = data.get("supplier")
-            item.purchase_date = purchase_date
-            item.supplier_batch_number = data.get("supplier_batch_number")
-            item.expiry_date = expiry_date
-            item.barcode = data.get("barcode") or None
+            # Only what was sent: a field the person left alone keeps whatever it holds now.
+            if "quantity" in data:
+                with allow_inventory_quantity_write(InventoryQuantityWriteReason.MANUAL_API_UPDATE):
+                    item.quantity = coerce_stored_quantity(payload.quantity)
+                    # Flush the quantity change while the write reason is still active. The guard
+                    # (inventory_quantity_guard._before_flush) authorizes quantity writes at FLUSH
+                    # time, not at assignment time. Without this flush the change stays pending and
+                    # is first written during EventWriter.emit() below — outside this context —
+                    # where the guard rejects it and every quantity-changing edit 500s.
+                    db_session.flush()
+            for field in ("name", "unit", "inventory_type", "supplier", "supplier_batch_number"):
+                if field in data:
+                    setattr(item, field, data[field])
+            if "barcode" in data:
+                item.barcode = data["barcode"] or None
+            for field in ("purchase_date", "expiry_date"):
+                if field in data:
+                    chosen = getattr(payload, field)
+                    setattr(item, field, chosen.date() if chosen else None)
             if data.get("metadata"):
-                kept_pack = (item.extra_data or {}).get(PACK_KEY)
-                item.extra_data = dict(data.get("metadata"))
-                # metadata never sets the pack unchecked; only "pack" changes it
-                item.extra_data.pop(PACK_KEY, None)
-                if kept_pack:
-                    item.extra_data[PACK_KEY] = kept_pack
+                # Added to what the lot holds: its batch number and where it was moved from live here too.
+                # "pack" is never set from here unchecked; only the pack field changes it.
+                sent = {key: value for key, value in data["metadata"].items() if key != PACK_KEY}
+                item.extra_data = {**(item.extra_data or {}), **sent}
             if pack_given:
                 extra = dict(item.extra_data or {})
                 extra.pop(PACK_KEY, None)
@@ -1222,7 +1227,7 @@ def register_routes(bp):
         except ValueError:
             return InvalidInputError({"item_id": "Enter a valid item ID."}).response()
         try:
-            quantity = read_json(AdjustQuantityInput).new_quantity
+            payload = read_json(AdjustQuantityInput)
         except InvalidInputError as exc:
             return exc.response()
 
@@ -1232,7 +1237,18 @@ def register_routes(bp):
             if scope is not None and own_lot(db_session, scope, item_uuid) is None:
                 db_session.rollback()
                 return jsonify({"error": "Inventory item not found"}), 404
-            item = repo.set_inventory_item_quantity(item_uuid, org_id, str(quantity))
+            item = repo.get_inventory_item_by_id_for_update(item_uuid, org_id)
+            if item and (
+                moved := moved_since_opened(
+                    item,
+                    quantity=payload.new_quantity,
+                    quantity_seen=payload.quantity_seen,
+                    unit_seen=payload.unit_seen,
+                )
+            ):
+                db_session.rollback()
+                return jsonify(moved), 409
+            item = repo.set_inventory_item_quantity(item_uuid, org_id, str(payload.new_quantity))
         except ValueError as e:
             db_session.rollback()
             return jsonify({"error": str(e)}), 400

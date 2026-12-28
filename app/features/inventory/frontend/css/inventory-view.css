@@ -438,8 +438,9 @@ body.inv-edit-open .inv-edit-backdrop { opacity: 1; pointer-events: auto; }
   flex-direction: column;
   transform: translateY(110%);
   transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+  pointer-events: none; /* how dialog-focus.js knows it is closed, so the page behind can be used again */
 }
-body.inv-edit-open .inv-edit-panel { transform: translateY(0); }
+body.inv-edit-open .inv-edit-panel { transform: translateY(0); pointer-events: auto; }
 
 /* The sheet hangs off <body>, outside the #page-content that carries the dark palette. */
 html[data-spa-theme="dark"] .inv-edit-panel {
@@ -573,6 +574,8 @@ html[data-spa-theme="dark"] body:has(.inv-view-page) .inv-edit-save { color: #04
   cursor: pointer;
   font-family: inherit;
 }
+.inv-edit-keep { grid-column: 1 / -1; }
+.inv-edit-keep[hidden] { display: none; }
 .inv-edit-cancel:hover { background: var(--bg-hover, #f3f4f6); }
 .inv-edit-msg {
   font-size: 0.8125rem;

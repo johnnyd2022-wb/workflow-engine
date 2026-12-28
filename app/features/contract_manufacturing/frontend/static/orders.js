@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+  // Fields that only mean something together (services/orders.py checks the same pairs).
+  const PAIRS = [['quantity', 'unit'], ['duty_responsibility', 'customer_cca_reference']];
   const showError = (message) => {
     const target = document.querySelector('.contract-error');
     if (target) {
@@ -56,7 +58,7 @@
       // An edit sends only what changed, so it can't put back what somebody else has just saved.
       const out = await window.BizeEdits.save({
         shown, on: form, form: editing ? typed : undefined, name: typed.reference || typed.product_name || typed.name,
-        leave: 'reload the page', pairs: 'unit' in typed ? [['quantity', 'unit']] : [],
+        leave: 'reload the page', pairs: PAIRS.filter((pair) => pair.every((field) => field in typed)),
         send: (changes) => {
           const body = changes || typed;
           if (body.seen && 'is_active' in body.seen) body.seen.is_active = String(body.seen.is_active) === 'true';
