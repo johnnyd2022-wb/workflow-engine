@@ -630,6 +630,22 @@ class TestCRMTasks:
         assert datetime.fromisoformat(again["completed_at"]) >= before
         assert task.id in {UUID(row["id"]) for row in svc.get_overview(org.id)["overview_tasks"]}
 
+    @pytest.mark.parametrize("data", [{"title": "Rang back"}, {"title": "Rang back", "status": "pending"}])
+    def test_editing_an_open_task_never_writes_its_finished_date(self, db, org, user, data):
+        """Somebody else may finish it meanwhile, and a write here would clear the date they saved."""
+        from sqlalchemy import inspect
+
+        from app.features.crm.models.crm_task import CRMTask
+        from app.features.crm.repositories.crm_task_repo import CRMTaskRepository
+
+        # Reopened before reopening cleared the date, so it still has one.
+        first = datetime.now(UTC) - timedelta(days=1)
+        task = CRMTask(org_id=org.id, title="Ring back", status="pending", completed_at=first)
+        db.add(task)
+        db.flush()
+        CRMTaskRepository(db).update(task, **data)
+        assert not inspect(task).attrs.completed_at.history.has_changes()
+
     def test_editing_a_finished_task_keeps_the_day_it_was_finished(self, db, org, user):
         from app.features.crm.models.crm_task import CRMTask
         from app.features.crm.services.crm_service import CRMService
