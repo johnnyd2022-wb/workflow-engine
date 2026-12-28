@@ -186,6 +186,26 @@ def test_an_end_date_another_admin_gave_is_shown_before_it_can_be_changed(sales_
     assert person.access_expires_at.astimezone(ZoneInfo("Pacific/Auckland")).date() == later.date()
 
 
+def test_saving_the_same_end_date_does_not_give_back_access_that_ended_that_day(sales_page, db, org):  # noqa: F811
+    """Codex on !1089: a 9 am cutoff shows only as its day, and saving that day unchanged moved it to midnight."""
+    cutoff = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1)
+    person = db.get(User, UserFactory(org_id=org.id, role=UserRole.AUDITOR, first_name="Rua", last_name="Hill").id)
+    person.access_expires_at = cutoff
+    db.commit()
+    _open(sales_page)
+    sent = []
+    sales_page.on("request", lambda r: sent.append(r.url) if r.method == "PATCH" else None)
+    row = sales_page.locator("[data-person-id]", has_text="Rua Hill")
+    row.get_by_role("button", name="Change end date").click()
+    day = f"{cutoff.astimezone(ZoneInfo('Pacific/Auckland')):%Y-%m-%d}"
+    expect(sales_page.locator("#people-expiry-date")).to_have_value(day)
+    sales_page.locator("[data-people-expiry-dialog]").get_by_role("button", name="Save end date").click()
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Rua Hill's end date is still")
+    assert sent == []
+    db.expire_all()
+    assert person.access_expires_at == cutoff
+
+
 def test_deleting_a_role_asks_twice_in_place(sales_page, cellar, client):  # noqa: F811
     # It used window.confirm, which some browsers block.
     _open(sales_page)

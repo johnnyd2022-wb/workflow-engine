@@ -302,7 +302,11 @@
 
     async function changeEndDate(p) {
       var until = await askExpiry(p, 'Save end date', endDay(p));
-      if (until) await savePerson(p, { role: p.role, access_expires_at: until }, function (user) { return ' has access until ' + formatDate(user.access_expires_at) + '.'; });
+      if (!until) return;
+      // The date field can't show a time. Sending the same day would move an earlier cutoff to the end of that day,
+      // and could give back access that has already ended.
+      if (until === endDay(p)) { say(p.display_name + "'s end date is still " + formatDate(p.access_expires_at) + '. Choose another day to change it.', true); return; }
+      await savePerson(p, { role: p.role, access_expires_at: until }, function (user) { return ' has access until ' + formatDate(user.access_expires_at) + '.'; });
     }
 
     // Sends what this page showed with the change, so an old page can't undo what another admin did meanwhile.
