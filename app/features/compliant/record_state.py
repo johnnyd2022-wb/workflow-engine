@@ -2,11 +2,12 @@
 
 Records are never edited, so what a later one says about an earlier one is worked out here, for every check:
 
-- A completed record past its review date is **replaced** by a newer completed one of the same kind: signing off again
-  is what the review asked for. A log entry doesn't replace a sign-off, and one person's certificate doesn't replace
-  another's.
+- A completed record past its review date is **replaced** by a newer completed one for the same thing: signing off
+  again is what the review asked for. A log entry doesn't replace a sign-off, one person's certificate or one lot's
+  approval doesn't replace another's, and nothing replaces a record of a different check or programme.
 - An open or failed record, or a reading over its limit, stays open until a person **closes** it and says what was
-  done. A later good record doesn't: that would hide a problem nobody dealt with.
+  done. A later good record doesn't: that would hide a problem nobody dealt with. Closing clears that one record and
+  nothing else, so a closed record never replaces a lapsed one.
 
 Closing adds a record whose ``details["resolves"]`` is the id of the one it closes, so both stay in the history. It
 holds what was done and the name of who closed it, so the name survives that person's account being removed.
@@ -27,8 +28,8 @@ class Settled:
     closed: dict[str, Any] = field(default_factory=dict)  # record id -> the record that closed it
 
     def closable(self, record: Any) -> bool:
-        """Open ones, and a person's lapsed certificate, which nobody else's renews (they may have left)."""
-        return record in self.open or (record in self.lapsed and record.record_type == "competency")
+        """Open ones, and a lapsed one about a person or a lot, which may never be renewed (they left, it's sold)."""
+        return record in self.open or (record in self.lapsed and _kind(record)[0] in {"competency", "lot"})
 
 
 def _details(record: Any) -> dict[str, Any]:
@@ -39,7 +40,7 @@ def _id(record: Any) -> str:
     return str(getattr(record, "id", None))
 
 
-def _over_limit(record: Any) -> bool:
+def over_limit(record: Any) -> bool:
     measured, limit = getattr(record, "measured_value", None), getattr(record, "limit_value", None)
     return measured is not None and limit is not None and measured > limit
 
@@ -48,9 +49,16 @@ def _kind(record: Any) -> tuple:
     if (log := _details(record).get("np3_log_type")) is not None:
         return ("log", log)
     if getattr(record, "record_type", None) == "competency":
-        owner = getattr(record, "owner_user_id", None)
-        return ("competency", str(owner) if owner else " ".join(record.title.split()).casefold())
+        # Whose it is, is in the title: the wine register's owner is whoever typed the record in.
+        return ("competency", " ".join(record.title.split()).casefold())
+    if lot := _details(record).get("lot_id"):
+        return ("lot", str(lot))
     return ("proof",)
+
+
+def _subject(record: Any) -> tuple:
+    """What a record is proof of. Only another record with the same subject can replace it."""
+    return (getattr(record, "framework_slug", None), getattr(record, "control_id", None), *_kind(record))
 
 
 def is_closing(record: Any) -> bool:
@@ -62,12 +70,12 @@ def settle(records: list[Any], today: date) -> Settled:
     """``records`` are one check's, in any order."""
     closed = {str(_details(r)[RESOLVES]): r for r in records if r.status == "complete" and _details(r).get(RESOLVES)}
     own = [r for r in records if not is_closing(r) and r.status != "superseded"]
-    still_open = [r for r in own if _id(r) not in closed and (r.status in {"open", "failed"} or _over_limit(r))]
+    still_open = [r for r in own if _id(r) not in closed and (r.status in {"open", "failed"} or over_limit(r))]
     # Closing finishes something left open. It doesn't turn a failure into proof.
     done = [
         r
         for r in own
-        if not _over_limit(r)
+        if not over_limit(r)
         and (r.status == "complete" and _id(r) not in closed or r.status == "open" and _id(r) in closed)
     ]
 
@@ -80,7 +88,8 @@ def settle(records: list[Any], today: date) -> Settled:
     def replaced(record: Any) -> bool:
         return any(
             other is not record
-            and _kind(other) == _kind(record)
+            and _id(other) not in closed
+            and _subject(other) == _subject(record)
             and (other.created_at > record.created_at or (other.due_date and other.due_date >= today))
             for other in done
         )

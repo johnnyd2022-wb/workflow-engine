@@ -234,8 +234,7 @@ def _employee_log_answers(story: list[Any], row: dict[str, Any], styles: dict[st
         return False
     entries = row.get("log_entries") or []
     if not entries:
-        story.append(Paragraph("No employee log entries have been recorded for this check yet.", styles["muted"]))
-        return True
+        return False
 
     if control_id == "staff-competency":
         # One row per person per training date, listing what they completed that day.
@@ -307,7 +306,10 @@ def _answers(story: list[Any], row: dict[str, Any], styles: dict[str, ParagraphS
     history = row.get("history") or []
     story.append(Paragraph("Recorded answers", styles["label"]))
     if _employee_log_answers(story, row, styles):
-        return
+        # The table holds the log. Whatever isn't in it, or says how an entry was closed, still has to be shown.
+        history = [event for event in history if event.get("closed") or not event.get("log_entry")]
+        if not history:
+            return
     if not history:
         story.append(Paragraph("No user response has been recorded for this check yet.", styles["muted"]))
         return

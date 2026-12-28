@@ -38,7 +38,7 @@
   <table><thead><tr><th>Control</th><th>Status</th><th>Reason</th><th>Evidence count</th></tr></thead><tbody>{% for control in report.payload.framework.controls %}<tr><td>{{ control.control_id }}</td><td>{{ control.state }}</td><td>{{ control.reason }}</td><td>{{ control.record_count }}</td></tr>{% endfor %}</tbody></table>
 
   <h2>Evidence index</h2>
-  <table><thead><tr><th>Control</th><th>Record</th><th>Status</th><th>Period / due</th><th>Evidence reference</th></tr></thead><tbody>{% for record in report.payload.records %}<tr><td>{{ record.control_id }}</td><td>{{ record.title }}</td><td>{{ record.status }}</td><td>{{ record.period_start or '' }} {{ record.period_end or '' }} {{ record.due_date or '' }}</td><td>{{ record.evidence_reference or '' }}</td></tr>{% endfor %}</tbody></table>
+  <table><thead><tr><th>Control</th><th>Record</th><th>Status</th><th>Period / due</th><th>Evidence reference</th></tr></thead><tbody>{% for record in report.payload.records %}<tr><td>{{ record.control_id }}</td><td>{{ record.title }}{% if record.closed %}<br><span class="muted">Closed {{ local_day(record.closed.at) }} by {{ record.closed.by }}: {{ record.closed.note }}</span>{% endif %}</td><td>{{ record.status }}</td><td>{{ record.period_start or '' }} {{ record.period_end or '' }} {{ record.due_date or '' }}</td><td>{{ record.evidence_reference or '' }}</td></tr>{% endfor %}</tbody></table>
 
   <footer><span class="label">Snapshot checksum</span><p class="checksum">{{ report.checksum_sha256 }}</p><p class="muted">{{ report.payload.disclaimer }}</p></footer>
 <script src="/ui/shared/actions.js"></script>

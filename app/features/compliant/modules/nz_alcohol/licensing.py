@@ -425,30 +425,29 @@ def checks(session: Session, org_id: UUID, today: date) -> list[dict]:
         session.query(ComplianceRecord)
         .filter(ComplianceRecord.org_id == org_id, ComplianceRecord.framework_slug == FRAMEWORK)
         .order_by(ComplianceRecord.created_at.desc())
-        .limit(500)
-        .all()
+        .all()  # all of them: an old record left open still counts
     )
     by_control: dict = {}
     for record in records:
         by_control.setdefault(record.control_id, []).append(record)
-    latest: dict = {}
-    for control_id, rows in by_control.items():
-        settled = settle(rows, today)
-        counted = [*settled.open, *settled.lapsed, *settled.current]
-        if counted:
-            latest[control_id] = max(counted, key=lambda record: record.created_at)
     out = []
     for control_id, description in framework["controls"]:
         derived = derived_control_state(session, org_id, control_id, today)
-        record = latest.get(control_id)
-        if derived is not None:  # the register is the proof
+        settled = settle(by_control.get(control_id, []), today)
+        # What still needs someone comes first, however good the records since look, and a problem
+        # left open shows whatever the register says.
+        group = settled.open or settled.lapsed or settled.current
+        record = max(group, key=lambda r: r.created_at, default=None)
+        if settled.open:
+            state, reason = "attention", "Open or failed record"
+        elif derived is not None:  # the register is the proof
             state, reason = derived["state"], derived["reason"]
+        elif settled.lapsed:
+            state, reason = "overdue", f"Review overdue since {record.due_date.strftime('%-d %b %Y')}"
         elif record is None:
             state, reason = "missing", "No record yet"
-        elif record.status in ("open", "failed"):
-            state, reason = "attention", "Open or failed record"
-        elif record.due_date and record.due_date < today:
-            state, reason = "overdue", f"Review overdue since {record.due_date.strftime('%-d %b %Y')}"
+        elif str(record.id) in settled.closed:  # its date was for the follow-up, which is done
+            state, reason = "current", "Current"
         elif record.due_date and record.due_date <= today + timedelta(days=CHECK_REVIEW_SOON_DAYS):
             state, reason = "due", f"Review due {record.due_date.strftime('%-d %b %Y')}"
         else:

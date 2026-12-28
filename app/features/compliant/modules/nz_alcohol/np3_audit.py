@@ -1730,7 +1730,7 @@ def build_np3_audit_rows(
             derived = [item for item in derived_evidence if item.get("control_id") == control_id]
             attestations = [
                 record
-                for record in matched
+                for record in shown
                 if getattr(record, "record_type", None) == "attestation"
                 and (getattr(record, "details", None) or {}).get("np3_guidance_version")
             ]

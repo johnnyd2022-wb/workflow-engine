@@ -468,13 +468,10 @@ def test_the_evidence_pdf_shows_how_a_certificate_was_closed(client, db):
     assert _close(client, certificate, "Ana has left the business").status_code == 201
     assert "Ana food safety certificate" in pack() and "Ana has left the business" in pack()
     # With a training table on the page as well.
-    training = {"event_date": date.today().isoformat(), "employee_name": "Bo Li", "training_topic": "cleaning"}
-    from app.features.compliant.modules.nz_alcohol.np3_audit import np3_log_template
+    from app.features.compliant.modules.nz_alcohol.np3_audit import NP3_TRAINING_CATEGORIES
 
-    asked = np3_log_template("staff-competency")["fields"]
-    options = {f["key"]: (f.get("options") or [{"value": "Noted"}])[0] for f in asked if f.get("required")}
-    fields = {k: v["value"] if isinstance(v, dict) else v[0] for k, v in options.items()} | training
-    fields["training_topic"] = options["training_topic"]["value"] if "training_topic" in options else "cleaning"
+    fields = {"event_date": date.today().isoformat(), "employee_name": "Bo Li"}
+    fields["training_topic"] = NP3_TRAINING_CATEGORIES[0][0]
     done = client.post(f"{NP3_AUDIT}/checks/staff-competency/logs", json={"fields": fields})
     assert done.status_code == 201, done.get_json()
     text = pack()

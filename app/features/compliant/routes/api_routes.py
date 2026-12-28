@@ -2,7 +2,7 @@
 
 import calendar
 import csv
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO, StringIO
 from uuid import UUID
@@ -16,6 +16,7 @@ from app.core.db.models.user import User, UserRole
 from app.core.security.permissions import requires_auth, requires_role
 from app.core.services.product_identity import output_labels
 from app.core.utils.log_action import log_action
+from app.core.utils.time import nz_date_words
 from app.features.compliant import product_images
 from app.features.compliant import record_files as record_files_module
 from app.features.compliant.models import ComplianceRecord, ComplianceReport
@@ -36,7 +37,7 @@ from app.features.compliant.modules.nz_alcohol.workflow_rules import (
 from app.features.compliant.np3_pack import pack_pdf
 from app.features.compliant.platform.workflow_rules import workflow_context
 from app.features.compliant.product_profiles import as_uuid, is_marked_not_alcohol
-from app.features.compliant.record_state import RESOLVES
+from app.features.compliant.record_state import RESOLVES, is_closing
 from app.features.compliant.routes.validation_payloads import (
     ABVRulesInput,
     AlcoholProductInput,
@@ -73,6 +74,11 @@ _SUBFEATURE_SETTINGS = (
     "np_registered_as",
 )
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _local_day(moment: str | None) -> str:
+    """The day a stored time falls on here, for a report someone reads."""
+    return nz_date_words(datetime.fromisoformat(moment)) if moment else ""
 
 
 def _csv_safe(value):
@@ -431,6 +437,8 @@ def _np3_record(record_id: str) -> ComplianceRecord | None:
     )
     if record is None or record.framework_slug not in {f"{programme}-food-control" for programme in _NP_PROGRAMMES}:
         return None
+    if is_closing(record):  # not shown as a record of its own, so a file on it would never be seen
+        return None
     is_log = bool((record.details or {}).get("np3_log_type"))
     return record if record.record_type == "attestation" or is_log else None
 
@@ -680,7 +688,9 @@ def list_records():
     if framework_slug and framework_by_slug(framework_slug) is None:
         return jsonify({"error": "Unknown framework"}), 400
     records = _service().records(_org_id(), framework_slug)
-    return jsonify({"records": _service().serialised_records(records, 200), "total_count": len(records)}), 200
+    # A closure is shown on the record it closed, so it isn't counted as another one.
+    total = sum(1 for record in records if not is_closing(record))
+    return jsonify({"records": _service().serialised_records(records, 200), "total_count": total}), 200
 
 
 @api_bp.route("/api/compliant/records/<record_id>/close", methods=["POST"])
@@ -839,7 +849,7 @@ def get_report(report_id: str):
     except InvalidInputError as exc:
         return exc.response()
     if output == "html":
-        return render_template("compliant/audit_pack.html", report=report)
+        return render_template("compliant/audit_pack.html", report=report, local_day=_local_day)
     if output == "csv":
         stream = StringIO()
         writer = csv.writer(stream)
@@ -854,9 +864,13 @@ def get_report(report_id: str):
                 "period end",
                 "due date",
                 "evidence reference",
+                "closed on",
+                "closed by",
+                "what was done",
             ]
         )
         for record in report.payload.get("records", []):
+            closed = record.get("closed") or {}
             writer.writerow(
                 [
                     report.framework_slug,
@@ -868,6 +882,9 @@ def get_report(report_id: str):
                     record.get("period_end"),
                     record.get("due_date"),
                     _csv_safe(record.get("evidence_reference")),
+                    _local_day(closed.get("at")),
+                    _csv_safe(closed.get("by")),
+                    _csv_safe(closed.get("note")),
                 ]
             )
         return Response(

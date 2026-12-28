@@ -46,7 +46,7 @@ from app.features.compliant.modules.nz_alcohol.np3_audit import (
 )
 from app.features.compliant.product_profiles import ProductProfiles
 from app.features.compliant.record_files import files_by_record
-from app.features.compliant.record_state import RESOLVES, closing, is_closing, settle
+from app.features.compliant.record_state import RESOLVES, Settled, closing, is_closing, over_limit, settle
 from app.features.crm.models.product_mapping import ProductMapping
 
 
@@ -117,6 +117,20 @@ def serialise_record(record: ComplianceRecord) -> dict[str, Any]:
             "created_at": record.created_at,
         }
     )
+
+
+def declared_litres(settled: Settled, records: list[ComplianceRecord]) -> Any:
+    """The litres last declared to Customs, from one check's records.
+
+    A completed declaration always comes before one that was left open or failed and then closed: closing says what was
+    done about that record, not that its figure was accepted. With only closed ones, the newest is still compared, so
+    closing never hides a difference.
+    """
+    declarations = [r for r in records if (r.details or {}).get("declared_litres_of_alcohol") is not None]
+    standing = [r for r in declarations if r in settled.current and str(r.id) not in settled.closed]
+    closed = [r for r in declarations if str(r.id) in settled.closed]
+    newest = max(standing or closed, key=lambda r: r.created_at, default=None)
+    return newest.details["declared_litres_of_alcohol"] if newest else None
 
 
 def calculate_customs_reconciliation(
@@ -340,8 +354,8 @@ class ComplianceService:
             },
         )
 
-    def serialised_records(self, records: list[ComplianceRecord], limit: int) -> list[dict[str, Any]]:
-        """The newest ``limit``, each with how it was closed, or whether it still can be."""
+    def serialised_records(self, records: list[ComplianceRecord], limit: int | None) -> list[dict[str, Any]]:
+        """The newest ``limit`` (``None``: all), each with how it was closed, or whether it still can be."""
         by_check: dict[tuple, list[ComplianceRecord]] = {}
         for record in records:
             by_check.setdefault((record.framework_slug, record.control_id), []).append(record)
@@ -653,7 +667,8 @@ class ComplianceService:
         records: list[ComplianceRecord],
         reconciliation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        relevant = [record for record in records if record.control_id == control_id]
+        # Programmes share control ids, and one's proof says nothing about another's.
+        relevant = [r for r in records if r.framework_slug == framework["slug"] and r.control_id == control_id]
         today = date.today()
         settled = settle(relevant, today)
         relevant = [record for record in relevant if not is_closing(record)]
@@ -661,7 +676,7 @@ class ComplianceService:
         overdue = next(
             (record for record in (*settled.open, *settled.lapsed) if record.due_date and record.due_date < today), None
         )
-        breached = next((record for record in settled.open if record is not failed), None)
+        breached = next((record for record in settled.open if over_limit(record)), None)
         if failed or overdue or breached:
             reason = "Open or failed record"
             if overdue:
@@ -714,14 +729,7 @@ class ComplianceService:
                     "reason": "Live Customs calculation has unprofiled or unsupported movements",
                     "record_count": len(relevant),
                 }
-            declared_raw = next(
-                (
-                    record.details["declared_litres_of_alcohol"]
-                    for record in relevant
-                    if isinstance(record.details, dict) and record.details.get("declared_litres_of_alcohol") is not None
-                ),
-                None,
-            )
+            declared_raw = declared_litres(settled, relevant)
             if declared_raw is not None:
                 try:
                     declared = Decimal(str(declared_raw))
@@ -1077,14 +1085,15 @@ class ComplianceService:
         applies_to = framework.get("applies_to", "all_alcohol")
         if not framework_applies(applies_to, profile.settings, profile.trade_waste_consent_reference):
             raise ValueError("Framework is not applicable to this organisation's current profile")
-        records = self.records(org_id, framework_slug)
-        if period_start or period_end:
-            records = [
-                record
-                for record in records
-                if (not period_start or not record.period_end or record.period_end >= period_start)
-                and (not period_end or not record.period_start or record.period_start <= period_end)
-            ]
+        # How a record was closed comes with that record, whatever period the pack covers.
+        records = self.serialised_records(self.records(org_id, framework_slug), None)
+        start, end = _iso(period_start), _iso(period_end)
+        records = [
+            record
+            for record in records
+            if (not start or not record["period_end"] or record["period_end"] >= start)
+            and (not end or not record["period_start"] or record["period_start"] <= end)
+        ]
         # Computed once and reused below: evaluate() and data_coverage() would otherwise
         # each re-run the same org-wide movement scan and records query.
         all_records = self.records(org_id)
@@ -1115,7 +1124,7 @@ class ComplianceService:
                     "customs_reconciliation": reconciliation,
                     "data_coverage": self.data_coverage(org_id, reconciliation=reconciliation, records=all_records),
                 },
-                "records": [serialise_record(record) for record in records],
+                "records": records,
                 "disclaimer": "This pack presents recorded evidence and derived operational checks; it is not a certification of legal compliance.",
             }
         )
