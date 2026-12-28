@@ -143,6 +143,8 @@ class ResolveStockInput(JsonInput):
     reasons: Annotated[list[StocktakeReason], Field(min_length=1, max_length=100)]
     # The wastage the person was shown and said was a separate loss.
     different_wastage_ids: Annotated[list[UUID], Field(max_length=1000)] = []
+    # Which count of the line these answers are for (the line's own ``count_ref``).
+    count_ref: Annotated[str, StringConstraints(max_length=20)] | None = None
 
 
 class WastageSinceCountError(ValueError):
@@ -623,6 +625,11 @@ def can_count(count: Stocktake, line: StocktakeLine) -> bool:
     return line.status == "investigating" or (line.status == "open" and line.counted_quantity is not None)
 
 
+def count_ref(line: StocktakeLine) -> str | None:
+    """Names this count of the line, so that an answer given for one count is never used for another."""
+    return None if line.counted_after_seq is None else str(line.counted_after_seq)
+
+
 def _wastage_since_counted(session, count: Stocktake, line: StocktakeLine) -> list[InventoryWastage]:
     """Wastage recorded on this line's lot after it was counted. The lot must be locked, as above.
 
@@ -808,16 +815,30 @@ def _parse_parts(line: StocktakeLine, parts: list[dict], variance: Decimal) -> l
 
 
 def resolve_line(
-    session, org_id: UUID, line: StocktakeLine, parts: list[dict], user_id, today: date, different_wastage_ids=()
+    session,
+    org_id: UUID,
+    line: StocktakeLine,
+    parts: list[dict],
+    user_id,
+    today: date,
+    different_wastage_ids=(),
+    seen: dict | None = None,
 ) -> list:
     """Apply one or more reasons that together explain the line's difference.
 
     Raises ``WastageSinceCountError`` when a shortage's lot had wastage recorded after the count, unless every such
     record is in ``different_wastage_ids``. Holding the line open changes no stock, so it never asks.
+    ``seen`` is ``{"count_ref": …}``, the count the answers were given for: if the line was counted again since,
+    nothing is saved, even when the difference is the same size.
     """
     count, line = _lock_line(session, org_id, line)
     if line.counted_quantity is None:
         raise ValueError("Record the count first")
+    if (seen or different_wastage_ids) and (seen or {}).get("count_ref") != count_ref(line):
+        raise ValueError(
+            "This line was counted again after you opened it, so your answer wasn't used. Reload the page to see the "
+            "new count"
+        )
     if line.status != "open":
         raise ValueError("This line has nothing left to resolve")
     variance = _d(line.counted_quantity) - _d(line.expected_quantity)
@@ -1109,6 +1130,7 @@ def serialise(session, stocktake: Stocktake, only_sites=None) -> dict:
                 "variance_measure": m["measure"] if counted and variance else None,
                 "variance_cost": m["cost"] if counted and variance else None,
                 "status": line.status,
+                "count_ref": count_ref(line) if counted else None,
                 "investigate_until": line.investigate_until.isoformat() if line.investigate_until else None,
                 "resolutions": resolutions.get(line.id, []),
             }
@@ -1721,6 +1743,7 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
             g.current_user.id,
             date.today(),
             data.different_wastage_ids,
+            data.model_dump(include={"count_ref"}, exclude_unset=True),
         )
         db_session.commit()
     except WastageSinceCountError as e:
