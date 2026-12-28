@@ -117,8 +117,8 @@ turns, so a deploy never changes the login of the site that is running. `scripts
 3. signs in with the new image and checks every permission (`workflow admin-db-role check`), then starts the
    new site beside the old one to see that it answers;
 4. swaps them. If the new site doesn't answer, or the script is stopped, it starts the old one again;
-5. removes the old site and switches its login off: no sign-in, no password, no permissions
-   (`workflow admin-db-role retire`). Only then does it report success.
+5. renames the old site to `-discarded`, switches its login off (no sign-in, no password, no permissions:
+   `workflow admin-db-role retire`) and removes it. Only then does it report success.
 
 The site checks its login again as it starts, and in test and production it won't serve pages on any
 other. An app deploy doesn't change these logins, so when a migration recreates a table on the list, deploy
@@ -139,7 +139,8 @@ site is up.
   wider permissions than it should, so don't leave it.
 
 If the script can't run at all and staff have no site, put the old one back by hand (production names; on
-test they start `workflow-engine-admin-test`). It works only while `workflow-engine-admin-previous` exists:
+test they start `workflow-engine-admin-test`). It works only while `workflow-engine-admin-previous` exists. Never
+start a `-discarded` one: its login is off, so staff couldn't use it.
 
 ```bash
 docker ps -a --filter name=workflow-engine-admin      # is there a -previous container?

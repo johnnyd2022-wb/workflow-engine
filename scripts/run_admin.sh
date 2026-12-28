@@ -23,10 +23,10 @@
 #   1. as the database owner, set up the one the running site is NOT using;
 #   2. check it from the new image, and start the new site beside the old one to see that it works;
 #   3. swap them. If the new site fails here, or this script is stopped, the old one is started again;
-#   4. once the new site answers, remove the old one and switch its login off.
+#   4. once the new site answers, set the old one aside for good, switch its login off and remove it.
 #
 # The running site's login is never touched before step 4, so a deploy that fails or is stopped leaves it
-# working. If the script is killed outright (or the machine restarts), run it again: it first puts the old
+# working. A container named -previous can always be started again. One named -discarded can't: its login is off. If the script is killed outright (or the machine restarts), run it again: it first puts the old
 # site back, or finishes step 4. The site itself never gets the owner's password.
 #
 # Secrets come from KeePassXC, never from a file. Each site gets its database password, its
@@ -112,29 +112,44 @@ export APP_VERSION="$(git rev-parse --short "$source_sha")"
 # Fixed names, so that a run can find what a killed one left behind.
 CANDIDATE="$CONTAINER-candidate"
 PREVIOUS="$CONTAINER-previous"
+DISCARDED="$CONTAINER-discarded"
 
-# Docker failing to answer is not "no such container": guessing could change the running site's own login.
+# Docker failing to answer is not "no such container", or "not running": guessing could remove a working site or
+# change its login.
+no_answer() { echo "Docker isn't answering, so this deploy stopped. Any running admin site was left as it is." >&2; exit 1; }
+
 exists() {
     local found
-    found="$(docker ps -aqf "name=^$1\$")" || { echo "Docker isn't answering, so this deploy stopped. Any running admin site was left as it is." >&2; exit 1; }
+    found="$(docker ps -aqf "name=^$1\$")" || no_answer
     [ -n "$found" ]
 }
 
 site_answers() {
+    local running
     for _ in $(seq 1 "${DEPLOY_HEALTH_ATTEMPTS:-60}"); do
-        [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] || return 1
-        ! curl --max-time 5 -kfs "https://127.0.0.1:${HOST_PORT}/healthcheck" >/dev/null 2>&1 || return 0
+        if running="$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)"; then
+            [ "$running" = true ] || return 1
+            ! curl --max-time 5 -kfs "https://127.0.0.1:${HOST_PORT}/healthcheck" >/dev/null 2>&1 || return 0
+        fi
         sleep 2
     done
+    [ -n "$running" ] || no_answer
     return 1
 }
 
 # The previous container exists only while a deploy is swapping the sites, so finding one means the last run was
 # killed there. Before anything else, get back to one working site.
 if exists "$CANDIDATE"; then docker rm -f "$CANDIDATE" >/dev/null; fi
+# Its login is, or was about to be, switched off, so it is never started again.
+if exists "$DISCARDED"; then
+    docker rm -f "$DISCARDED" >/dev/null || {
+        echo "The old container $DISCARDED can't be removed, so this deploy stopped. Any running admin site was left as it is." >&2
+        exit 1
+    }
+fi
 if exists "$PREVIOUS"; then
     echo "== The last deploy was cut off"
-    if site_answers; then
+    if exists "$CONTAINER" && site_answers; then
         echo "Its new site works. Removing the one it replaced."
         docker rm -f "$PREVIOUS" >/dev/null
     else
@@ -188,9 +203,13 @@ deploy_app
 echo "== Switch the old login off"
 # The new site is live. Finish even if someone presses Ctrl-C: stopping here would leave the old login usable.
 trap '' INT TERM
-unfinished=0
 if [ "$old_moved" = 1 ]; then
-    if docker rm -f "$PREVIOUS" >/dev/null; then echo "Removed $PREVIOUS."; else unfinished=1; fi
+    # Renamed before its login goes: while it is called -previous, this script or a person may start it again.
+    docker rename "$PREVIOUS" "$DISCARDED" || {
+        echo "The new admin site is up, but the old container $PREVIOUS could not be set aside, so its database login" >&2
+        echo "$OLD_LOGIN is still on and may have wider permissions than it should. Run this script again." >&2
+        exit 1
+    }
 fi
 POSTGRES_PASSWORD="$owner_password" docker run --rm --network "$NETWORK" "${RUN_ARGS[@]}" -e POSTGRES_PASSWORD "$IMAGE" \
     uv run workflow admin-db-role retire --role "$OLD_LOGIN" || {
@@ -198,8 +217,11 @@ POSTGRES_PASSWORD="$owner_password" docker run --rm --network "$NETWORK" "${RUN_
     echo "have wider permissions than it should. Fix what the message above names and run this script again." >&2
     exit 1
 }
-[ "$unfinished" = 0 ] || {
-    echo "The new admin site is up, but the old container $PREVIOUS could not be removed. Run this script again." >&2
-    exit 1
-}
+if [ "$old_moved" = 1 ]; then
+    docker rm -f "$DISCARDED" >/dev/null || {
+        echo "The new admin site is up, but the old container $DISCARDED could not be removed. Run this script again." >&2
+        exit 1
+    }
+    echo "Removed the old container."
+fi
 echo "The $TARGET admin site is public at $PUBLIC_URL and signs in to the database as $LOGIN."

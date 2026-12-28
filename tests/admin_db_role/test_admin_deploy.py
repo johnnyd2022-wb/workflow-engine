@@ -82,8 +82,8 @@ elif command == "docker":
         out = "id" if name.removeprefix("name=^").removesuffix("$") in containers else ""
     elif op == "container" or op == "inspect":
         box = containers.get(name)
-        rc = int(box is None)
-        if box and "-f" in a:
+        rc = int(box is None or (s["no_state"] and "BIZE_DB_USER" not in a[-2]))
+        if not rc and "-f" in a:
             out = box["login"] if "BIZE_DB_USER" in a[a.index("-f") + 1] else str(box["running"]).lower()
     elif op == "exec":
         rc = int(not works(a[1]))
@@ -193,10 +193,10 @@ class Deploy:
         self.owner(widen)
         return {SITE: {"running": True, "image": "old", "login": OLD, "password": self.password}}
 
-    def run(self, containers=None, *, stop=None, fail=None, broken=None, password=None):
+    def run(self, containers=None, *, stop=None, fail=None, broken=None, password=None, no_state=False):
         containers = self.containers if containers is None else containers
         port = SITE if SITE in containers else None
-        self.write(calls=[], containers=containers, port=port, stop=stop, fail=fail, broken=broken)
+        self.write(calls=[], containers=containers, port=port, stop=stop, fail=fail, broken=broken, no_state=no_state)
         env = {
             **os.environ,
             "HOME": str(self.home),
@@ -352,6 +352,48 @@ def test_stopping_the_deploy_at_any_step_leaves_a_working_site(deploy, when):
         deploy.assert_finished(deploy.containers[SITE]["login"])
     # Once the new site is live a signal can't stop the last steps; one that fails is reported instead.
     assert finished or when == "before"
+
+
+def test_an_old_container_that_cannot_be_removed_never_takes_the_working_site_down(deploy):
+    """Its login is off, so putting it back would lock staff out. The retry meets another Docker failure while it
+    looks at what is there and then can't finish, and staff keep a site that works through all of it."""
+    assert deploy.run(deploy.old_site()) == 0, deploy.output
+    removal = max(i for i, call in enumerate(deploy.calls) if call[:3] == ["docker", "rm", "-f"])
+    # The steps that decide what to do with what is there. A failure after them is a failed deploy like any other.
+    recovery = next(i for i, call in enumerate(deploy.calls) if "apply" in call)
+    for step in range(recovery + 1):
+        assert deploy.run(deploy.old_site(), stop=[removal, "fails"]) != 0
+        assert "could not be removed" in deploy.output and deploy.site_works()
+        assert deploy.usable_logins() == [NEW]
+        assert deploy.run(stop=[step, "fails"], fail="check") != 0
+        assert deploy.site_works(), (step, deploy.output)
+    # And once Docker is well again, a rerun finishes.
+    assert deploy.run() == 0, deploy.output
+    deploy.assert_finished(deploy.containers[SITE]["login"])
+
+
+def test_an_old_container_that_cannot_be_set_aside_keeps_its_login(deploy):
+    """It still has the name a person or the next run would start again."""
+    assert deploy.run(deploy.old_site()) == 0, deploy.output
+    aside = max(i for i, call in enumerate(deploy.calls) if call[:2] == ["docker", "rename"])
+    assert deploy.run(deploy.old_site(), stop=[aside, "fails"]) != 0
+    assert "could not be set aside" in deploy.output and deploy.site_works()
+    assert sorted(deploy.usable_logins()) == sorted(ROLES)
+    assert deploy.run() == 0, deploy.output
+    deploy.assert_finished(deploy.containers[SITE]["login"])
+
+
+def test_a_lookup_that_fails_does_not_mean_the_new_site_is_down(deploy):
+    """Killed after the swap, so both containers are there. Every state lookup in the next run fails."""
+    assert deploy.run(deploy.old_site()) == 0, deploy.output
+    live = max(i for i, call in enumerate(deploy.calls) if call[0] == "curl")
+    deploy.run(deploy.old_site(), stop=[live, "after", signal.SIGKILL])
+    both = deploy.containers
+    assert set(both) == {SITE, f"{SITE}-previous"} and deploy.site_works()
+    assert deploy.run(no_state=True) != 0
+    assert "Docker isn't answering" in deploy.output and deploy.containers == both
+    assert deploy.run() == 0, deploy.output
+    deploy.assert_finished(deploy.containers[SITE]["login"])
 
 
 def test_after_a_kill_at_any_step_the_next_run_brings_a_working_site_back_even_if_it_fails(deploy):
