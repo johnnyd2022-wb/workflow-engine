@@ -83,7 +83,6 @@
     var message = el('p', 'core2-suppliers-form__error');
     message.setAttribute('role', 'alert');
     message.hidden = true;
-    body.appendChild(message);
 
     var footer = el('div', 'core2-health-sheet__footer');
     var cancel = el('button', 'btn btn-secondary', 'Cancel');
@@ -92,7 +91,7 @@
     var save = el('button', 'btn btn-primary', editing ? 'Save changes' : 'Add supplier');
     save.type = 'submit';
     footer.append(cancel, save);
-    form.append(body, footer);
+    form.append(body, message, footer);  // outside the scrolling part, so it is always on screen
 
     form.addEventListener('submit', async function (event) {
       event.preventDefault();

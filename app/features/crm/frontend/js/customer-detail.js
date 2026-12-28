@@ -589,6 +589,7 @@ function crmCustomerDetail(contactId) {
         if (idx !== -1) this.tasks[idx] = task;
         this.closeTaskEditModal();
       } catch (e) {
+        Object.assign(this.editingTask || {}, window.BizeEdits.now(e));
         this.taskEditError = window.BizeEdits.refused(e, this.taskEditShown) || e.message || 'Failed to save task.';
       } finally {
         this.savingTaskEdit = false;

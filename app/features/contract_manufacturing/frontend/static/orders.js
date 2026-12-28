@@ -65,7 +65,7 @@
           window.location.assign('/core/contracts/' + encodeURIComponent(saved.order.id));
         } else window.location.reload();
       } catch (error) {
-        showError((shown && window.BizeEdits.refused(error, shown)) || error.message);
+        showError((shown && window.BizeEdits.refused(error, shown, 'reload the page')) || error.message);
         button.disabled = false;
       }
     });

@@ -693,6 +693,7 @@ function crmTasks() {
         this.tasks.unshift(task);
         this.closeDrawer();
       } catch (e) {
+        Object.assign(this.editingTask || {}, window.BizeEdits.now(e));
         this.drawerError = window.BizeEdits.refused(e, this.drawerShown) || e.message || 'Failed to save task.';
       } finally {
         this.savingTask = false;
