@@ -4,6 +4,8 @@
 Input CSV (from web research) must have a name column ("Store Name" or "Bar Name"),
 "Address", "Priority" (High/Medium/Low), "Suburb", and either "Phone" or "Phone Number".
 "Source Note" is optional but strongly recommended for spot-checking.
+UTF-8, with or without the byte-order mark Excel's "CSV UTF-8" adds. A file with a required
+column missing, or in another encoding, is refused (exit 2) and nothing is written.
 
 Output CSV matches the fixed 15-column call-list template used for every sheet this
 skill publishes, sorted High -> Medium -> Low, then Suburb, then name, and deduped on
@@ -43,6 +45,12 @@ def first_present(row, keys):
     return ""
 
 
+def missing_columns(headers):
+    """The required columns this file lacks, in the order the docstring lists them."""
+    required = [NAME_KEYS, ["Address"], ["Priority"], ["Suburb"], PHONE_KEYS]
+    return [" or ".join(names) for names in required if not set(names) & set(headers)]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("raw_csv")
@@ -51,9 +59,16 @@ def main():
     ap.add_argument("--source-default", default="Directory/List", help="Value for the Source column (lead-gen channel, not the research note)")
     args = ap.parse_args()
 
-    with open(args.raw_csv, newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        raw_rows = [r for r in reader if first_present(r, NAME_KEYS)]
+    # utf-8-sig drops a leading byte-order mark. Left on, it joins the first heading and every row looks nameless.
+    try:
+        with open(args.raw_csv, newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f, restval="")
+            if missing := missing_columns(reader.fieldnames or []):
+                ap.error(f"{args.raw_csv} has no column for: {', '.join(missing)}. Found: {reader.fieldnames or 'nothing'}")
+            all_rows = list(reader)
+    except UnicodeDecodeError:
+        ap.error(f"{args.raw_csv} is not UTF-8. Save it as UTF-8 CSV and try again.")
+    raw_rows = [r for r in all_rows if first_present(r, NAME_KEYS)]
 
     seen = set()
     rows = []
@@ -107,6 +122,8 @@ def main():
         ])
 
     print(f"rows_written={len(rows)} duplicates_dropped={dupes}", file=sys.stderr)
+    if unnamed := len(all_rows) - len(raw_rows):
+        print(f"rows_without_a_name_dropped={unnamed}", file=sys.stderr)
     print(f"priority_breakdown={dict(priority_counts)}", file=sys.stderr)
     if blank_phone:
         print(f"blank_phone_count={len(blank_phone)}", file=sys.stderr)
