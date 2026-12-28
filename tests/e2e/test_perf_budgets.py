@@ -333,7 +333,9 @@ def test_api_perf_budget(perf_instrumentation, logged_in_page, entry):
     page = logged_in_page
     route, method, body = entry["route"], entry["method"], entry["body"]
     headers = csrf_headers(page) if method != "GET" else None
-    start = REGISTRY.count(method, route)
+    # The server records request.path without the query string. Keep the full URL for budgets.
+    path = route.partition("?")[0]
+    start = REGISTRY.count(method, path)
     for _ in range(WARMUP + API_SAMPLES):
         if method == "GET":
             resp = page.request.get(route)
@@ -344,7 +346,7 @@ def test_api_perf_budget(perf_instrumentation, logged_in_page, entry):
                 f"{route} returned {resp.status} — not measurable as the logged-in user; "
                 "route correctness belongs to the main E2E suite, not the perf tier"
             )
-    samples = REGISTRY.since(method, route, start)[WARMUP:]
+    samples = REGISTRY.since(method, path, start)[WARMUP:]
     assert samples, f"no server-side samples recorded for {route} — instrumentation is broken"
     _evaluate(
         route,

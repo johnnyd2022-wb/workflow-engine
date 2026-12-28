@@ -163,7 +163,7 @@ def test_core_detail_tabs_reload_after_boosted_return(logged_in_page, tab, loade
     _wait(page)
 
     for visit in (1, 2):
-        page.locator('a.nav-link[href="/core"]').click()
+        page.locator('a[data-section-tab="overview"][href="/core"]').click()
         page.wait_for_selector(f'[data-core2-tab-panel="{tab}"]', state="attached")
         # This visit's scripts have run once its overview is asked for. Until then setCore2MainTab is still
         # the last visit's, and it would open the panel without loading it.
@@ -234,7 +234,7 @@ def test_core_hub_stays_interactive_after_boosted_navigation_back(logged_in_page
     calls = _core_api_calls(page)
 
     for i in range(3):
-        page.locator('a.nav-link[href="/core"]').click()
+        page.locator('a[data-section-tab="overview"][href="/core"]').click()
         page.wait_for_selector('[data-core2-tab-panel="inventory"]', state="attached")
         # The hub's scripts run when the swap settles, a moment after its markup appears.
         for _ in range(100):
