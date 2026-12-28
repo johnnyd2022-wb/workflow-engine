@@ -302,6 +302,14 @@ def test_settings_still_opens_when_the_answer_or_the_shared_script_is_from_befor
     browser, app_url, excise_org
 ):
     """Codex on !1083: during a deploy, today's page script can meet yesterday's answer or a cached common script."""
+    # There has to be a history, or there is nothing for the old script to fail on.
+    page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready=".customs-product")
+    product = page.locator(".customs-product", has_text=GIN)
+    product.locator("[name=pack_volume_ml]").fill("750")
+    product.get_by_role("button", name="Save").click()
+    expect(product.locator("[data-setup-history]")).to_be_visible()
+    page.context.close()
+
     for old in ("answer", "script"):
         page = _open(browser, app_url, excise_org)
         if old == "answer":

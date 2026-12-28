@@ -12,12 +12,13 @@ from uuid import uuid4
 import pytest
 
 from app.core.db import SessionLocal
+from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.user import UserRole
 from app.features.compliant import product_setup_history as history
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.modules.nz_alcohol import excise
-from app.features.compliant.product_setup_history import EVENT
+from app.features.compliant.product_setup_history import ACTION
 from app.features.tastings.services import tasting_service
 from tests.factories import UserFactory
 from tests.org_purge import purge_orgs
@@ -35,11 +36,9 @@ def _said(row):
     return [change["changes"] for change in row["history"]]
 
 
-def _events(gin):  # noqa: F811
+def _kept(gin):  # noqa: F811
     gin["db"].rollback()
-    return (
-        gin["db"].query(EntityEvent).filter_by(org_id=gin["org"].id, event_type=EVENT).order_by(EntityEvent.seq).all()
-    )
+    return gin["db"].query(AuditLog).filter_by(org_id=gin["org"].id, action=ACTION).order_by(AuditLog.timestamp).all()
 
 
 @pytest.fixture
@@ -58,15 +57,15 @@ def test_each_change_is_kept_with_who_when_and_both_values(gin):  # noqa: F811
         ["Pack size changed from 700 mL to 750 mL", "ABV fallback changed from 40% to 42.5%"],
     ]
     assert all(change["by"] and change["at"] for change in row["history"][:3])
-    last = _events(gin)[-1]
-    assert last.actor_id is not None and last.actor_type == "user"
-    assert last.diff == {"excise_category": {"before": "", "after": "gin"}}
+    last = _kept(gin)[-1]
+    assert last.user_id is not None
+    assert last.meta_data["diff"] == {"excise_category": {"before": "", "after": "gin"}}
 
 
 def test_saving_the_same_values_records_nothing(gin):  # noqa: F811
-    before = len(_events(gin))
+    before = len(_kept(gin))
     assert gin["save"](gin["row"](), pack_volume_ml="700.00", abv_fallback="40.0").status_code == 200
-    assert len(_events(gin)) == before
+    assert len(_kept(gin)) == before
 
 
 def test_marking_and_unmarking_not_alcohol_is_kept(gin):  # noqa: F811
@@ -98,7 +97,7 @@ def test_what_it_was_before_is_what_was_saved_not_what_this_session_last_read(gi
 
 def test_a_record_stands_or_falls_with_its_change_through_savepoints(gin, profile):  # noqa: F811
     """Codex on !1083: a savepoint undone after the change must take only its own change's record with it."""
-    db, already = gin["db"], len(_events(gin))
+    db, already = gin["db"], len(_kept(gin))
 
     def save(strength):
         before = history.values(profile)
@@ -111,19 +110,21 @@ def test_a_record_stands_or_falls_with_its_change_through_savepoints(gin, profil
         save(50)
     undone.rollback()
     db.commit()
-    assert [event.diff["abv_percent"] for event in _events(gin)[already:]] == [{"before": "40", "after": "45"}]
+    assert [event.meta_data["diff"]["abv_percent"] for event in _kept(gin)[already:]] == [
+        {"before": "40", "after": "45"}
+    ]
     assert gin["row"]()["abv_fallback"] == "45"
 
     save(60)
     db.close()  # without a commit; the session is used again
     db.commit()
-    assert len(_events(gin)) == already + 1
+    assert len(_kept(gin)) == already + 1
 
 
 def test_a_save_that_is_refused_records_nothing_and_a_lost_record_saves_nothing(gin, monkeypatch):  # noqa: F811
-    before, page = len(_events(gin)), gin["row"]()
+    before, page = len(_kept(gin)), gin["row"]()
     assert gin["save"]({**page, "pack_volume_ml": "1000"}, pack_volume_ml="750").status_code == 409
-    assert len(_events(gin)) == before
+    assert len(_kept(gin)) == before
 
     def fails(*_args, **_kwargs):
         raise RuntimeError("the event could not be written")
@@ -142,7 +143,7 @@ def test_the_older_create_form_records_the_kind_of_drink_too(gin):  # noqa: F811
     body = {"output_id": str(output), "product_type": "beer", "abv_percent": "5"}
     made = gin["client"].post("/api/compliant/alcohol-products", json=body)
     assert made.status_code == 201, made.get_json()
-    assert _events(gin)[-1].diff == {
+    assert _kept(gin)[-1].meta_data["diff"] == {
         "product_type": {"before": "", "after": "beer"},
         "abv_percent": {"before": "", "after": "5"},
     }
@@ -302,10 +303,18 @@ def test_the_entry_being_prepared_says_what_changed_and_a_lodged_one_never_does(
     assert after["entry"]["lines"] == entry["entry"]["lines"]
 
 
-def test_the_history_is_in_no_activity_feed(gin):  # noqa: F811
-    from app.features.activity_log.services.event_visibility import Viewer, visible_to
+def test_no_version_of_the_app_can_show_it_in_an_activity_feed(gin):  # noqa: F811
+    """Codex on !1083: after a rollback, the version before this showed each change, and who made it, to Sales on Home.
+    It shows every kind of event it doesn't know, so there must be no event at all."""
 
-    gin["save"](gin["row"](), pack_volume_ml="750")
-    everything = Viewer(sales=True, people=True, production=True, inventory=True)
-    query = gin["db"].query(EntityEvent).filter(EntityEvent.org_id == gin["org"].id, EntityEvent.event_type == EVENT)
-    assert query.count() and query.filter(*visible_to(everything)).count() == 0
+    def events():
+        gin["db"].rollback()
+        return gin["db"].query(EntityEvent).filter(EntityEvent.org_id == gin["org"].id).count()
+
+    before, already = events(), len(_kept(gin))
+    gin["save"](gin["row"](), pack_volume_ml="750", abv_fallback="", tariff_item="")
+    body = {"output_id": str(gin["harbour"])}
+    assert gin["client"].put(MARK_API, json={**body, "not_alcohol": True}).status_code == 200
+    assert gin["client"].put(MARK_API, json={**body, "not_alcohol": False}).status_code == 200
+    assert events() == before
+    assert len(_kept(gin)) == already + 3

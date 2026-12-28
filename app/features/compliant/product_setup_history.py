@@ -1,7 +1,9 @@
 """Who changed a product's Customs setup, when, and from what to what (WB EXCISE-SETUP-NO-HISTORY).
 
 The setup works out the duty on every bottle, so an auditor can ask why a figure moved. Each change is an
-``excise_setup.changed`` event, saved in the same transaction as the change: neither exists without the other.
+``excise_setup.changed`` row in ``audit_logs``, saved in the same transaction as the change: neither exists without
+the other. It isn't an ``entity_events`` row, because those feed Home and the activity log, and a version of the app
+from before this existed shows every kind of event it doesn't know to people who can't open the Customs pages.
 
 Whoever writes a setup records it, holding the setup's row: ``values`` before the change and ``record_change`` after,
 or ``record`` for the "Not alcohol" mark, which has its own table. ``tests/test_excise_setup_history.py`` fails if a
@@ -17,13 +19,16 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from flask import g, has_request_context
 from sqlalchemy import func
 from sqlalchemy.orm import Session, scoped_session
 
+from app.core.db.models.audit_log import AuditLog
+from app.core.db.models.user import User
 from app.core.utils.seen_edits import plain
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 
-EVENT = "excise_setup.changed"
+ACTION = "excise_setup.changed"
 ENTITY = "excise_setup"
 # Being linked and in use is what having a setup means, so neither is a change when the setup is first saved.
 _IMPLIED = ("is_active", "output_id")
@@ -61,12 +66,10 @@ def record(
     session: Session | scoped_session, org_id: UUID, key: UUID, diff: dict[str, dict], user_id: UUID | None = None
 ) -> None:
     """Write one change. ``key`` is the product: its output's id, or its setup's own id until it is linked."""
-    from flask import has_request_context
-
-    from app.core.backend.event_writer import EventWriter
-
-    EventWriter(session, org_id).emit(
-        EVENT, ENTITY, key, {}, diff, actor_id=user_id, actor_type="user" if has_request_context() else "system"
+    if user_id is None and has_request_context():
+        user_id = getattr(g.get("current_user"), "id", None)
+    session.add(
+        AuditLog(org_id=org_id, user_id=user_id, action=ACTION, entity=ENTITY, entity_id=key, meta_data={"diff": diff})
     )
 
 
@@ -94,22 +97,18 @@ def _words(column: str, before: Any, after: Any) -> str:
 
 def changes(session: Session | scoped_session, org_id: UUID, *, since: datetime | None = None) -> dict[UUID, list]:
     """``{product key: [{"at", "by", "changes"}, …]}``, newest first. ``by`` is None for something no person did."""
-    from app.core.db.models.entity_event import EntityEvent
-    from app.core.db.models.user import User
-
     name = func.nullif(func.trim(func.concat_ws(" ", User.first_name, User.last_name)), "")
     rows = (
-        session.query(EntityEvent, func.coalesce(name, User.email, EntityEvent.actor_label))
-        .outerjoin(User, User.id == EntityEvent.actor_id)
-        .filter(EntityEvent.org_id == org_id, EntityEvent.event_type == EVENT)
-        .order_by(EntityEvent.seq.desc())
+        session.query(AuditLog, func.coalesce(name, User.email))
+        .outerjoin(User, User.id == AuditLog.user_id)
+        .filter(AuditLog.org_id == org_id, AuditLog.action == ACTION)
+        .order_by(AuditLog.timestamp.desc())
     )
     if since is not None:
-        rows = rows.filter(EntityEvent.created_at >= since)
+        rows = rows.filter(AuditLog.timestamp >= since)
     found = defaultdict(list)
-    for change, who in rows:
-        by = who or ("someone who has left" if change.actor_type == "user" else None)
-        diff = change.diff or {}
+    for change, by in rows:
+        diff = change.meta_data["diff"]
         said = [_words(c, diff[c]["before"], diff[c]["after"]) for c in (*RECORDED, "not_alcohol") if c in diff]
-        found[change.entity_id].append({"at": change.created_at.isoformat(), "by": by, "changes": said})
+        found[change.entity_id].append({"at": change.timestamp.isoformat(), "by": by, "changes": said})
     return dict(found)
