@@ -104,10 +104,11 @@ production's own volume is an operator's decision, like any production restore.
 
 ## Restoring for real, onto a new server
 
-The staff admin site signs in as its own role, `workflow_admin` (`app/admin_site/db_role.py`). A role
+The staff admin site signs in as a role of its own, `workflow_admin` or `workflow_admin_2` in turn
+(`app/admin_site/db_role.py`). A role
 belongs to the Postgres server, not to the database, so a backup holds that role's permissions but not
 the role. On a new server, a restore that includes permissions stops with
-`role "workflow_admin" does not exist`. So:
+`role "workflow_admin" does not exist` (or `workflow_admin_2`). So:
 
 1. Restore **without permissions**, as the rehearsal and `scripts/prod_backup.sh` do:
 

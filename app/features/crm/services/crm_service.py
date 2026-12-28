@@ -815,6 +815,7 @@ class CRMService:
         if not task:
             self._log_access_denied(org_id=org_id, ref_kind="task_id", ref_id=task_id)
             return None
+        self.task_repo.refuse_tasting(task)  # before a stale edit is told what the task holds now
 
         if "task_type" in data and (
             not isinstance(data["task_type"], str) or data["task_type"] not in {"general", "call", "email"}

@@ -258,6 +258,58 @@ def test_a_contract_line_edit_must_say_what_both_quantity_and_unit_showed(world)
     assert answer.status_code == 400 and "both quantity and unit" in str(answer.get_json())
 
 
+CCA_PAIR = ("duty_responsibility", "customer_cca_reference")
+
+
+@pytest.mark.parametrize(
+    "theirs, mine, now, version",
+    [
+        (
+            {"customer_cca_reference": "CCA-B"},
+            {"duty_responsibility": "customer_underbond"},
+            ("producer_licensee", "CCA-B"),
+            "Underbond to customer's CCA, CCA-A",
+        ),
+        (
+            {"duty_responsibility": "customer_underbond"},
+            {"customer_cca_reference": "CCA-B"},
+            ("customer_underbond", "CCA-A"),
+            "Producer as licensee, CCA-B",
+        ),
+    ],
+    ids=["cca-then-duty", "duty-then-cca"],
+)
+def test_goods_are_never_sent_under_bond_to_a_cca_nobody_saw(world, theirs, mine, now, version):
+    client = world["clients"][0]
+    order = _order(client, _customer(client)["id"], customer_cca_reference="CCA-A")
+    url = f"{API}/{order['id']}"
+    showed = dict(zip(CCA_PAIR, ("producer_licensee", "CCA-A"), strict=True))
+    assert client.patch(url, json={**theirs, "seen": showed}).status_code == 200
+
+    clash = client.patch(url, json={**mine, "seen": showed})
+
+    body = clash.get_json()
+    assert clash.status_code == 409, body
+    assert "Duty responsibility and Customer CCA reference are now " in body["error"]
+    assert "(they were Producer as licensee, CCA-A)" in body["error"] and f"Your version is {version}." in body["error"]
+    assert tuple(body["now"][field] for field in CCA_PAIR) == now, "the page needs both to try again"
+    # Having seen both, the person can still save their own.
+    wanted = {**showed, **mine}
+    saved = client.patch(url, json={**wanted, "seen": body["now"]})
+    assert saved.status_code == 200, saved.get_json()
+    assert {field: saved.get_json()["order"][field] for field in CCA_PAIR} == wanted
+
+
+def test_an_order_edit_must_say_what_both_duty_and_cca_showed(world):
+    client = world["clients"][0]
+    order = _order(client, _customer(client)["id"], customer_cca_reference="CCA-A")
+    answer = client.patch(
+        f"{API}/{order['id']}",
+        json={"duty_responsibility": "customer_underbond", "seen": {"duty_responsibility": "producer_licensee"}},
+    )
+    assert answer.status_code == 400 and "both duty_responsibility and customer_cca_reference" in str(answer.get_json())
+
+
 def _lane(client, tasks, title="Waiting on others"):
     response = client.post(f"{tasks}/lanes", json={"title": title})
     assert response.status_code == 201, response.get_json()

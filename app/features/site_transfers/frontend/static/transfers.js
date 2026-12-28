@@ -223,10 +223,11 @@
       open.forEach(function (t) { arrivingList.append(card(t)); });
       others.forEach(function (t) { list.append(card(t)); });
       if (moveButton) moveButton.hidden = !canMove();
-      scanButton.hidden = !(open.length || canMove());
+      scanButton.hidden = !(open.length || all.length >= 200 || canScanStock());
     }
 
-    function canMove() { return !!(data.available && canAdjust && data.canAuthorise && data.stock.length); }
+    function canScanStock() { return data.available && canAdjust && data.canAuthorise; }
+    function canMove() { return canScanStock() && data.stock.length > 0; }
 
     async function load() {
       root.setAttribute('aria-busy', 'true');
@@ -293,15 +294,20 @@
         return url.pathname === '/core/site-transfers' ? url.searchParams.get('transfer') : null;
       } catch (_) { return null; }
     }
-    function plain(code) {
-      var text = String(code || '').trim().toLowerCase();
-      return /^0\d{12}$/.test(text) ? text.slice(1) : text; // the same product code, as 13 digits or 12
-    }
-    function onCode(code) {
+    async function onCode(code, current) {
       var id = docketTransfer(code);
       if (id) { scan.close(); openDelivery(id); return ''; }
-      var wanted = plain(code);
-      if (!wanted) return 'That code is empty.';
+      if (!code.trim()) return 'That code is empty.';
+      // A single visible result can have a second match outside either initial list.
+      var suffix = '?scan=' + encodeURIComponent(code);
+      var matches;
+      try {
+        matches = await Promise.all([
+          api('/api/core/site-transfers' + suffix),
+          canScanStock() ? api('/api/core/site-transfers/options' + suffix) : { stock: [] },
+        ]);
+      } catch (_) { return 'Could not look up that code. Try again.'; }
+      if (!current()) return '';
       var found = [];
       function add(title, detail, act) {
         var b = el('button', 'tr-pick__row');
@@ -310,13 +316,11 @@
         b.addEventListener('click', function () { scan.close(); act(); });
         found.push({ button: b, act: act });
       }
-      data.transfers.forEach(function (t) {
-        if (!(Number(t.transit_quantity) > 0) || !receivable(t) || [t.barcode, t.batch, t.consignment_reference].map(plain).indexOf(wanted) === -1) return;
+      matches[0].transfers.forEach(function (t) {
         add('Receive ' + t.product_name, [fmt(t.transit_quantity) + ' ' + t.unit + ' on the way to ' + placeName(t, 'destination'), t.consignment_reference].filter(Boolean).join(' · '),
-          function () { showDelivery(t.id); });
+          function () { openDelivery(t.id); });
       });
-      if (canMove()) data.stock.forEach(function (s) {
-        if ([s.barcode, s.batch].map(plain).indexOf(wanted) === -1) return;
+      matches[1].stock.forEach(function (s) {
         add('Move ' + s.name, [fmt(s.quantity) + ' ' + s.unit + ' at ' + shelf(s), s.batch].filter(Boolean).join(' · '), function () { move(s); });
       });
       if (!found.length) return 'Nothing on the way or in stock matches ' + code + '.';
