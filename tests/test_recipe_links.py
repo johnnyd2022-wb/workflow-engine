@@ -4,8 +4,11 @@
 # ruff: noqa: F811 -- re-exported pytest fixtures
 import threading
 import time
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -21,6 +24,8 @@ from app.core.db.repositories.execution_repo import ExecutionRepository
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.core.domain.library_stock import library_output_id
 from app.core.domain.recipe_links import RecipeLinkError
+from app.features.planning import input_sync
+from app.features.planning.material_adapter import raw_inputs
 from tests.factories import InventoryItemFactory, OrganisationFactory, ProcessFactory
 from tests.test_process_design import _add_step, _create_process, _get_process, _reorder, admin_client  # noqa: F401
 
@@ -409,6 +414,86 @@ def test_an_id_is_the_same_however_it_is_typed(recipe):
     recipe.put("Blend", inputs=[])
     tonic.force("Mix", inputs=[_use(_typed_differently(recipe.base))])
     _refused(recipe.put("Mix", outputs=[recipe.spent]), "outputs", "Mix in Tonic uses Base.")
+
+
+@pytest.mark.parametrize("side", ["Mix", "Blend"])
+def test_saving_one_side_of_a_link_typed_differently_keeps_it(recipe, db, side):
+    """Codex on !1067: both sides had the id in capitals. Saving one made planning buy in what Mix makes."""
+    typed = _typed_differently(recipe.base)
+    recipe.force("Mix", outputs=[typed, recipe.spent])
+    recipe.force("Blend", inputs=[_use(typed)])
+    if side == "Mix":
+        saved = recipe.put("Mix", outputs=[typed | {"name": "Strained base"}, recipe.spent])
+    else:
+        saved = recipe.put("Blend", inputs=[_use(typed)])
+    assert saved.status_code == 200, saved.get_json()
+    db.expire_all()
+    assert raw_inputs(db.query(Step).filter_by(process_id=UUID(recipe.id)).all()) == []
+    # The recipe page compares them too.
+    assert recipe.step("Mix")["outputs"][0]["id"] == recipe.step("Blend")["inputs"][0]["source_output_id"]
+
+
+def test_another_workflows_output_typed_differently_is_still_planned_for(recipe, db):
+    """The demand for what a batch needs from another workflow finds that output by the same rule."""
+    tonic = Recipe(recipe.client, db, "Tonic")
+    tonic.force("Mix", inputs=[_use(_typed_differently(recipe.blended))])
+    catalog = [{"id": recipe.blended["id"], "process_id": recipe.id, "unit": "L"}]
+    batch = SimpleNamespace(
+        id=uuid4(), process_id=UUID(tonic.id), execution_id=None, proposed_start_date=date(2027, 1, 4), priority=0
+    )
+    with (
+        patch.object(input_sync, "_batches", return_value=[batch]),
+        patch.object(input_sync, "output_catalog", return_value=catalog),
+        patch.object(input_sync, "_taken", return_value=set()),
+    ):
+        assert list(input_sync._needed(db, recipe.org_id, {})) == [recipe.blended["id"]]
+
+
+def _library(output, name="Cleaner"):
+    return _out(name) | {"id": str(library_output_id(output["id"]))}
+
+
+@pytest.mark.parametrize("typed", [dict, _typed_differently])
+def test_an_output_cannot_have_the_id_of_anothers_library_stock(recipe, typed):
+    """Codex on !1067: before either has stock, so only the ids can say so. Whichever is saved first."""
+    tonic = Recipe(recipe.client, recipe.db, "Tonic")
+    words = "can't be added like this, because its stock couldn't be told apart from"
+    cleaner, gin = typed(_library(recipe.base)), _out("Gin bottles")
+    _refused(tonic.put("Bottle", outputs=[cleaner]), "outputs", f"Cleaner {words} Base.")
+    _refused(recipe.put("Mix", outputs=[recipe.base, recipe.spent, cleaner]), "outputs", f"Cleaner {words} Base.")
+    assert tonic.put("Bottle", outputs=[typed(_library(gin))]).status_code == 200  # nothing has made it a library id
+    _refused(recipe.add("Fill", outputs=[typed(gin)]), "outputs", f"Gin bottles {words} Cleaner.")
+    _refused(recipe.add("Fill", outputs=[_library(gin, "Rinse"), gin]), "outputs", "Rinse is already an output of")
+
+
+def test_two_people_adding_an_output_and_its_library_id_at_once(recipe):
+    org_id, pid, gin = recipe.org_id, UUID(recipe.id), _out("Gin bottles")
+    other = UUID(Recipe(recipe.client, recipe.db, "Tonic").id)
+    recipe.db.rollback()
+
+    def add(process_id, name, output):
+        return lambda repo: repo.add_step(
+            process_id, org_id, 9, name, position=Decimal(9000), outputs=[output], commit=False
+        )
+
+    result = _while_unsaved(add(pid, "Fill", gin), add(other, "Rinse", _library(gin)))
+    assert result.startswith("Cleaner can't be added like this")
+
+
+@pytest.mark.parametrize("step", ["Fill", "Rinse", "Wash"])
+def test_no_step_with_an_output_and_its_library_id_is_recorded(recipe, db, step):
+    """Saved before the check: the step that makes either, or uses either, can't be recorded."""
+    gin = _out("Gin bottles")
+    recipe.add("Fill")
+    recipe.add("Rinse")
+    recipe.add("Wash")
+    recipe.force("Fill", outputs=[gin])
+    recipe.force("Rinse", outputs=[_library(gin)])
+    recipe.force("Wash", inputs=[_use(_library(gin))])
+    repo = ProcessRepository(db)
+    with pytest.raises(RecipeLinkError, match=SHARED):
+        repo.refuse_recording_shared_outputs(recipe.org_id, db.get(Step, UUID(recipe.ids[step])))
+    repo.refuse_recording_shared_outputs(recipe.org_id, db.get(Step, UUID(recipe.ids["Mix"])))
 
 
 def _stock(recipe, output, name="Old stock"):

@@ -24,6 +24,7 @@ from app.core.db.repositories.execution_repo import ExecutionRepository
 from app.core.db.repositories.process_repo import STALE_WRITE, STEP_TIMING_FIELDS, ProcessRepository, RecipeLinkError
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.domain.expiry_ready_date_rules import assert_expiry_after_ready_duration
+from app.core.domain.recipe_links import with_output_keys
 from app.core.security.permissions import requires_auth, requires_role
 from app.core.security.staff_site_scope import selected_scope
 from app.features.process_design.process_payloads import (
@@ -286,8 +287,8 @@ def _serialize_step(step) -> dict:
         "position": str(step.position) if getattr(step, "position", None) is not None else None,
         "name": step.name,
         "description": step.description,
-        "inputs": step.inputs or [],
-        "outputs": step.outputs or [],
+        "inputs": with_output_keys(step.inputs or [], "source_output_id"),
+        "outputs": with_output_keys(step.outputs or [], "id"),
         "execution_prompts": step.execution_prompts or [],
         "duration_minutes": step.duration_minutes,
         "wait_minutes": step.wait_minutes,
@@ -671,8 +672,8 @@ def register_routes(bp):
                         "position": str(step.position) if getattr(step, "position", None) is not None else None,
                         "name": step.name,
                         "description": step.description,
-                        "inputs": step.inputs or [],
-                        "outputs": step.outputs or [],
+                        "inputs": with_output_keys(step.inputs or [], "source_output_id"),
+                        "outputs": with_output_keys(step.outputs or [], "id"),
                         "execution_prompts": step.execution_prompts or [],
                         "duration_minutes": step.duration_minutes,
                         "wait_minutes": step.wait_minutes,
@@ -898,8 +899,8 @@ def register_routes(bp):
                     "position": str(step.position) if getattr(step, "position", None) is not None else None,
                     "name": step.name,
                     "description": step.description,
-                    "inputs": step.inputs or [],
-                    "outputs": step.outputs or [],
+                    "inputs": with_output_keys(step.inputs or [], "source_output_id"),
+                    "outputs": with_output_keys(step.outputs or [], "id"),
                     "execution_prompts": step.execution_prompts or [],
                     "duration_minutes": step.duration_minutes,
                     "wait_minutes": step.wait_minutes,

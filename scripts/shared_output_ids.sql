@@ -4,6 +4,8 @@
 --   psql "$DATABASE_URL" -f scripts/shared_output_ids.sql
 -- "shared": more than one output has the id. Its steps can't be recorded, and the output can't be removed, until it is
 -- put right by hand: work out which output each lot is, give one of the two a new id, and move its lots to that id.
+-- It can't list an output whose id is another output's library stock id (app/core/domain/library_stock.py), because
+-- that one is worked out in the app. Recording either is refused all the same.
 -- "reused": one output has the id, but stock under it was made by another step.
 WITH outputs AS (
   SELECT s.org_id, p.name AS workflow, s.id AS step_id, s.name AS step, o.row->>'name' AS output,

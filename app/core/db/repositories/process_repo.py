@@ -4,7 +4,7 @@ from collections import Counter
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import case, cast, func, literal, select
+from sqlalchemy import case, cast, func, literal, select, true
 from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session, selectinload
 
@@ -119,6 +119,21 @@ def _output_ids(outputs) -> list[str]:
     return [output_key(row["id"]) for row in outputs or [] if isinstance(row, dict) and row.get("id")]
 
 
+def _library_key(output_id: str) -> str | None:
+    """The id that library stock from this output gets (app/core/domain/library_stock.py)."""
+    return str(library_output_id(output_id)) if as_uuid(output_id) else None
+
+
+def _claims(output_ids) -> Counter:
+    """Every id these outputs' lots can have: each output's own, and its library stock's."""
+    return Counter(key for oid in output_ids for key in (oid, _library_key(oid)) if key)
+
+
+def _maybe_library_ids(output_ids) -> bool:
+    """Whether any of these could be some output's library id. They are version 5; the page makes version 4."""
+    return any(as_uuid(oid) and UUID(oid).version == 5 for oid in output_ids)
+
+
 def output_key_sql(value):
     """``output_key`` for an id saved before every save wrote that one form."""
     bare = func.regexp_replace(func.lower(value), "urn:|uuid:|[{}-]", "", "g")
@@ -177,6 +192,12 @@ class ProcessRepository:
             .all()
         )
 
+    @staticmethod
+    def _may_clash(output_ids):
+        """Finds the steps with an output whose lots could have the same id as one of these outputs' lots."""
+        # Which output a library id came from can't be worked out in SQL, so for one of those, read them all.
+        return true() if _maybe_library_ids(output_ids) else _lists(Step.outputs, "id", sorted(_claims(output_ids)))
+
     def _used_elsewhere(self, process_id: UUID, org_id: UUID, output_ids: set[str]) -> list[str]:
         """The steps of other workflows that use these outputs: "Blend in Gin"."""
         if not output_ids:
@@ -219,8 +240,8 @@ class ProcessRepository:
     def _refuse_copied_outputs(self, org_id: UUID, step: Step, before: list[StepLinks]) -> None:
         """An output's id is how links and lots find it, so a save can only add one that nothing has or had.
 
-        That is: no other output in the business has it, and no lot was made under it. One saved twice before this
-        check existed can still be saved again as it is.
+        That is: no other output in the business has it, neither has the other's library id, and no lot was made under
+        it. One saved twice before this check existed can still be saved again as it is.
         """
         links = links_of(step)
         had = Counter(oid for old in before if old.id == step.id for oid in old.output_ids)
@@ -234,23 +255,35 @@ class ProcessRepository:
         if not new:
             return
         # Two people adding the same one, in any two workflows: the second waits here, then sees the first's.
-        keys = array([f"{org_id}:{oid}" for oid in new])
+        keys = array([f"{org_id}:{oid}" for oid in sorted(_claims(new))])
         self.db.query(func.pg_advisory_xact_lock(func.hashtextextended(func.unnest(keys), 0))).all()
-        other = (
+        others = (
             self.db.query(Step.name, Process.name, Step.outputs)
             .join(Process, Process.id == Step.process_id)
-            .filter(Step.org_id == org_id, Step.id != step.id, _lists(Step.outputs, "id", new))
+            .filter(Step.org_id == org_id, Step.id != step.id, self._may_clash(new))
             .order_by(Process.name, Step.position)
-            .first()
+            .all()
         )
-        if other:
-            maker, workflow, outputs = other
-            called = next(links.makes[oid] for oid in _output_ids(outputs) if oid in new)
-            raise RecipeLinkError(
-                "outputs",
-                f"{called} is already an output of {maker} in {workflow}. If you have just saved this step, reload "
-                f"the page. If not, remove {called} here and add it again as a new output.",
-            )
+        for maker, workflow, outputs in others:
+            for oid in _output_ids(outputs):
+                if oid in new:
+                    called = links.makes[oid]
+                    raise RecipeLinkError(
+                        "outputs",
+                        f"{called} is already an output of {maker} in {workflow}. If you have just saved this step, "
+                        f"reload the page. If not, remove {called} here and add it again as a new output.",
+                    )
+        rows = [row for outputs in (step.outputs, *(outputs for *_names, outputs in others)) for row in outputs or []]
+        for row in rows:
+            for oid in _output_ids([row]):
+                mine = next((mine for mine in new if mine == _library_key(oid) or oid == _library_key(mine)), None)
+                if mine:
+                    raise RecipeLinkError(
+                        "outputs",
+                        f"{links.makes[mine]} can't be added like this, because its stock couldn't be told apart from "
+                        f"{row.get('name') or 'another output'}. Remove {links.makes[mine]} here and add it again as "
+                        "a new output.",
+                    )
         # A bottle kept as a reference sample has an id of its own, worked out from its output's.
         lots_of = {lot_id: oid for oid in new if as_uuid(oid) for lot_id in (UUID(oid), library_output_id(oid))}
         lot = (
@@ -289,14 +322,18 @@ class ProcessRepository:
                     raise RecipeLinkError("inputs", SHARED_ID.format(output=called, what="nothing can be linked to it"))
 
     def _shared(self, org_id: UUID, output_ids: set[str], known: dict[UUID, Counter] | None = None) -> set[str]:
-        """Which of these ids more than one output in the business has. ``known`` has a workflow's own, as read."""
+        """Which of these ids lots of more than one output could have. ``known`` has a workflow's own, as read."""
+        if not output_ids:
+            return set()
+        known = known or {}
         made = Counter()
-        for counts in (known or {}).values():
-            made.update(counts)
-        for maker, outputs in self._steps_making(org_id, output_ids):
-            if maker not in (known or {}):
-                made.update(_output_ids(outputs))
-        return {oid for oid in output_ids if made[oid] > 1}
+        for counts in known.values():
+            made.update(_claims(counts.elements()))
+        makers = self.db.query(Step.process_id, Step.outputs).filter(Step.org_id == org_id, self._may_clash(output_ids))
+        for maker, outputs in makers.all():
+            if maker not in known:
+                made.update(_claims(_output_ids(outputs)))
+        return {oid for oid in output_ids if any(made[key] > 1 for key in _claims([oid]))}
 
     def refuse_recording_shared_outputs(self, org_id: UUID, step: Step) -> None:
         """A step that uses or makes one of them can't be recorded: nobody could say which output a lot is."""
