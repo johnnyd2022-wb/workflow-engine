@@ -935,13 +935,12 @@
         return;
       }
       
+      const send = wayIn();
       submitButton.disabled = true;
       submitButton.textContent = 'Creating Account...';
       
       try {
-        await passwordFinished;
-        await ending;
-        const response = await fetch('/auth/signup', {
+        const response = await send('/auth/signup', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -967,19 +966,14 @@
         const data = await response.json();
         
         if (response.ok) {
-          // Success - close modal and redirect to dashboard
-          closeModal('signupModal');
-          showSuccessMessage('Account created successfully!');
-          // Redirect to dashboard after a brief delay to show success message
-          setTimeout(() => {
-            window.location.href = '/dashboard';
-          }, 500);
+          signedIn('/dashboard', 'Account created successfully!');
         } else {
           // Show error
           errorDiv.textContent = data.error || 'Failed to create account';
           errorDiv.style.display = 'block';
         }
       } catch (error) {
+        if (error.closed) return;
         errorDiv.textContent = 'Network error. Please try again.';
         errorDiv.style.display = 'block';
       } finally {
@@ -988,38 +982,119 @@
       }
     }
     
-    // The password was right and the server is waiting for the second step. Leaving the form ends that
-    // sign-in, so nobody can finish it later at this browser with the code alone.
-    let waitingForSecondStep = false;
-    let ending = Promise.resolve();
-    let loginGeneration = 0;
-    let passwordFinished = Promise.resolve();
+    // --- Closing the form ---
+    // Every way in (sign-up, password, code, passkey, Google) sends through wayIn(), and every way of closing the
+    // form goes through leaveForm(). So: a closed form sends nothing that was still waiting; no handler ever sees an
+    // answer that comes after closing; and if that answer signed someone in, leaveForm() signs them out before
+    // anyone else can start.
+    let form = new AbortController();          // this opening of the form; aborted when it closes
+    let lastSent = Promise.resolve();          // requests go one at a time, so their cookies land in order
+    let inFlight = null;                       // {url, answered}: answered says whether it may have signed someone in
+    let ending = Promise.resolve();            // done when nobody is left signed in behind a closed form
+    let waitingForSecondStep = false;          // the password was right and the server is waiting for the code
 
-    function cancelSecondStep() {
-      loginGeneration++;
-      if (!waitingForSecondStep) return;
-      waitingForSecondStep = false;
-      endLeftSignIn('/auth/2fa/cancel');
+    // A fetch() for one opening of the form. Get it before anything else in a handler; `signal` is aborted on closing.
+    // Its promises are refused with `closed` set the moment the form closes, whatever stage they had reached.
+    function wayIn() {
+      const mine = form;
+      const closed = new Promise((_, reject) => {
+        mine.signal.addEventListener('abort', () => reject(Object.assign(new Error('The form was closed'), { closed: true })));
+      });
+      closed.catch(() => {});
+      async function whenFree(work) {
+        const before = lastSent;
+        let release;
+        lastSent = new Promise(resolve => { release = resolve; });
+        try {
+          await before;
+          await ending;
+          if (!mine.signal.aborted) return await work();
+        } finally {
+          release();
+        }
+      }
+      const send = (url, init) => Promise.race([closed, whenFree(async () => {
+        const reply = (async () => {
+          const response = await fetch(url, { ...init, signal: leaving.signal });
+          const text = await response.text().catch(() => '');
+          return { ok: response.ok, status: response.status, json: async () => JSON.parse(text) };
+        })();
+        // Asking for a passkey challenge signs nobody in.
+        const request = { url, answered: reply.then(answer => answer.ok && !url.endsWith('/options'), () => false) };
+        inFlight = request;
+        try { return await reply; } finally { if (inFlight === request) inFlight = null; }
+      })]);
+      send.signal = mine.signal;
+      // For a way in that leaves this page instead of sending a request.
+      send.myTurn = () => Promise.race([closed, whenFree(() => {})]);
+      return send;
     }
 
-    // End a sign-in whose form was closed. Every other way in waits for this, and it only finishes once it has
-    // worked: until then the last person's account could open for the next one.
-    function endLeftSignIn(url) {
+    function leaveForm() {
+      form.abort();
+      form = new AbortController();
+      const pending = waitingForSecondStep;
+      const sent = inFlight;
+      waitingForSecondStep = false;
+      if (!pending && !sent) return;
+      // At once, so a code that is on its way can't finish the sign-in.
+      const cancelled = pending ? endSession('/auth/2fa/cancel') : false;
       const before = ending;
       ending = (async () => {
+        const signedIn = sent ? await sent.answered : false;
         await before;
-        while (!(await signOutForNextPerson(url))) await askToTryAgain();
+        if (!signedIn && !pending) return;
+        const url = signedIn ? '/auth/logout' : '/auth/2fa/cancel';
+        // Everyone waits here until it has worked: until then the last person's account could open for the next one.
+        let ended = signedIn ? await endSession(url) : await cancelled;
+        while (!(ended && await signedOutPage())) {
+          await askToTryAgain();
+          ended = await endSession(url);
+        }
         document.getElementById('sign-out-failed').close();
+        if (signedIn && sent.url === '/auth/signup') {
+          showSuccessMessage('Your account was made before you closed the form, so you’re signed out. Sign in with the email and password you chose.', { stays: true });  // at the bottom, clear of the Sign In button
+        }
       })();
-      return ending;
+    }
+
+    // Only the app's own answer counts: a proxy or a captive portal can answer 200 without passing the request on.
+    async function endSession(url) {
+      try {
+        const response = await fetch(url, { method: 'POST', credentials: 'include', keepalive: true });
+        const answer = await response.json();
+        return response.ok && (answer.cancelled === true || answer.message === 'Logout successful');
+      } catch (error) {
+        return false;
+      }
+    }
+
+    // Back, a reload, a link or closing the tab. Nothing here can wait for an answer any more, so drop the request
+    // (a dropped answer sets no cookie) and end whatever had already arrived.
+    let leaving = new AbortController();
+    window.addEventListener('pagehide', () => {
+      const left = waitingForSecondStep || inFlight;
+      goingToGoogle = false;
+      leaving.abort();
+      leaving = new AbortController();
+      document.querySelectorAll('.modal-overlay.active').forEach(modal => closeModal(modal.id));
+      if (left) endSession('/auth/logout');
+    });
+
+    // The one way every sign-in and sign-up finishes.
+    function signedIn(url, message) {
+      waitingForSecondStep = false;
+      const modal = document.querySelector('.modal-overlay.active');
+      if (modal) closeModal(modal.id);
+      if (!message) { window.location.href = url; return; }
+      showSuccessMessage(message);
+      setTimeout(() => { window.location.href = url; }, 500);
     }
 
     // Ending a sign-in drops the session's CSRF secret, so this page's tokens die with it. The signed-out page
     // has fresh ones. If what comes back is not that page, someone is still signed in.
-    async function signOutForNextPerson(url) {
+    async function signedOutPage() {
       try {
-        const ended = await fetch(url, { method: 'POST', credentials: 'include', keepalive: true });
-        if (!ended.ok) return false;
         const response = await fetch('/', { credentials: 'include', cache: 'no-store' });
         if (!response.ok || response.redirected) return false;
         const fresh = new DOMParser().parseFromString(await response.text(), 'text/html');
@@ -1061,16 +1136,24 @@
 
     // Google's button leaves this page, so it waits here first like the others.
     let goingToGoogle = false;
+    window.addEventListener('pageshow', () => { goingToGoogle = false; });
     document.getElementById('google-sign-in')?.addEventListener('submit', async event => {
       event.preventDefault();
-      const form = event.currentTarget;
+      const googleForm = event.currentTarget;
       if (goingToGoogle) return;
       goingToGoogle = true;
-      const generation = loginGeneration;
-      await passwordFinished;
-      await ending;
-      goingToGoogle = false;
-      if (generation === loginGeneration) form.submit();
+      const send = wayIn();
+      send.signal.addEventListener('abort', () => {
+        if (goingToGoogle === 'left') window.stop();  // closed while Google's page was still loading
+        goingToGoogle = false;
+      });
+      try {
+        await send.myTurn();
+      } catch (error) {
+        return;  // the form was closed
+      }
+      goingToGoogle = 'left';
+      googleForm.submit();
     });
 
     async function handleLogin(event) {
@@ -1106,8 +1189,7 @@
       
       submitButton.disabled = true;
       errorDiv.style.display = 'none';
-      const generation = loginGeneration;
-      let finishPassword;
+      const send = wayIn();
 
       try {
         // Check data attribute - this is the source of truth for UI state
@@ -1138,7 +1220,7 @@
           // Collect device fingerprint for "Remember this device" feature
           const deviceFingerprint = collectDeviceFingerprint();
           
-          const response = await fetch('/auth/verify-2fa', {
+          const response = await send('/auth/verify-2fa', {
             method: 'POST',
             credentials: 'include',
             headers: {
@@ -1163,13 +1245,7 @@
           const data = await response.json();
           
           if (response.ok) {
-            // Success - close modal and redirect
-            waitingForSecondStep = false;
-            closeModal('loginModal');
-            showSuccessMessage('Signed in successfully!');
-            setTimeout(() => {
-              window.location.href = postLoginUrl(data);
-            }, 500);
+            signedIn(postLoginUrl(data), 'Signed in successfully!');
           } else {
             errorDiv.textContent = data.error || 'Invalid verification code';
             errorDiv.style.display = 'block';
@@ -1193,14 +1269,7 @@
           // Collect device fingerprint for "Remember this device" feature
           const deviceFingerprint = collectDeviceFingerprint();
           
-          // The response can install a pending session even after Escape. Serialize retries
-          // through both that response and its cancellation so cookies land in order.
-          const previous = passwordFinished;
-          passwordFinished = new Promise(resolve => { finishPassword = resolve; });
-          await previous;
-          await ending;
-          if (generation !== loginGeneration) return;
-          const response = await fetch('/auth/login', {
+          const response = await send('/auth/login', {
             method: 'POST',
             credentials: 'include',
             headers: {
@@ -1222,16 +1291,8 @@
             }
           }
           
-          const data = await response.json().catch(error => {
-            if (generation === loginGeneration) throw error;
-          });
+          const data = await response.json();
           
-          if (generation !== loginGeneration) {
-            // Dismissed, but the server has already set a session: signed in, waiting for a code, or waiting
-            // for 2FA setup. Logout ends all three, and a queued sign-in waits for it.
-            if (response.ok) await endLeftSignIn('/auth/logout');
-            return;
-          }
           if (response.ok) {
             waitingForSecondStep = false; // whatever was waiting, this sign-in replaced it
             // Check if 2FA is required
@@ -1261,15 +1322,9 @@
               }
             } else if (data.requires_2fa_enrollment) {
               // Admins must set up 2FA before anything else (the server enforces it too)
-              closeModal('loginModal');
-              window.location.href = data.action || '/core/settings?enroll2fa=1';
+              signedIn(data.action || '/core/settings?enroll2fa=1');
             } else {
-              // Success - close modal and redirect
-              closeModal('loginModal');
-              showSuccessMessage('Signed in successfully!');
-              setTimeout(() => {
-                window.location.href = postLoginUrl(data);
-              }, 500);
+              signedIn(postLoginUrl(data), 'Signed in successfully!');
             }
           } else {
             errorDiv.textContent = data.error || 'Invalid email or password';
@@ -1279,15 +1334,13 @@
           }
         }
       } catch (error) {
-        if (generation !== loginGeneration) return;
+        if (error.closed) return;
         errorDiv.textContent = 'Network error. Please try again.';
         errorDiv.style.display = 'block';
         submitButton.disabled = false;
         // Determine button text based on data attribute (source of truth)
         const is2FAMode = login2FASection && login2FASection.getAttribute('data-mode') === 'visible';
         submitButton.textContent = is2FAMode ? 'Verify Code' : 'Sign In';
-      } finally {
-        finishPassword?.();
       }
     }
     
@@ -1326,17 +1379,18 @@
       errorDiv.style.display = 'none';
       button.disabled = true;
       button.textContent = 'Waiting for your passkey…';
+      const send = wayIn();
       try {
         const data = await window.BizePasskeys.signIn({
+          fetch: send,
+          signal: send.signal,
           csrf: panel.dataset.csrf,
           rememberDevice: remember ? remember.checked : false,
           deviceFingerprint: collectDeviceFingerprint()
         });
-        waitingForSecondStep = false;
-        closeModal('loginModal');
-        showSuccessMessage('Signed in successfully!');
-        setTimeout(() => { window.location.href = postLoginUrl(data); }, 500);
+        signedIn(postLoginUrl(data), 'Signed in successfully!');
       } catch (err) {
+        if (send.signal.aborted) return;
         errorDiv.textContent = window.BizePasskeys.friendlyError(err);
         errorDiv.style.display = 'block';
         if (err && err.status === 401 && /sign in again|log ?in again/i.test(err.userMessage || '')) {
@@ -1378,13 +1432,6 @@
       }
     }
 
-    function finishPasswordless(data) {
-      waitingForSecondStep = false;
-      closeModal('loginModal');
-      showSuccessMessage('Signed in successfully!');
-      setTimeout(() => { window.location.href = postLoginUrl(data); }, 500);
-    }
-
     function showPasswordlessError(err) {
       const errorDiv = document.getElementById('login-error');
       errorDiv.textContent = window.BizePasskeys.friendlyError(err);
@@ -1393,13 +1440,12 @@
 
     async function startConditionalPasskey() {
       if (!passwordlessAvailable() || conditionalAbort) return;
-      const generation = loginGeneration;
-      if (!(await window.BizePasskeys.conditionalAvailable())) return;
-      await passwordFinished;
-      await ending;
-      if (generation !== loginGeneration || conditionalAbort) return;
+      const send = wayIn();
+      if (!(await window.BizePasskeys.conditionalAvailable()) || send.signal.aborted || conditionalAbort) return;
       const controller = new AbortController();
       conditionalAbort = controller;
+      try { await send.myTurn(); } catch (closed) { /* aborted with the form */ }
+      if (controller.signal.aborted) return;
       // The server's challenge lives 120 s; renew the waiting request before it goes stale.
       const renew = setTimeout(() => {
         if (conditionalAbort === controller) {
@@ -1410,13 +1456,14 @@
       try {
         const data = await window.BizePasskeys.passwordless({
           csrf: passwordlessBox().dataset.csrf,
+          fetch: send,
           conditional: true,
           signal: controller.signal
         });
         if (conditionalAbort === controller) conditionalAbort = null;
-        finishPasswordless(data);
+        signedIn(postLoginUrl(data), 'Signed in successfully!');
       } catch (err) {
-        const ours = controller.signal.aborted;
+        const ours = controller.signal.aborted || send.signal.aborted;
         if (conditionalAbort === controller) conditionalAbort = null;
         if (ours) return;
         const modal = document.getElementById('loginModal');
@@ -1442,13 +1489,17 @@
       errorDiv.style.display = 'none';
       button.disabled = true;
       label.textContent = 'Waiting for your passkey…';
+      const send = wayIn();
       try {
-        const generation = loginGeneration;
-        await passwordFinished;
-        await ending;
-        if (generation !== loginGeneration) return;
-        finishPasswordless(await window.BizePasskeys.passwordless({ csrf: passwordlessBox().dataset.csrf }));
+        await send.myTurn();  // the page's CSRF token may be replaced while it waits
+        const data = await window.BizePasskeys.passwordless({
+          csrf: passwordlessBox().dataset.csrf,
+          fetch: send,
+          signal: send.signal
+        });
+        signedIn(postLoginUrl(data), 'Signed in successfully!');
       } catch (err) {
+        if (send.signal.aborted) return;
         showPasswordlessError(err);
         if (err && err.status === 401) startConditionalPasskey();
       } finally {
@@ -1615,6 +1666,8 @@
     function openModal(modalId) {
       const modal = document.getElementById(modalId);
       if (modal) {
+        const other = document.querySelector('.modal-overlay.active');
+        if (other && other !== modal) closeModal(other.id);
         // The deferred resets below re-assert DISPLAY STATE only (2FA hidden, errors
         // cleared, button enabled). They must never clear field values: a password
         // manager autofills the instant the modal appears, and the previous code — a
@@ -1787,9 +1840,9 @@
       if (modal) {
         modal.classList.remove('active');
         document.body.style.overflow = '';
+        leaveForm();
 
         if (modalId === 'loginModal') {
-          cancelSecondStep();
           abortConditionalPasskey();
           resetLoginModalUI();
         } else if (modalId === 'signupModal') {
@@ -1809,11 +1862,11 @@
       }
     }
     
-    function showSuccessMessage(message) {
+    function showSuccessMessage(message, { stays = false } = {}) {
       // Create a temporary success message
       const messageDiv = document.createElement('div');
       messageDiv.className = 'glass-card';
-      messageDiv.style.cssText = 'position: fixed; top: 2rem; right: 2rem; padding: 1rem 1.5rem; z-index: 2000; background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 0.5rem; color: #10b981;';
+      messageDiv.style.cssText = 'position: fixed; ' + (stays ? 'bottom' : 'top') + ': 2rem; right: 2rem; max-width: min(24rem, calc(100vw - 4rem)); padding: 1rem 1.5rem; z-index: 2000; background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 0.5rem; color: #10b981;';
       messageDiv.textContent = message;
       document.body.appendChild(messageDiv);
       
@@ -1821,14 +1874,12 @@
         messageDiv.style.opacity = '0';
         messageDiv.style.transition = 'opacity 0.3s';
         setTimeout(() => messageDiv.remove(), 300);
-      }, 3000);
+      }, stays ? 12000 : 3000);
     }
     
     // Make functions globally accessible for onclick handlers
     // Do this IMMEDIATELY so they're available when HTML onclick attributes are parsed
     // Store references to ensure we call the correct functions
-    const _closeModal = closeModal;
-    const _openModal = openModal;
     const _resetLoginModalUI = resetLoginModalUI;
     const _resetSignupModalUI = resetSignupModalUI;
     
@@ -1836,35 +1887,8 @@
     window._resetLoginModalUI = _resetLoginModalUI;
     window._resetSignupModalUI = _resetSignupModalUI;
     
-    window.openModal = function(modalId) {
-      return _openModal(modalId);
-    };
-    window.closeModal = function(modalId) {
-      if (typeof _closeModal === 'function') {
-        _closeModal(modalId);
-      } else {
-        // Fallback: define inline
-        const modal = document.getElementById(modalId);
-        if (modal) {
-          modal.classList.remove('active');
-          document.body.style.overflow = '';
-          if (modalId === 'loginModal') {
-            if (typeof _resetLoginModalUI === 'function') {
-              _resetLoginModalUI();
-            }
-            fetch('/auth/2fa/cancel', {
-              method: 'POST',
-              credentials: 'include',
-              headers: { 'Content-Type': 'application/json' }
-            }).catch(() => {});
-          } else if (modalId === 'signupModal') {
-            if (typeof _resetSignupModalUI === 'function') {
-              _resetSignupModalUI();
-            }
-          }
-        }
-      }
-    };
+    window.openModal = openModal;
+    window.closeModal = closeModal;
     window.handleLogin = handleLogin;
     
     // Also attach event listeners to close buttons as backup

@@ -77,9 +77,10 @@
     return (err && err.userMessage) || 'Something went wrong with the passkey. Please try again.';
   }
 
-  async function post(url, body, csrf) {
+  // `send` stands in for fetch(): the sign-in form passes its own, so that closing it stops whatever comes next.
+  async function post(url, body, csrf, send) {
     // nosemgrep: raw-fetch-post -- X-CSRFToken attached below (headers); these routes are CSRF-protected
-    var res = await fetch(url, {
+    var res = await (send || fetch)(url, {
       method: 'POST',
       credentials: 'same-origin',
       // CSRF on HTTPS needs a same-origin Referer; pages such as Google sign-in's challenge send none by default.
@@ -107,13 +108,15 @@
   // Second factor at sign-in. Resolves with the server's sign-in answer ({message, user, next?}).
   async function signIn(opts) {
     var csrf = (opts && opts.csrf) || '';
-    var start = await post('/auth/passkey/options', {}, csrf);
-    var credential = await navigator.credentials.get({ publicKey: requestOptions(start.options) });
+    var start = await post('/auth/passkey/options', {}, csrf, opts && opts.fetch);
+    var request = { publicKey: requestOptions(start.options) };
+    if (opts && opts.signal) request.signal = opts.signal;
+    var credential = await navigator.credentials.get(request);
     return post('/auth/passkey/verify', {
       credential: credentialJSON(credential),
       remember_device: !!(opts && opts.rememberDevice),
       device_fingerprint: (opts && opts.deviceFingerprint) || {}
-    }, csrf);
+    }, csrf, opts && opts.fetch);
   }
 
   // Whether the browser can offer passkeys in a field's autofill (mediation: "conditional").
@@ -126,12 +129,12 @@
   // as the autofill request, opts.signal cancels it. Resolves with the server's sign-in answer ({message, user, next?}).
   async function passwordless(opts) {
     var csrf = (opts && opts.csrf) || '';
-    var start = await post('/auth/passkey/passwordless/options', {}, csrf);
+    var start = await post('/auth/passkey/passwordless/options', {}, csrf, opts && opts.fetch);
     var request = { publicKey: requestOptions(start.options) };
     if (opts && opts.conditional) request.mediation = 'conditional';
     if (opts && opts.signal) request.signal = opts.signal;
     var credential = await navigator.credentials.get(request);
-    return post('/auth/passkey/passwordless/verify', { credential: credentialJSON(credential) }, csrf);
+    return post('/auth/passkey/passwordless/verify', { credential: credentialJSON(credential) }, csrf, opts && opts.fetch);
   }
 
   // Add a passkey to the signed-in account. Resolves with {passkey, backup_codes}.
