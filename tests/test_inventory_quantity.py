@@ -60,6 +60,25 @@ def test_quantity_to_api_str_zero_stays_zero():
     assert quantity_to_api_str(Decimal("0.0000")) == "0"
 
 
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (Decimal("0"), "0"),
+        (Decimal("100"), "100"),
+        (Decimal("100.0000"), "100"),
+        (Decimal("1000"), "1000"),
+        (Decimal("1E+2"), "100"),
+        (Decimal("0.10"), "0.1"),
+        (Decimal("-40"), "-40"),
+        (Decimal("-40.0000"), "-40"),
+        (100, "100"),
+        ("40", "40"),
+    ],
+)
+def test_quantity_to_api_str_keeps_the_zeros_of_a_whole_number(value, shown):
+    assert quantity_to_api_str(value) == shown
+
+
 def test_quantity_to_api_str_non_finite_falls_back_to_zero():
     assert quantity_to_api_str(Decimal("NaN")) == "0"
     assert quantity_to_api_str(Decimal("Infinity")) == "0"

@@ -109,7 +109,7 @@ def _reachable_by_owner(page, item_id: str) -> bool:
     response = page.request.put(
         f"/api/core/inventory/{item_id}",
         headers=csrf_headers(page),
-        data={"name": "still mine", "quantity": 5, "unit": "kg"},
+        data={"name": "still mine", "unit": "kg"},
     )
     return response.status in (200, 201)
 
@@ -231,7 +231,7 @@ def test_org_b_out_of_stock_excludes_org_a_items(two_tenants):
     zero_out = page_a.request.post(
         f"/api/core/inventory/{item_id}/adjust",
         headers=csrf_headers(page_a),
-        data={"new_quantity": 0},
+        data={"new_quantity": 0, "quantity_seen": 3, "unit_seen": "kg"},
     )
     assert zero_out.status == 200, f"setup adjust failed: {zero_out.status} {zero_out.text()}"
 

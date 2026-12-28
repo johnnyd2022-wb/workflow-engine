@@ -433,6 +433,13 @@ def test_inviting_resetting_and_unlocking_people(site, db, org):
     with unscoped():
         refreshed = db.query(User).filter(User.id == admin.id).one()
     assert refreshed.password_hash != old_hash
+    with unscoped():
+        event = (
+            db.query(AuditLog)
+            .filter_by(org_id=org.id, entity_id=admin.id, action="platform_admin.reset_password")
+            .one()
+        )
+        assert event.meta_data["platform_admin"] == JOHNNY
     assert not AuthService.verify_password("a-long-test-password", refreshed.password_hash)
 
 
@@ -539,6 +546,13 @@ def test_resetting_2fa_removes_everything_tied_to_the_enrolment(site, db, org):
     assert browser.post(url).status_code == 200
     admin = _reload(db, admin)
     assert not admin.two_factor_enabled and admin.totp_secret is None
+    with unscoped():
+        event = (
+            db.query(AuditLog)
+            .filter_by(org_id=org.id, entity_id=admin.id, action="platform_admin.reset_two_factor")
+            .one()
+        )
+        assert event.meta_data["platform_admin"] == JOHNNY
     with unscoped():
         assert db.query(TwoFactorBackupCode).filter(TwoFactorBackupCode.user_id == admin.id).count() == 0
 
@@ -816,6 +830,7 @@ def test_staff_can_read_out_backup_codes_and_each_look_is_audited(site, db, org)
             AuditLog.org_id == org.id, AuditLog.action == "platform_admin.view_backup_codes"
         )
         assert looks.count() == 1 and looks.one().meta_data["platform_admin"] == JOHNNY
+        assert looks.one().meta_data["email"] == admin.email
         assert not any(code in str(looks.one().meta_data) for code in codes)
 
     listed = CliRunner().invoke(cli_admin.get_backup_codes, ["--user-id", str(admin.id)])
@@ -882,6 +897,18 @@ def test_documents_upload_download_and_delete(site, db, org, tmp_path, monkeypat
     assert browser.post(f"{url}/{document.id}/delete").status_code == 200
     assert ops.list_documents(db, org.id) == [] and not list(tmp_path.rglob("*.pdf"))
     assert browser.get(f"{url}/{document.id}").status_code == 404
+
+    # The document is deleted even when its file can't be removed.
+    assert upload(content, "Old price list.pdf").status_code == 200
+    (document,) = ops.list_documents(db, org.id)
+
+    def refuses(*_args, **_kw):
+        raise PermissionError("read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(tmp_path), "unlink", refuses)
+        assert browser.post(f"{url}/{document.id}/delete").status_code == 200
+    assert ops.list_documents(db, org.id) == [] and len(list(tmp_path.rglob("*.pdf"))) == 1
 
 
 @pytest.mark.parametrize(
