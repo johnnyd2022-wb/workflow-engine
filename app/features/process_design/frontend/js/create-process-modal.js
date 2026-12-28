@@ -546,7 +546,7 @@
       
       // If user chose "Start New", overwrite old draft: remove existing steps before saving
       if (isStartNewOverwriteDraft && startNewOldStepIds.length > 0) {
-        for (const stepId of startNewOldStepIds) {
+        for (const stepId of [...startNewOldStepIds].reverse()) { // a step goes before the one it uses
           try {
             await CoreAPI.deleteStep(processId, stepId);
           } catch (err) {
@@ -1660,7 +1660,7 @@
     if (processId) {
       // If user chose "Start New", remove old draft steps so only the new steps remain
       if (isStartNewOverwriteDraft && startNewOldStepIds.length > 0) {
-        for (const stepId of startNewOldStepIds) {
+        for (const stepId of [...startNewOldStepIds].reverse()) { // a step goes before the one it uses
           try {
             await CoreAPI.deleteStep(processId, stepId);
           } catch (err) {

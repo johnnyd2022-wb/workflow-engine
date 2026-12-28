@@ -19,7 +19,7 @@ from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.step import Step
 from app.core.db.models.user import UserRole
 from app.core.db.repositories.execution_repo import ExecutionRepository
-from app.core.db.repositories.process_repo import STALE_WRITE, STEP_TIMING_FIELDS, ProcessRepository, StepOrderError
+from app.core.db.repositories.process_repo import STALE_WRITE, STEP_TIMING_FIELDS, ProcessRepository, RecipeLinkError
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.domain.expiry_ready_date_rules import assert_expiry_after_ready_duration
 from app.core.security.permissions import requires_auth, requires_role
@@ -758,6 +758,9 @@ def register_routes(bp):
                 return jsonify({"error": "Process not found"}), 404
 
             return jsonify({"message": "Process deleted successfully"}), 200
+        except RecipeLinkError as exc:
+            db_session.rollback()  # release the workflow
+            return jsonify({"error": str(exc)}), 409
         except IntegrityError:
             # A batch committed after the check above: the foreign key refused the delete.
             db_session.rollback()
@@ -833,6 +836,9 @@ def register_routes(bp):
             )
         except InvalidInputError as exc:
             return exc.response()
+        except RecipeLinkError as exc:
+            db_session.rollback()  # release the workflow
+            return InvalidInputError({exc.field: str(exc)}).response()
         except IntegrityError:
             db_session.rollback()
             return jsonify({"error": "Could not create step"}), 409
@@ -896,6 +902,9 @@ def register_routes(bp):
                 timing=timing,
                 if_match=_if_match_token(),
             )
+        except RecipeLinkError as exc:
+            db_session.rollback()  # release the workflow
+            return InvalidInputError({exc.field: str(exc)}).response()
         except IntegrityError:
             db_session.rollback()
             return jsonify({"error": "Could not update step"}), 409
@@ -981,7 +990,7 @@ def register_routes(bp):
                 return jsonify({"error": "Step not found"}), 404
 
             return jsonify({"message": "Reordered"}), 200
-        except StepOrderError as exc:
+        except RecipeLinkError as exc:
             return InvalidInputError({"orders": str(exc)}).response()
         except Exception as e:
             try:
@@ -1031,6 +1040,9 @@ def register_routes(bp):
                 process_id=process_uuid,
                 org_id=org_id,
             )
+        except RecipeLinkError as exc:
+            db_session.rollback()  # release the workflow
+            return jsonify({"error": str(exc)}), 409
         except IntegrityError:
             # A batch recorded this step after the check above: the foreign key refused the delete.
             db_session.rollback()

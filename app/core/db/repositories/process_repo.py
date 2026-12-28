@@ -3,22 +3,19 @@
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.backend.event_writer import EventWriter
 from app.core.db.models.process import Process, ProcessCategory
 from app.core.db.models.process_version import ProcessVersion
 from app.core.db.models.step import Step
+from app.core.domain.recipe_links import RecipeLinkError, StepLinks, added_problems, links_of, moved, who_uses
 from app.observability import start_span
 
 # Returned by the write methods below when an ``if_match`` token no longer matches the
 # row's (locked) ``updated_at`` -- the caller maps it to HTTP 409 with the current state.
 STALE_WRITE = "stale_write"
-
-
-class StepOrderError(ValueError):
-    """A reorder would run a step before the one that makes what it uses. The message is for the person."""
 
 
 def _updated_at_iso(dt) -> str:
@@ -93,26 +90,6 @@ def _current_steps(db: Session, process_id: UUID) -> list[Step]:
     return db.query(Step).filter(Step.process_id == process_id).order_by(Step.step_number).all()
 
 
-def _used_too_early(steps: list[Step], positions: dict[UUID, Decimal]) -> dict[tuple[UUID, UUID], str]:
-    """Each (step, the step that makes what it uses) that these positions put the wrong way round, in words."""
-    makers = {
-        str(output["id"]): (step, output)
-        for step in steps
-        for output in step.outputs or []
-        if isinstance(output, dict) and output.get("id")
-    }
-    found = {}
-    for step in steps:
-        for item in step.inputs or []:
-            maker, output = makers.get(str(isinstance(item, dict) and item.get("source_output_id")), (None, None))
-            if maker is not None and maker is not step and positions[maker.id] >= positions[step.id]:
-                found[step.id, maker.id] = (
-                    f"{step.name} uses {output.get('name') or 'an output'}, which {maker.name} makes. "
-                    f"Keep {step.name} after {maker.name}, or change what {step.name} uses first."
-                )
-    return found
-
-
 def _step_diff(before: Step, after: Step) -> dict:
     diff = {}
     for field in ("step_number", "name", "description", "inputs", "outputs", "execution_prompts"):
@@ -128,6 +105,105 @@ class ProcessRepository:
 
     def __init__(self, db: Session):
         self.db = db
+
+    # ── Links between steps (app/core/domain/recipe_links.py) ───────────────────────────────
+
+    def _locked_links(self, process_id: UUID, org_id: UUID, inputs: list | None = None) -> list[StepLinks]:
+        """Lock the workflow, then read its steps, so two saves can't make a bad link between them.
+
+        ``inputs`` are the ones about to be saved. A workflow whose output they use is locked with this one, in id
+        order, so that output can't be removed meanwhile. The lock doesn't hold up starting or recording a batch.
+        """
+        used = {
+            str(row["source_output_id"])
+            for row in inputs or []
+            if isinstance(row, dict) and row.get("source_output_id")
+        }
+        makers = {maker_id for maker_id, _outputs in self._steps_making(org_id, used)}
+        (
+            self.db.query(Process.id)
+            .filter(Process.org_id == org_id, Process.id.in_({process_id, *makers}))
+            .order_by(Process.id)
+            .with_for_update(key_share=True)
+            .all()
+        )
+        steps = self.db.query(Step).filter(Step.process_id == process_id).populate_existing().all()
+        return [links_of(step) for step in steps]
+
+    def _steps_making(self, org_id: UUID, output_ids: set[str]) -> list[tuple[UUID, list]]:
+        if not output_ids:
+            return []
+        return (
+            self.db.query(Step.process_id, Step.outputs)
+            .filter(Step.org_id == org_id, or_(*(Step.outputs.contains([{"id": oid}]) for oid in output_ids)))
+            .all()
+        )
+
+    def _used_elsewhere(self, process_id: UUID, org_id: UUID, output_ids: set[str]) -> list[str]:
+        """The steps of other workflows that use these outputs: "Blend in Gin"."""
+        if not output_ids:
+            return []
+        rows = (
+            self.db.query(Step.name, Process.name)
+            .join(Process, Process.id == Step.process_id)
+            .filter(Step.org_id == org_id, Step.process_id != process_id)
+            .filter(or_(*(Step.inputs.contains([{"source_output_id": oid}]) for oid in output_ids)))
+            .order_by(Process.name, Step.position)
+            .all()
+        )
+        return [f"{step} in {workflow}" for step, workflow in rows]
+
+    def _check_links(
+        self, process_id: UUID, org_id: UUID, before: list[StepLinks], after: list[StepLinks], saving=None
+    ) -> None:
+        """Raise RecipeLinkError for a problem this change would add. The workflow is locked."""
+        gone = {oid: name for step in before for oid, name in step.makes.items()}
+        for step in after:
+            for oid in step.makes:
+                gone.pop(oid, None)
+        added = added_problems(before, after, saving)
+        missing = {oid for kind, _step, oid in added if kind == "missing"}
+        elsewhere = {
+            str(row["id"])
+            for _maker, outputs in self._steps_making(org_id, missing | set(gone))
+            for row in outputs
+            if isinstance(row, dict) and row.get("id")
+        }
+        for oid, output in gone.items():
+            if oid in elsewhere:
+                continue
+            users = [step.name for step in after if any(used == oid for used, _ in step.uses)]
+            users += self._used_elsewhere(process_id, org_id, {oid})
+            if users:
+                raise RecipeLinkError(
+                    "outputs",
+                    f"{who_uses(users)} {output}. Pick something else there first, then remove {output}.",
+                )
+        had = {(step.id, oid) for step in before for oid, _called in step.uses}
+        for (kind, step_id, oid), problem in added.items():
+            if kind != "missing" or oid not in elsewhere:
+                raise RecipeLinkError("position" if (step_id, oid) in had else "inputs", problem)
+
+    def _rename_where_used(self, step: Step, before: list[StepLinks]) -> list[str]:
+        """An input keeps its link by id. Where it still shows the output's old name, show the new one."""
+        old = next(links.makes for links in before if links.id == step.id)
+        new = links_of(step).makes
+        changed = []
+        for other in _current_steps(self.db, step.process_id):
+            if other.id == step.id or not isinstance(other.inputs, list):
+                continue
+            inputs = [
+                {**row, "name": new[str(row.get("source_output_id"))]}
+                if isinstance(row, dict)
+                and str(row.get("source_output_id")) in new
+                and row.get("name") == old.get(str(row["source_output_id"]))
+                else row
+                for row in other.inputs
+            ]
+            if inputs != other.inputs:
+                other.inputs = inputs
+                changed.append(str(other.id))
+        return changed
 
     def create_process(
         self,
@@ -298,6 +374,12 @@ class ProcessRepository:
             if not process:
                 return False
 
+            before = self._locked_links(process_id, org_id)
+            users = self._used_elsewhere(process_id, org_id, {oid for step in before for oid in step.makes})
+            if users:
+                raise RecipeLinkError(
+                    "process", f"{who_uses(users)} what this workflow makes. Pick something else there first."
+                )
             steps = _current_steps(self.db, process_id)
             ew = EventWriter(self.db, org_id)
             ew.emit(
@@ -334,6 +416,7 @@ class ProcessRepository:
             if not process:
                 return None
 
+            before = self._locked_links(process_id, org_id, inputs)
             step = Step(
                 org_id=org_id,
                 process_id=process_id,
@@ -351,6 +434,7 @@ class ProcessRepository:
             _ = step.id
 
             all_steps = _current_steps(self.db, process_id)
+            self._check_links(process_id, org_id, before, [links_of(s) for s in all_steps], saving=step.id)
             pv = _insert_process_version(self.db, org_id, process, all_steps, change_summary=f"Added step: {name}")
 
             ew = EventWriter(self.db, org_id)
@@ -398,6 +482,7 @@ class ProcessRepository:
             if not process:
                 return None
 
+            links_before = self._locked_links(process_id, org_id, inputs)
             step = self.db.query(Step).filter(Step.id == step_id, Step.process_id == process_id).first()
             if not step:
                 return None
@@ -448,7 +533,10 @@ class ProcessRepository:
                     self.db.rollback()  # nothing to persist -- release the FOR UPDATE lock now
                 return step
 
+            self.db.flush()
             all_steps = _current_steps(self.db, process_id)
+            self._check_links(process_id, org_id, links_before, [links_of(s) for s in all_steps], saving=step.id)
+            renamed_in = self._rename_where_used(step, links_before)
             pv = _insert_process_version(
                 self.db, org_id, process, all_steps, change_summary=f"Updated step: {step.name}"
             )
@@ -463,6 +551,7 @@ class ProcessRepository:
                     "process_version_id": str(pv.id),
                     "version_number": pv.version_number,
                     "change_summary": f"Updated step: {step.name}",
+                    **({"inputs_renamed_in": renamed_in} if renamed_in else {}),
                 },
                 diff={"step": diff},
             )
@@ -481,6 +570,7 @@ class ProcessRepository:
             if not process:
                 return False
 
+            before = self._locked_links(process_id, org_id)
             step = self.db.query(Step).filter(Step.id == step_id, Step.process_id == process_id).first()
             if not step:
                 return False
@@ -490,6 +580,7 @@ class ProcessRepository:
             self.db.flush()
 
             remaining_steps = _current_steps(self.db, process_id)
+            self._check_links(process_id, org_id, before, [links_of(s) for s in remaining_steps])
             pv = _insert_process_version(
                 self.db, org_id, process, remaining_steps, change_summary=f"Deleted step: {step_snap['name']}"
             )
@@ -529,7 +620,7 @@ class ProcessRepository:
 
         Returns None on success, or one of 'process_not_found' | 'no_steps' |
         'step_not_found' | STALE_WRITE identifying which validation failed — the route
-        maps that to the matching HTTP status/message. Raises StepOrderError when the new
+        maps that to the matching HTTP status/message. Raises RecipeLinkError when the new
         order would put a step before one whose output it uses.
 
         ``if_match``: opt-in optimistic concurrency. The structural-version token is the
@@ -547,6 +638,7 @@ class ProcessRepository:
             if not process:
                 return "process_not_found"
 
+            links = self._locked_links(process_id, org_id)
             # Lock all steps for this process to prevent concurrent reorder collisions.
             locked = (
                 self.db.query(Step.id, Step.updated_at).filter(Step.process_id == process_id).with_for_update().all()
@@ -564,14 +656,8 @@ class ProcessRepository:
                 if step_uuid not in locked_ids:
                     return "step_not_found"
 
-            # A step can't run before the one it uses. Only a move that causes this is refused, so an
-            # order that is already wrong can be put right one move at a time.
-            steps = _current_steps(self.db, process_id)
-            now = {step.id: step.position for step in steps}
-            already = _used_too_early(steps, now)
-            for pair, problem in _used_too_early(steps, now | dict(updates)).items():
-                if pair not in already:
-                    raise StepOrderError(problem)
+            # A step can't run before the one it uses.
+            self._check_links(process_id, org_id, links, moved(links, dict(updates)))
 
             for step_uuid, position in updates:
                 updated = (
