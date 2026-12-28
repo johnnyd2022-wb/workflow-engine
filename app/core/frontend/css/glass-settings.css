@@ -1,0 +1,76 @@
+#page-content:has([data-nav-section="settings"]) {
+  --ui-accent: var(--wave-pill);
+  --ui-accent-strong: var(--wave-pill);
+  --ui-accent-soft: var(--wave-stroke);
+}
+#page-content:has([data-nav-section="settings"]) :is(.settings-card,.pp-card,.st-card,.ig-item,.ts-section,.nt-card,.ai-card,.settings-nav) {
+  background: var(--wave-panel);
+  border-color: var(--wave-stroke);
+  border-radius: 20px;
+  box-shadow: 0 8px 28px #19193808;
+}
+#page-content .settings-overview .settings-nav {
+  padding: 6px;
+  gap: 4px;
+}
+#page-content .settings-overview .settings-nav a {
+  display: grid;
+  align-items: center;
+  min-height: 44px;
+  border-radius: 15px;
+  box-sizing: border-box;
+}
+#page-content .settings-overview .settings-nav a:hover { background: var(--wave-stroke); }
+html[data-spa-theme] #page-content .settings-overview .settings-nav a[aria-current] {
+  background: var(--wave-pill);
+  color: var(--wave-active);
+}
+#page-content #settings-account .card-header { display: block; }
+#page-content .settings-intro {
+  margin: 6px 0 0;
+  line-height: 1.5;
+  color: var(--ui-text-muted);
+  font-size: 14px;
+}
+#page-content .settings-card .card-title { color: var(--wave-ink); letter-spacing: -.035em; }
+#page-content .settings-overview .form-input { border-radius: 12px; }
+@media (min-width: 960px) {
+  #page-content .settings-layout:has(.settings-nav) {
+    display: grid;
+    grid-template-columns: 232px minmax(0,1fr);
+    align-items: start;
+    gap: 24px;
+  }
+  #page-content .settings-overview .settings-nav {
+    display: grid;
+    width: 100%;
+    margin: 0;
+  }
+}
+@media (max-width: 959px) {
+  #page-content .settings-overview .settings-nav {
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    width: 100%;
+    max-width: 640px;
+    margin-bottom: 16px;
+  }
+  #page-content .settings-overview .settings-nav a {
+    white-space: normal;
+    text-align: center;
+  }
+}
+@media (max-width: 767px) {
+  #page-content:has([data-nav-section="settings"]) .section-tabs .flow-mode-segmented {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    border-radius: 22px;
+  }
+  #page-content:has([data-nav-section="settings"]) .section-tabs .flow-mode-segment {
+    flex: 1 1 30%;
+    padding-inline: 5px;
+    white-space: normal;
+    text-align: center;
+  }
+}

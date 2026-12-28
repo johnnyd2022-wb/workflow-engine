@@ -9,12 +9,13 @@
 {% endblock %}
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='glass-settings.css') }}">
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='people.css') }}">
   <div class="max-content workspace-overview pp-page" data-people-root aria-busy="true">
     <header class="workspace-header pp-header">
       <div>
         <h1>People and roles</h1>
-        <p class="workspace-caption">Who can use this organisation, and what each person can see and do. The server enforces every role.</p>
+        <p class="workspace-caption">Invite your team and choose what each person can see and do.</p>
       </div>
       <div class="workspace-header__actions">
         <button type="button" class="workspace-button workspace-button--primary" data-people-add>Invite someone</button>

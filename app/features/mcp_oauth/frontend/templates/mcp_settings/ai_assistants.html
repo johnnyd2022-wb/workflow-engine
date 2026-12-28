@@ -9,6 +9,7 @@
 {% endblock %}
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='glass-settings.css') }}">
 {# Inside the content block: a boosted navigation swaps only #page-content. #}
 <link rel="stylesheet" href="{{ url_for('mcp_pages.static', filename='ai-assistants.css') }}">
 <div class="max-content workspace-overview ai-page" data-ai-root
@@ -17,7 +18,7 @@
   <header class="workspace-header">
     <div>
       <h1>AI assistants</h1>
-      <p class="workspace-caption">Connect Claude, ChatGPT or another assistant to biz-e. It signs in as the person who connects it and can only read what that person can already see. It can't change anything.</p>
+      <p class="workspace-caption">Connect Claude, ChatGPT or another assistant to biz-e. Each assistant can only read what the person who connected it can see. It can't change anything.</p>
     </div>
   </header>
 

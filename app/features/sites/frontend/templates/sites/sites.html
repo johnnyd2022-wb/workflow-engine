@@ -2,12 +2,13 @@
 {% block title %}Sites · Settings{% endblock %}
 {% block body_class %}sites-page{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='glass-settings.css') }}">
 <link rel="stylesheet" href="{{ url_for('sites.static', filename='sites.css') }}">
 <div class="max-content workspace-overview st-page" data-sites-root aria-busy="true">
   <header class="workspace-header">
     <div>
       <h1>Sites</h1>
-      <p class="workspace-caption">Where you make, store and sell. Stock and batches are recorded at a site; anything without one goes to the default.</p>
+      <p class="workspace-caption">Manage where you make, store and sell. We use your default site for stock and batches without a site.</p>
     </div>
     <div class="workspace-header__actions">
       <button type="button" class="workspace-button workspace-button--primary" data-sites-add hidden>Add a site</button>

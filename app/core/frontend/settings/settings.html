@@ -18,6 +18,7 @@
 {% endblock %}
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='glass-settings.css') }}">
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='settings-design.css') }}">
   <div class="max-content workspace-overview settings-overview" data-settings-root>
 
@@ -54,6 +55,7 @@
           <section class="workspace-card settings-card">
             <div class="card-header">
               <h2 class="card-title">Account information</h2>
+              <p class="settings-intro">Check your company details and update how we can reach you.</p>
             </div>
             <div class="card-content">
           <div id="settings-load-status" role="status" class="settings-load-status">Loading your account…</div>

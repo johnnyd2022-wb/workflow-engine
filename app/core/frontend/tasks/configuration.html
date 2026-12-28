@@ -1,6 +1,7 @@
 {% extends "shared/base_spa.html" %}
 {% block title %}Task settings{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='glass-settings.css') }}">
 <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='task-settings.css') }}">
 {# Alpine calls init() itself; an x-init="init()" here loaded the settings twice. #}
 <div class="max-content workspace-overview task-settings" x-data="coreTaskConfiguration()"
@@ -8,7 +9,7 @@
   <header class="workspace-header">
     <div>
       <h1>Task settings</h1>
-      <p class="workspace-caption">When Production tasks show up in Notifications, and how long finished ones stay on the board.</p>
+      <p class="workspace-caption">Choose when we remind you about production tasks and how long completed tasks stay on your board.</p>
     </div>
     <div class="workspace-header__actions">
       <a href="/core?tab=tasks" class="workspace-button">Open tasks</a>

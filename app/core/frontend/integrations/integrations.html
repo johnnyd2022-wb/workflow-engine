@@ -7,6 +7,7 @@
 {% endblock %}
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='glass-settings.css') }}">
   {% if crm_enabled %}
   <script src="{{ url_for('crm.serve_crm_js', filename='integrations.js') }}" defer data-alpine-component="xeroIntegration"></script>
   {% endif %}
@@ -17,7 +18,7 @@
     <header class="workspace-header">
       <div>
         <h1>Integrations</h1>
-        <p class="workspace-caption">The accounting software biz-e reads invoices and contacts from. Connect one; how sales are matched to batches is in Sales settings.</p>
+        <p class="workspace-caption">Connect one accounting service to bring in your invoices and contacts. Choose how to match sales to batches in Sales settings.</p>
       </div>
     </header>
 

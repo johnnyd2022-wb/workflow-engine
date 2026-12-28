@@ -243,3 +243,25 @@ def test_departure_cancels_pending_profile_load(browser, app_url, workspace_user
         assert page.evaluate("window.__settingsPendingSignal.aborted")
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_people_invite_sheet_is_anchored(browser, app_url, workspace_user, width):
+    context, page = _page(browser, app_url, workspace_user, width)
+    try:
+        page.goto("/core/people")
+        page.locator("[data-people-add]").click()
+        dialog = page.get_by_role("dialog", name="Invite someone")
+        expect(dialog).to_be_visible()
+        page.wait_for_function(
+            """() => {
+                const rect = document.querySelector('[data-people-dialog]').getBoundingClientRect()
+                return Math.abs(rect.bottom - innerHeight) < 2 &&
+                    (innerWidth > 767 || rect.width >= innerWidth - 2)
+            }""",
+            timeout=3000,
+        )
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+    finally:
+        context.close()

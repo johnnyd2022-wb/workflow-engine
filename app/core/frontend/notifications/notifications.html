@@ -8,12 +8,13 @@
 {% endblock %}
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='glass-settings.css') }}">
 <div id="notifications-page-marker" hidden aria-hidden="true"></div>
 <main class="nt-page workspace-overview workspace-page" data-notifications-page aria-busy="true">
   <header class="workspace-header">
     <div>
       <h1>Notifications</h1>
-      <p>What needs you, late first. Each one has the action that resolves it.</p>
+      <p>See what needs your attention. Overdue items come first.</p>
     </div>
   </header>
 
