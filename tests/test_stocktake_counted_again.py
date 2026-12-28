@@ -163,6 +163,81 @@ def test_a_shortage_written_off_is_not_also_what_came_back_from_there(st):
     assert (_left(st, lot), _left(st, in_car)) == (11, 2)
 
 
+def _partly_explained(st):
+    """The books say 10 here and 3 in the car. 11 and 1 were counted. Of the 2 missing from the car, 1 was broken."""
+    lot, client = st["lot"]("VAT44", 13), st["client"]
+    in_car, _ = st["repo"].move_lot(st["org"].id, lot.id, "3", st["car"].id, TODAY)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "11", (CAR, "VAT44"): "1"})
+    parts = [{"reason": "broken", "quantity": "1"}, {"reason": "investigating", "quantity": "1"}]
+    url = f"/api/core/stocktakes/{body['id']}/lines/{_line(body, 'VAT44', CAR)['id']}/resolve"
+    assert client.post(url, json={"reasons": parts}).status_code == 200
+    return lot, in_car, body
+
+
+@pytest.mark.parametrize("car_again", [True, False])
+def test_the_rest_of_a_partly_explained_shortage_can_be_what_came_back(st, car_again):
+    lot, in_car, body = _partly_explained(st)
+    client, car = st["client"], str(st["car"].id)
+    body = _count(client, body, {(MAIN, "VAT44"): "11", **({(CAR, "VAT44"): "1"} if car_again else {})})
+    back = _resolve(client, body, "VAT44", "returned", "1", location_id=car)
+    assert back.status_code == 200, back.get_json()
+    assert (_left(st, lot), _left(st, in_car)) == (11, 1)
+    body = _count(client, body, {(CAR, "VAT44"): "1"})
+    assert _line(body, "VAT44", CAR)["status"] == "matched"
+
+
+def test_a_shortage_explained_in_two_parts_is_not_also_what_came_back(st):
+    """The recount finds the car's other bottle, so nothing is missing there any more."""
+    lot, in_car, body = _partly_explained(st)
+    body = _count(st["client"], body, {(MAIN, "VAT44"): "11", (CAR, "VAT44"): "2"})
+    back = _resolve(st["client"], body, "VAT44", "returned", "1", location_id=str(st["car"].id))
+    assert back.status_code == 400 and "already explained" in back.get_json()["error"]
+    assert (_left(st, lot), _left(st, in_car)) == (10, 2)
+
+
+def test_no_more_comes_back_than_is_still_missing_there(st):
+    lot, in_car, body = _partly_explained(st)
+    body = _count(st["client"], body, {(MAIN, "VAT44"): "12", (CAR, "VAT44"): "1"})
+    back = _resolve(st["client"], body, "VAT44", "returned", "2", location_id=str(st["car"].id))
+    assert back.status_code == 400 and "already explained" in back.get_json()["error"]
+    assert (_left(st, lot), _left(st, in_car)) == (10, 2)
+
+
+def test_what_is_still_missing_comes_back_to_one_place_only(st):
+    """Two places have 1 too many, and the car is 1 short. The car's bottle can only be one of them."""
+    van = StockLocation(org_id=st["org"].id, name="Van", inside_licensed_area=False)
+    st["db"].add(van)
+    st["db"].commit()
+    lot, in_car, body = _partly_explained(st)
+    in_van, _ = st["repo"].move_lot(st["org"].id, lot.id, "3", van.id, TODAY)
+    client, car = st["client"], str(st["car"].id)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): "8", (CAR, "VAT44"): "1", ("Van", "VAT44"): "4"})
+    assert _resolve(client, body, "VAT44", "returned", "1", location_id=car).status_code == 200
+    body = _count(client, body, {("Van", "VAT44"): "4"})
+    again = _resolve(client, body, "VAT44", "returned", "1", "Van", location_id=car)
+    assert again.status_code == 400 and "Count it again there first" in again.get_json()["error"]
+    assert [_left(st, held) for held in (lot, in_car, in_van)] == [8, 1, 3]
+
+
+def test_a_finished_stocktake_can_be_counted_again_until_its_difference_is_settled(st):
+    """A was finished with 3 under investigation. They were counted again, then another stocktake wrote them off."""
+    lot, one = _short_by_3(st)
+    client = st["client"]
+    assert _resolve(client, one, "VAT44", "investigating", "3").status_code == 200
+    assert client.post(f"/api/core/stocktakes/{one['id']}/complete").status_code == 200
+    two = _count(client, _start(client), {(MAIN, "VAT44"): "47"})
+    one = _count(client, one, {(MAIN, "VAT44"): "47"})
+    assert (one["status"], _line(one, "VAT44")["status"]) == ("done", "open")
+    assert _resolve(client, two, "VAT44", "unexplained_loss", "3").status_code == 200
+    _refused(_resolve(client, one, "VAT44", "unexplained_loss", "3"))
+    _refused(_resolve(client, one, "VAT44", "investigating", "3"))
+    one = _count(client, one, {(MAIN, "VAT44"): "47"})
+    assert (one["status"], _line(one, "VAT44")["status"]) == ("done", "matched")
+    assert _left(st, lot) == 47
+    settled = client.put(f"/api/core/stocktakes/{one['id']}/lines/{_line(one, 'VAT44')['id']}", json={"counted": "46"})
+    assert settled.status_code == 409 and settled.get_json()["error"] == "This stocktake is finished"
+
+
 def test_stock_corrected_in_another_place_since_this_was_counted_is_not_moved_from_there(st):
     lot, client = st["lot"]("VAT44", 13), st["client"]
     in_car, _ = st["repo"].move_lot(st["org"].id, lot.id, "3", st["car"].id, TODAY)

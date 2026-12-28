@@ -517,39 +517,94 @@ def _corrected_since_counted(session, org_id: UUID, line: StocktakeLine, other: 
     return corrections.filter(StocktakeLine.inventory_item_id.in_(near)).first() is not None
 
 
-def _refuse_explained_twice(session, org_id: UUID, line: StocktakeLine, item, places: dict[UUID, str], lots) -> None:
+def _still_to_explain(session, line: StocktakeLine) -> Decimal:
+    """How much of a counted line's difference nobody has explained yet: below 0 when stock is short."""
+    if line.status not in ("open", "investigating") or line.counted_quantity is None:
+        return Decimal("0")
+    difference = _d(line.counted_quantity) - _d(line.expected_quantity)
+    if line.status == "open":
+        return difference
+    held = (
+        session.query(func.coalesce(func.sum(StocktakeResolution.quantity), 0))
+        .filter(
+            StocktakeResolution.org_id == line.org_id,
+            StocktakeResolution.line_id == line.id,
+            StocktakeResolution.reason == "investigating",
+        )
+        .scalar()
+    )
+    return -_d(held) if difference < 0 else _d(held)
+
+
+def _refuse_explained_twice(session, org_id: UUID, line: StocktakeLine, item, places: dict, lots, cleaned) -> None:
     """A reason that moves stock between two places changes both, so neither may have had its difference explained.
 
     Say the car is 1 short and that was written off. Bringing 1 back from the car for a surplus here would take it off
     the car again, below what was counted there. While the stocktake that explained it is open, a recount here wouldn't
     help: the car still holds what was counted.
+
+    If only part of the car's difference was explained, the rest can still be this stock. The car's latest count says
+    how much that is.
     """
     lots = lots.all()
-    explained = {
-        lot_id
-        for (lot_id,) in session.query(StocktakeLine.inventory_item_id)
-        .join(StocktakeResolution, StocktakeResolution.line_id == StocktakeLine.id)
+    counts = (
+        session.query(StocktakeLine)
         .join(Stocktake, Stocktake.id == StocktakeLine.stocktake_id)
         .filter(
             Stocktake.org_id == org_id,
             Stocktake.status == "counting",
             StocktakeLine.id != line.id,
+            StocktakeLine.counted_quantity.isnot(None),
             StocktakeLine.inventory_item_id.in_([other.id for other in lots]),
+        )
+        .order_by(StocktakeLine.counted_after_seq.asc().nullsfirst(), StocktakeLine.id.asc())
+        .populate_existing()
+        .all()
+    )
+    explained = {
+        line_id
+        for (line_id,) in session.query(StocktakeResolution.line_id).filter(
+            StocktakeResolution.org_id == org_id,
+            StocktakeResolution.line_id.in_([counted.id for counted in counts]),
             StocktakeResolution.reason != "investigating",
         )
     }
+    explained = {counted.inventory_item_id for counted in counts if counted.id in explained}
+    latest = {counted.inventory_item_id: counted for counted in counts}
+    moves = {}
+    for reason, qty, _, place, _ in cleaned:
+        if reason in ("found_elsewhere", "returned"):
+            moves[place] = moves.get(place, Decimal("0")) + (qty if reason == "found_elsewhere" else -qty)
     for other in lots:
         where = places[other.location_id]
         if other.id in explained:
-            raise ValueError(
-                f"The difference in {item.name} at {where} is already explained in a stocktake that's still open, so "
-                "it can't be this stock as well. Choose another reason"
-            )
+            rest, moved = _still_to_explain(session, latest[other.id]), moves[other.location_id]
+            if rest * moved <= 0 or abs(rest) < abs(moved):
+                raise ValueError(
+                    f"The difference in {item.name} at {where} is already explained in a stocktake that's still open, "
+                    "so it can't be this stock as well. Choose another reason"
+                )
+            if _corrected_since_counted(session, org_id, latest[other.id]):
+                raise ValueError(
+                    f"The stock of {item.name} at {where} was corrected after it was counted there, so its difference "
+                    "may already be explained. Count it again there first"
+                )
         if _corrected_since_counted(session, org_id, line, other.id):
             raise ValueError(
                 f"The stock of {item.name} at {where} was corrected after you counted this, so this difference may "
                 "already be explained. Count it again first"
             )
+
+
+def can_count(count: Stocktake, line: StocktakeLine) -> bool:
+    """Whether the line can be counted, or counted again.
+
+    A finished stocktake still takes a count of a line that was left under investigation, and goes on taking them
+    until that difference is settled: its stock can be corrected again after any of those counts.
+    """
+    if count.status != "done":
+        return line.status != "resolved"
+    return line.status == "investigating" or (line.status == "open" and line.counted_quantity is not None)
 
 
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
@@ -559,9 +614,9 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
     is compared with the stock as it stands after any parts already resolved.
     """
     count, line = _lock_line(session, line.org_id, line)
-    if count.status == "done" and line.status != "investigating":
-        raise ValueError("This stocktake is finished")
-    if line.status == "resolved":
+    if not can_count(count, line):
+        if count.status == "done":
+            raise ValueError("This stocktake is finished")
         raise ValueError("This line's difference has already been resolved")
     try:
         value = _d(counted)
@@ -721,7 +776,8 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         others = session.query(InventoryItem).filter(
             InventoryItem.org_id == org_id, InventoryItem.id.in_(linked), InventoryItem.location_id.in_(moves_with)
         )
-        _refuse_explained_twice(session, org_id, line, item, {place: known[place].name for place in moves_with}, others)
+        names = {place: known[place].name for place in moves_with}
+        _refuse_explained_twice(session, org_id, line, item, names, others, cleaned)
     if return_places:
         lots = (
             session.query(InventoryItem)
@@ -1523,7 +1579,7 @@ def count_stocktake_line(stocktake_id: str, line_id: str):
     line = _line(st, line_id)
     if line is None:
         return jsonify({"error": "Line not found"}), 404
-    if st.status == "done" and line.status != "investigating":
+    if st.status == "done" and not can_count(st, line):
         return jsonify({"error": "This stocktake is finished"}), 409
     try:
         counted = read_json(CountStockInput).counted

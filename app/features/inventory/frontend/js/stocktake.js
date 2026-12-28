@@ -310,7 +310,9 @@
         el('div', { className: 'st-line-name', text: line.name + (line.batch ? ' · ' + line.batch : '') }),
         el('div', { className: 'st-line-meta' }, ['Expected ' + line.expected + ' ' + line.unit + variance + ' ', statusChip(line)])
       ]));
-      var editable = canAdjust && (current.status !== 'done' || line.status === 'investigating') && line.status !== 'resolved';
+      // A finished count's difference can be counted again until it's settled (can_count in stocktake.py).
+      var editable = canAdjust && line.status !== 'resolved' &&
+        (current.status !== 'done' || line.status === 'investigating' || toResolve(line));
       if (editable) {
         var input = el('input', { type: 'number', min: '0', step: line.whole_units ? '1' : 'any', inputmode: line.whole_units ? 'numeric' : 'decimal',
           'aria-label': 'Counted ' + line.name + (line.batch ? ' ' + line.batch : ''), value: line.counted === null ? '' : line.counted });
