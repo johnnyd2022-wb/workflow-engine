@@ -4,7 +4,8 @@ The switch, the ticked roles and contact sharing together decide what assistants
 together. The page sends only what the person changed, with ``seen``: all three as it showed them. If they have moved
 on, nothing is saved and the page shows what is there now, so the person chooses again. Without ``seen`` (a page from
 before this check, sending its whole form) a save that would widen access is refused; one that only narrows it is not.
-Switching assistants off is never refused for being out of date. Call with ``lock_role_administration`` held.
+Switching assistants off is never refused for being out of date: that part is saved, the rest is left as it is now, and
+the answer says so. Call with ``lock_role_administration`` held.
 """
 
 from __future__ import annotations
@@ -22,16 +23,36 @@ def _access(settings: dict) -> dict:
     return {**{field: settings[field] for field in _SWITCHES}, "allowed_roles": set(settings["allowed_roles"])}
 
 
-def check_settings_edit(now: dict, changes: dict, seen: dict | None) -> None:
-    """Raise ``ChangedElsewhereError`` when saving ``changes`` could undo what somebody else saved. ``now`` is
-    ``settings_service.get_settings``."""
+def gives_more_access(now: dict, changes: dict) -> bool:
+    """Whether ``changes`` would let assistants read anything they can't read ``now``."""
+    is_now, wanted = _access(now), _access({**now, **changes})
+    more = any(wanted[field] and not is_now[field] for field in _SWITCHES)
+    return more or bool(wanted["allowed_roles"] - is_now["allowed_roles"])
+
+
+ONLY_SWITCHED_OFF = (
+    "Assistants are now off. Nothing else was saved, because this page was out of date. It now shows what is there."
+)
+
+
+def settings_to_save(now: dict, changes: dict, seen: dict | None) -> tuple[dict, str | None]:
+    """What to save of ``changes``, and what to tell the person if that isn't all of it. ``now`` is
+    ``settings_service.get_settings``. Raises ``ChangedElsewhereError`` when saving could undo what somebody else saved."""
+    try:
+        _check(now, changes, seen)
+    except ChangedElsewhereError:
+        if now["enabled"] and changes.get("enabled") is False:
+            return {"enabled": False}, ONLY_SWITCHED_OFF
+        raise
+    return changes, None
+
+
+def _check(now: dict, changes: dict, seen: dict | None) -> None:
     if changes == {"enabled": False}:
         return
     is_now = _access(now)
     if seen is None:
-        wanted = _access({**now, **changes})
-        widens = any(wanted[field] and not is_now[field] for field in _SWITCHES)
-        if widens or wanted["allowed_roles"] - is_now["allowed_roles"]:
+        if gives_more_access(now, changes):
             raise ChangedElsewhereError(
                 "This page is out of date, so assistants can't be given more access from it. Reload the page, then "
                 "make your change. Nothing was saved.",

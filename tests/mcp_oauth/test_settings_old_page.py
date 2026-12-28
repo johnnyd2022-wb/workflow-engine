@@ -94,6 +94,25 @@ def test_switching_off_goes_through_whatever_else_changed(world, db):
     assert world.anon().get("/api/core/inventory", headers=bearer(token)).status_code == 403
 
 
+@pytest.mark.parametrize("sees", [False, True], ids=["page-from-before-this-check", "page-of-today"])
+def test_switching_off_goes_through_with_the_rest_of_an_out_of_date_form(world, db, sees):
+    """Codex on !1072: the old page sends all it has ticked, so a role removed since stopped it switching off."""
+    world.enable(roles=["admin", "member"])
+    _grant, token, _refresh = mint_grant(db, world.users["admin"], world.client_row)
+    form = {"enabled": False, "allowed_roles": [ADMIN, MEMBER, SALES], "share_customer_contacts": True}
+    page = world.seen(**form) if sees else form
+    assert _save(world, world.seen(allowed_roles=[ADMIN])).status_code == 200
+
+    answer = _save(world, page)
+    assert answer.status_code == 200, answer.get_json()
+    assert _access(db, world.org.id) == (False, [ADMIN], False)
+    assert answer.get_json()["notice"] == (
+        "Assistants are now off. Nothing else was saved, because this page was out of date. It now shows what is there."
+    )
+    assert world.anon().get("/api/core/inventory", headers=bearer(token)).status_code == 403
+    assert _save(world, page).status_code == 409, "already off, so this only asks for more access"
+
+
 def test_one_change_leaves_the_other_settings_alone(world, db):
     world.enable(roles=["admin"])
     assert _save(world, world.seen(share_customer_contacts=True)).status_code == 200

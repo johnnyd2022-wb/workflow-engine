@@ -59,6 +59,29 @@ def test_s4_turning_mcp_off_is_always_allowed(world, db, two_workers_no_store):
     assert _enabled(db, world.org.id) is False
 
 
+@pytest.mark.parametrize(
+    "change", [{"allowed_roles": ["builtin:admin", "builtin:sales"]}, {"share_customer_contacts": True}]
+)
+def test_s4_access_cannot_be_added_without_a_shared_store_when_mcp_is_already_on(
+    world, db, two_workers_no_store, change
+):
+    world.enable(enabled=True, roles=["admin"])
+    session = world.session("admin")
+    before = session.get("/api/core/mcp/settings").get_json()
+    resp = session.put("/api/core/mcp/settings", json=world.seen(**change))
+    assert resp.status_code == 409, resp.get_json()
+    assert session.get("/api/core/mcp/settings").get_json() == before
+    assert session.put("/api/core/mcp/settings", json=world.seen(enabled=False)).status_code == 200
+    assert _enabled(db, world.org.id) is False
+
+
+def test_s4_a_role_can_be_removed_without_a_shared_store(world, db, two_workers_no_store):
+    world.enable(enabled=True, roles=["admin", "member"])
+    resp = world.session("admin").put("/api/core/mcp/settings", json=world.seen(allowed_roles=["builtin:admin"]))
+    assert resp.status_code == 200, resp.get_json()
+    assert resp.get_json()["allowed_roles"] == ["builtin:admin"]
+
+
 def test_s4_the_cli_refuses_to_turn_mcp_on_without_a_shared_store(world, db, two_workers_no_store):
     from app.cli import cli
 

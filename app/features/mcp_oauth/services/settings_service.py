@@ -14,7 +14,7 @@ from app.core.utils.log_action import log_action
 from app.features.mcp_oauth.repositories.grant_repo import GrantRepository
 from app.features.mcp_oauth.repositories.settings_repo import SettingsRepository
 from app.features.mcp_oauth.services import verified_clients
-from app.features.mcp_oauth.services.settings_edits import ACCESS_FIELDS, check_settings_edit
+from app.features.mcp_oauth.services.settings_edits import ACCESS_FIELDS, gives_more_access, settings_to_save
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -140,11 +140,12 @@ def update_settings(db, org_id: UUID, user_id: UUID | None, body, *, from_page: 
     repo = SettingsRepository(db)
     repo.read_again(org_id)
     now = get_settings(db, org_id)
+    notice = None
     if from_page:
-        check_settings_edit(now, changes, seen)
+        changes, notice = settings_to_save(now, changes, seen)
     keys = validate_role_keys(db, org_id, changes.get("allowed_roles", now["allowed_roles"]))
-    if changes.get("enabled"):
-        _require_shared_store()  # switching off is always allowed
+    if changes.get("enabled", now["enabled"]) and gives_more_access(now, changes):
+        _require_shared_store()  # also when they are on already and this adds a role; taking access away always works
     row = repo.save(
         org_id,
         changes.get("enabled", now["enabled"]),
@@ -170,7 +171,7 @@ def update_settings(db, org_id: UUID, user_id: UUID | None, body, *, from_page: 
     )
     db.commit()
     logger.info("mcp.settings_updated", enabled=row.enabled, roles=len(keys))
-    return get_settings(db, org_id)
+    return {**get_settings(db, org_id), **({"notice": notice} if notice else {})}
 
 
 def prune_custom_role(db, org_id: UUID, role_id: UUID) -> None:

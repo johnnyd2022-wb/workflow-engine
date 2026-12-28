@@ -194,6 +194,30 @@ def test_customer_contact_sharing_is_off_by_default_and_saves_independently(worl
 
 
 @pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_switching_off_from_a_page_left_open_says_the_rest_was_not_saved(world, page, size):
+    """The admin ticks Sales, then thinks again and switches assistants off. Meanwhile Staff was unticked."""
+    from app.core.db import SessionLocal
+    from app.features.mcp_oauth.services.settings_service import update_settings
+
+    def meanwhile(**changes):
+        with SessionLocal() as session:
+            update_settings(session, world.org_id, None, changes, from_page=False)
+
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    meanwhile(enabled=True, allowed_roles=["builtin:admin", "builtin:member"])
+    _open(page, world.admin)
+    _roles(page).get_by_label("Sales", exact=True).check()
+    meanwhile(allowed_roles=["builtin:admin"])
+    page.get_by_role("switch", name=SWITCH_NAME).uncheck()
+    page.get_by_role("button", name="Save changes").click()
+    said = page.locator("[data-ai-status]")
+    expect(said).to_contain_text("Assistants are now off. Nothing else was saved, because this page was out of date.")
+    expect(_roles(page).get_by_label("Sales", exact=True)).not_to_be_checked()
+    assert world.settings() == (False, ["builtin:admin"])
+    _no_sideways_scroll(page, "switched off")
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
 def test_a_page_left_open_does_not_give_back_access_somebody_removed(world, page, size):
     """The admin has the page open to share contacts. Meanwhile Sales is unticked and assistants are switched off."""
     from app.core.db import SessionLocal

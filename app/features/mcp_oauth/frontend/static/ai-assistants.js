@@ -141,7 +141,7 @@
         .then(function (data) {
           busy = false;
           applySettings(data);
-          els.status.textContent = 'Saved';
+          els.status.textContent = data.notice || 'Saved';
         })
         .catch(function (err) {
           busy = false;
