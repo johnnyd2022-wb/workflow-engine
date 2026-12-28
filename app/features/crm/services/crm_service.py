@@ -11,7 +11,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
-from app.core.backend.tasks import TASK_FIELD_LABELS, refuse_stale_task_edit
+from app.core.backend.tasks import TASK_FIELD_LABELS, board_lane, refuse_stale_task_edit
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.step import Step
 from app.core.services.product_identity import label_outputs, mapped_products, mapping_products
@@ -838,6 +838,7 @@ class CRMService:
             "assigned_to_user_id",
             "contact_id",
             "task_type",
+            "board_lane_id",
         }
         updates = {k: v for k, v in data.items() if k in allowed}
 
@@ -863,16 +864,20 @@ class CRMService:
             else:
                 updates["contact_id"] = None
 
+        if "board_lane_id" in updates:
+            updates["board_lane_id"] = board_lane(self.db, org_id, "crm", updates["board_lane_id"])
+
         self.task_repo.update(task, **updates)
         after = _task_event_snapshot(task)
-        self._emit_event(
-            org_id=org_id,
-            event_type="crm_task.updated",
-            entity_type="crm_task",
-            entity_id=task.id,
-            payload=after,
-            diff=_dict_diff(before, after),
-        )
+        if after != before or "board_lane_id" not in updates:  # arranging the board is not a change to the task
+            self._emit_event(
+                org_id=org_id,
+                event_type="crm_task.updated",
+                entity_type="crm_task",
+                entity_id=task.id,
+                payload=after,
+                diff=_dict_diff(before, after),
+            )
         self.db.commit()
         return _serialise_task(task, db=self.db)
 

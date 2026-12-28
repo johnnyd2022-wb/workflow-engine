@@ -54,6 +54,7 @@ class UpdateTaskInput(JsonInput):
 
 
 class EditTaskInput(UpdateTaskInput):
+    board_lane_id: OptionalId = None
     seen: SeenFields | None = None
 
 

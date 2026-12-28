@@ -211,14 +211,114 @@ def test_a_contract_order_edit_keeps_its_new_status(world, db):
     assert events and all("seen" not in event.payload for event in events)
 
 
+def _line(client):
+    order = _order(client, _customer(client)["id"])
+    return f"{API}/{order['id']}/lines/{order['lines'][0]['id']}"
+
+
+def _showed(quantity, unit="bottles"):
+    return {"quantity": quantity, "unit": unit}
+
+
 def test_a_contract_line_edit_compares_quantities_not_how_they_are_written(world):
     client = world["clients"][0]
-    order = _order(client, _customer(client)["id"])
-    url = f"{API}/{order['id']}/lines/{order['lines'][0]['id']}"
-    assert client.patch(url, json={"quantity": "700", "seen": {"quantity": "600"}}).status_code == 200
-    clash = client.patch(url, json={"quantity": "650", "seen": {"quantity": "600.0000"}})
-    assert clash.status_code == 409 and "Quantity is now 700 (it was 600" in clash.get_json()["error"]
-    assert client.patch(url, json={"quantity": "650", "seen": {"quantity": "700.0"}}).status_code == 200
+    url = _line(client)
+    assert client.patch(url, json={"quantity": "700", "seen": _showed("600")}).status_code == 200
+    clash = client.patch(url, json={"quantity": "650", "seen": _showed("600.0000")})
+    assert clash.status_code == 409
+    assert "Quantity is now 700 bottles (it was 600 bottles). Your version is 650 bottles." in clash.get_json()["error"]
+    assert client.patch(url, json={"quantity": "650", "seen": _showed("700.0")}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "theirs, mine, said",
+    [
+        ({"quantity": "450", "unit": "litres"}, {"quantity": "700"}, ("450 litres", "700 bottles")),
+        ({"unit": "litres"}, {"quantity": "700"}, ("600 litres", "700 bottles")),
+        ({"quantity": "700"}, {"unit": "litres"}, ("700 bottles", "600 litres")),
+    ],
+    ids=["both-then-quantity", "unit-then-quantity", "quantity-then-unit"],
+)
+def test_a_contract_line_quantity_is_never_joined_to_a_unit_nobody_saw(world, theirs, mine, said):
+    client = world["clients"][0]
+    url = _line(client)
+    assert client.patch(url, json={**theirs, "seen": _showed("600")}).status_code == 200
+
+    clash = client.patch(url, json={**mine, "seen": _showed("600")})
+
+    body = clash.get_json()
+    assert clash.status_code == 409, body
+    assert f"Quantity is now {said[0]} (it was 600 bottles). Your version is {said[1]}." in body["error"]
+    assert " ".join(body["now"][key] for key in ("quantity", "unit")) == said[0], "the page needs the pair to try again"
+
+
+def test_a_contract_line_edit_must_say_what_both_quantity_and_unit_showed(world):
+    client = world["clients"][0]
+    answer = client.patch(_line(client), json={"quantity": "700", "seen": {"quantity": "600"}})
+    assert answer.status_code == 400 and "both quantity and unit" in str(answer.get_json())
+
+
+def _lane(client, tasks, title="Waiting on others"):
+    response = client.post(f"{tasks}/lanes", json={"title": title})
+    assert response.status_code == 201, response.get_json()
+    return response.get_json()["lane"]["id"]
+
+
+@BOTH
+def test_a_refused_drag_leaves_a_colleagues_lane_and_status_alone(world, tasks):
+    client = world["clients"][0]
+    task, lane = _task(client, tasks), _lane(client, tasks)
+    _put(client, tasks, task, board_lane_id=lane, status="in_progress")
+
+    seen = {"board_lane_id": None, "status": "pending"}
+    status, body = _put(client, tasks, task, board_lane_id=None, status="completed", seen=seen)
+
+    assert status == 409 and "Status is now In progress (it was To do)." in body["error"]
+    now = client.get(tasks).get_json()["tasks"]
+    row = next(row for row in now if row["id"] == task["id"])
+    assert (row["board_lane_id"], row["status"]) == (lane, "in_progress")
+
+
+@BOTH
+def test_a_drag_between_lanes_is_compared_when_the_status_stays_the_same(world, tasks):
+    client = world["clients"][0]
+    task, theirs, mine = _task(client, tasks), _lane(client, tasks, "Theirs"), _lane(client, tasks, "Mine")
+    _put(client, tasks, task, board_lane_id=theirs)
+
+    move = {"board_lane_id": mine, "status": "pending"}
+    status, body = _put(client, tasks, task, **move, seen={"board_lane_id": None, "status": "pending"})
+    assert status == 409 and "Lane is now Theirs (it was none)." in body["error"]
+    assert body["now"] == {"board_lane_id": theirs}
+
+    status, body = _put(client, tasks, task, **move, seen={**body["now"], "status": "pending"})
+    assert (status, body["task"]["board_lane_id"]) == (200, mine)
+
+
+@BOTH
+def test_a_task_cannot_be_put_in_a_lane_that_is_not_on_its_board(world, tasks):
+    mine, other = world["clients"][:2]
+    task = _task(mine, tasks)
+    board = "/api/crm/tasks" if "core" in tasks else "/api/core/tasks"
+    for lane in (_lane(other, tasks), _lane(mine, board), "nonsense", ["x"]):
+        assert _put(mine, tasks, task, board_lane_id=lane)[0] == 400, lane
+
+
+@BOTH
+@pytest.mark.parametrize("field", ["title", "description", "due_date", "priority", "status", "assigned_to_user_id"])
+@pytest.mark.parametrize("value", [["completed"], {"a": 1}], ids=["list", "object"])
+def test_a_malformed_edit_is_refused_not_a_crash(world, tasks, field, value):
+    client = world["clients"][0]
+    task = _task(client, tasks)
+    for seen in ({}, {"seen": {field: "x"}}):
+        assert _put(client, tasks, task, **{field: value}, **seen)[0] == 400
+
+
+def test_a_system_task_has_no_type_or_customer_to_edit(world):
+    client = world["clients"][0]
+    task = _task(client, "/api/core/tasks")
+    for field in ("task_type", "contact_id"):
+        status, body = _put(client, "/api/core/tasks", task, **{field: "call"}, seen={field: "general"})
+        assert status == 400 and "unsupported fields" in body["error"]
 
 
 def test_a_contract_customer_switched_off_stays_off(world):

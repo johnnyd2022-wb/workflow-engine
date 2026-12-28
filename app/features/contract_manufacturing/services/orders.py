@@ -103,7 +103,7 @@ _WORDS = {
 }
 
 
-def _refuse_stale(thing, labels, row, data):
+def _refuse_stale(thing, labels, row, data, pairs=()):
     """Refuse an edit over something saved while the page was open. ``row`` must be locked. Takes ``seen`` out of data."""
 
     def show(field, value):
@@ -114,7 +114,7 @@ def _refuse_stale(thing, labels, row, data):
         return _WORDS.get((field, str(value)))
 
     seen = data.pop("seen", None)
-    refuse_if_changed(thing, labels, {field: getattr(row, field) for field in labels}, data, seen, show)
+    refuse_if_changed(thing, labels, {field: getattr(row, field) for field in labels}, data, seen, show, pairs)
 
 
 def object_body(data, allowed):
@@ -495,7 +495,7 @@ class ContractOrderService:
         if order.status in {"completed", "cancelled"} or row.batches:
             raise OrderError("Closed or batch-linked lines cannot be changed", 409)
         self.db.refresh(row)  # the order's lock covers its lines; read what the last save left
-        _refuse_stale("order line", LINE_LABELS, row, data)
+        _refuse_stale("order line", LINE_LABELS, row, data, pairs=[("quantity", "unit")])
         self._line_fields(row, data)
         self.db.flush()
         self._event(
