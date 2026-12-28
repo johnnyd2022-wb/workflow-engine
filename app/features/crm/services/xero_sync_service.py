@@ -538,7 +538,7 @@ class XeroSyncService:
                 logger.info("xero_sync_marked_deleted", org_id=str(org_id), deleted_count=deleted_count)
 
         self.db.flush()
-        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService, what_was_saved
 
         # FIFO reconciles the entire local invoice view in date order. ``commit`` saves the invoices above with
         # any suspected duplicate held, then matches each in a short transaction: nobody can change stock while
@@ -553,10 +553,7 @@ class XeroSyncService:
             self.db.rollback()
             logger.exception("xero_sync_matching_stopped", org_id=str(org_id))
             allocation_summary = matching.saved
-            matched = allocation_summary.get("allocated", 0)
-            kept = {0: "No new lines were matched", 1: "The 1 line it matched is saved"}.get(
-                matched, f"The {matched} lines it matched are saved"
-            )
+            kept = what_was_saved(allocation_summary)
             result.errors.append(f"Matching sales to batches stopped part way. {kept}. {e}")
             result.matching_saved = any(allocation_summary.get(key) for key in MATCHING_CHANGES)
         result.sales_allocated = allocation_summary.get("allocated", 0)

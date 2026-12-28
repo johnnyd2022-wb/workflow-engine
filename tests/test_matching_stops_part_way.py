@@ -20,14 +20,17 @@ from app.core.db import SessionLocal, engine
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_tenant import XeroTenant
+from app.features.crm.repositories.sales_traceability_repo import SalesTraceabilityConfigRepository
 from app.features.crm.sales_calendar import sales_today
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from app.features.crm.services.xero_sync_service import XeroSyncService
 from app.features.xero_sync.services.org_lock import _LOCK_NAMESPACE, org_lock_key
 from app.features.xero_sync.services.runner import org_lock
+from tests.product_outputs import link_product
 from tests.sales_xero_helpers import remote_contact, remote_invoice, remote_line, sync
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_sale_batches_locked_first import _left, _xero_invoices, two  # noqa: F401
@@ -231,6 +234,45 @@ def test_a_sync_with_nothing_new_that_stops_reports_what_it_matched(db, shop, xe
     db.expire_all()
     assert tenant.last_successful_sync_at == resume, "the next sync starts from the same place"
     assert _stock(db, shop) == 23
+
+
+def test_a_sync_that_only_put_stock_back_before_it_stopped_says_so(db, shop, xero, monkeypatch):
+    """Codex on !1071: batches are chosen by hand, and the product of two sales was changed to another one."""
+    remote = remote_contact("Corner Store")
+    xero.contacts.append(remote)
+    xero.invoices += [remote_invoice(remote, [remote_line(CODE, 2)], invoice_number=f"INV-{n}") for n in (7, 8)]
+    xero.connect(db, shop.org_id)
+    sync(db, shop.org_id)
+    assert _stock(db, shop) == 21
+    xero.contacts.clear()
+    xero.invoices.clear()
+    SalesTraceabilityConfigRepository(db).upsert(shop.org_id, matching_strategy="manual")
+    other = link_product(db, shop.org_id, "Rum")
+    for mapping in db.query(ProductMapping).filter_by(org_id=shop.org_id):
+        mapping.biz_e_source_output_id = other
+    tenant = db.query(XeroTenant).filter_by(org_id=shop.org_id).one()
+    resume = tenant.last_successful_sync_at
+    db.query(EntityEvent).filter_by(org_id=shop.org_id, event_type="crm_xero.sync_failed").delete()
+    db.commit()
+    reached = []
+    match_lines = SalesTraceabilityService._match_lines
+
+    def stops(self, org_id, invoice, **options):
+        reached.append(invoice)
+        if len(reached) == 2:
+            raise RuntimeError("the database went away")
+        return match_lines(self, org_id, invoice, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SalesTraceabilityService, "_match_lines", stops)
+        result = XeroSyncService(db).incremental_sync(shop.org_id, triggered_by="test")
+    assert _stock(db, shop) == 23, "the first sale's 2 went back"
+    assert (result.success, result.partial) == (False, True)
+    assert "No new lines were matched. Stock from 1 earlier match was put back" in result.errors[0]
+    said = db.query(EntityEvent).filter_by(org_id=shop.org_id, event_type="crm_xero.sync_failed").one().payload
+    assert said["status"] == "partial"
+    db.expire_all()
+    assert tenant.last_successful_sync_at == resume, "the next sync starts from the same place"
 
 
 # --- a biz-e invoice whose Xero copy's batch is busy ----------------------------------------------

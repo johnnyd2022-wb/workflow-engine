@@ -86,6 +86,17 @@ def lock_sale_lines_stably(service: SalesTraceabilityService, org_id: UUID, curr
     raise SaleLinesChangedError("This sale changed while it was being saved. Try again.")
 
 
+def what_was_saved(summary: dict) -> str:
+    """What a run of matching that stopped part way had saved, for the message about it."""
+    matched, back = summary.get("allocated", 0), summary.get("reversed", 0)
+    kept = {0: "No new lines were matched", 1: "The 1 line it matched is saved"}.get(
+        matched, f"The {matched} lines it matched are saved"
+    )
+    if back:
+        kept += f". Stock from {back} earlier {'match' if back == 1 else 'matches'} was put back"
+    return kept
+
+
 class SalesTraceabilityService:
     """Keep local Xero sales and labelled inventory in a durable, reversible agreement."""
 
@@ -605,8 +616,8 @@ class SalesTraceabilityService:
             if strategy == "manual":
                 # Plan 1.1: the owner picks the batch for each line (see assign_line).
                 # A line already assigned keeps its batches unless its quantity changed.
-                if existing:
-                    self._reverse_allocations(existing)
+                if existing and (restored := self._reverse_allocations(existing)):
+                    summary["reversed"] += restored
                 summary["awaiting_assignment"] += 1
                 continue
             before = (shipped or {}).get(line_key) or (self._shipped_from(org_id, existing) if ships.on else None)

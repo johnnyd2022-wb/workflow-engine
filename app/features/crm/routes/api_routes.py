@@ -1992,6 +1992,7 @@ def run_matching():
     from sqlalchemy.exc import DBAPIError
 
     from app.core.db import engine
+    from app.features.crm.services.sales_traceability_service import what_was_saved
     from app.features.xero_sync.services.org_lock import org_lock
 
     # Under the org's sync lock, as a sync's own reconcile and a biz-e authorise are: two matching
@@ -2010,10 +2011,7 @@ def run_matching():
             except Exception:
                 db_session.rollback()
                 logger.exception("sales_matching_run_failed", org_id=g.org_id)
-                matched = (matching.saved or {}).get("allocated", 0)
-                kept = {0: "No new lines were matched", 1: "The 1 line it matched is saved"}.get(
-                    matched, f"The {matched} lines it matched are saved"
-                )
+                kept = what_was_saved(matching.saved or {})
                 error = f"Matching stopped before it finished. {kept}. Re-run matching to do the rest."
                 answer = jsonify({"error": error}), 500
     except DBAPIError:
