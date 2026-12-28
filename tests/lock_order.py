@@ -7,7 +7,12 @@ and is allowed, as is a batch the transaction made itself, which nobody else can
 
 A batch is held by this transaction if another connection can't lock it and this one can. (Reading ``xmax`` and
 ``pg_locks`` isn't enough: PostgreSQL forgets a savepoint's id once it is released, though its locks stay.)
+
+Looking takes the free batches for a moment. When a test runs two changes at once, their looks take turns, so that
+neither is mistaken for somebody holding a batch.
 """
+
+from threading import RLock
 
 from sqlalchemy import bindparam, text
 
@@ -16,6 +21,7 @@ _FREE = text("SELECT id FROM inventory_items WHERE org_id = :org ORDER BY id FOR
 _OURS = text("SELECT id FROM inventory_items WHERE id IN :ids FOR UPDATE SKIP LOCKED").bindparams(
     bindparam("ids", expanding=True)
 )
+_looking = RLock()
 
 
 class HeldLotError(AssertionError):
@@ -33,15 +39,16 @@ def held_lots(session, org_id) -> set:
     def locked() -> set:
         return _seen_by_others(session, org_id, _ALL) - _seen_by_others(session, org_id, _FREE)
 
-    held = locked()
-    if not held:
-        return held
-    ours = session.connection()  # not the session's own savepoint, which would reload what the code under test read
-    ours.exec_driver_sql("SAVEPOINT held_lots")
-    held = set(ours.scalars(_OURS, {"ids": list(held)}))
-    ours.exec_driver_sql("ROLLBACK TO SAVEPOINT held_lots")
-    ours.exec_driver_sql("RELEASE SAVEPOINT held_lots")
-    return held & locked()  # someone else may have let one go in between
+    with _looking:
+        held = locked()
+        if not held:
+            return held
+        ours = session.connection()  # not the session's own savepoint, which would reload what the code under test read
+        ours.exec_driver_sql("SAVEPOINT held_lots")
+        held = set(ours.scalars(_OURS, {"ids": list(held)}))
+        ours.exec_driver_sql("ROLLBACK TO SAVEPOINT held_lots")
+        ours.exec_driver_sql("RELEASE SAVEPOINT held_lots")
+        return held & locked()  # someone else may have let one go in between
 
 
 def refuse_out_of_order(monkeypatch) -> None:
