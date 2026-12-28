@@ -90,7 +90,12 @@
       return r ? r.label : value;
     }
 
+    // The list can be loaded again while an invitation is being typed (a late answer to something else), so an open
+    // form keeps the role chosen in it. One that can't be given any more is never swapped for another.
     function fillInviteRoles() {
+      var typing = dialog.open && !form.hidden;
+      var chosen = roleSelect.value;
+      var chosenLabel = roleSelect.selectedOptions.length ? roleSelect.selectedOptions[0].text : '';
       roleSelect.replaceChildren();
       state.roles.forEach(function (r) {
         var opt = el('option', { value: r.value, text: r.label });
@@ -98,7 +103,18 @@
         if (r.value === 'member') { opt.selected = true; opt.setAttribute('selected', ''); }
         roleSelect.append(opt);
       });
+      if (typing) {
+        var still = state.roles.some(function (r) { return r.value === chosen && r.assignable !== false; });
+        if (!still) roleSelect.prepend(el('option', { value: '', text: 'Choose a role' }));
+        roleSelect.value = still ? chosen : '';
+        if (!still && chosen) formProblem('“' + chosenLabel + '” can’t be given any more. Choose another role.');
+      }
       syncRoleHint();
+    }
+
+    function formProblem(text) {
+      formError.textContent = text;
+      formError.hidden = false;
     }
 
     function syncRoleHint() {
@@ -331,6 +347,7 @@
 
     var adding = null;
     function openAdd() {
+      fillInviteRoles();
       form.reset();
       form.hidden = false;
       inviteResult.hidden = true;
@@ -370,9 +387,13 @@
       var emailControl = form.elements.email;
       var domain = body.email.split('@')[1] || '';
       if (!emailControl.validity.valid || domain.split('.').length < 2 || domain.split('.').some(function (part) { return !part; })) {
-        formError.textContent = 'Enter a valid email address.';
-        formError.hidden = false;
+        formProblem('Enter a valid email address.');
         emailControl.focus();
+        return;
+      }
+      if (!body.role) {
+        formProblem('Choose a role.');
+        roleSelect.focus();
         return;
       }
       var out = await window.BizeEdits.save({
@@ -388,8 +409,7 @@
           say('Invite created for ' + out.saved.user.email + '.', true);
         }
       } else if (!out.late) {
-        formError.textContent = out.error;
-        formError.hidden = false;
+        formProblem(out.error);
       }
     });
 

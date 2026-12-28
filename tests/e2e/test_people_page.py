@@ -6,6 +6,8 @@ Requests are routed into the Flask test client (see test_crm_contact_sync_ui).
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 import pytest
 from playwright.sync_api import expect
 
@@ -359,3 +361,82 @@ def test_a_late_invite_does_not_replace_the_next_one_being_typed(sales_page):  #
     expect(dialog.locator("#people-email")).to_be_visible()
     expect(dialog.locator("#people-email")).to_have_value("second@example.test")
     expect(sales_page.locator("[data-people-message]")).to_contain_text("Invite created for first@example.test.")
+
+
+UNTIL = (date.today() + timedelta(days=30)).isoformat()
+
+
+def _late_refusal_while_inviting(page, db, org):  # noqa: F811
+    """A role change is refused only after the invitation form has been opened and filled in."""
+    person = db.get(User, UserFactory(org_id=org.id, role=UserRole.PRODUCTION, first_name="Rua", last_name="Hill").id)
+    db.commit()
+    _open(page)
+    person.role = UserRole.SALES
+    db.commit()
+    let_go = _hold(page, f"**/org/users/{person.id}", "PATCH")
+    page.get_by_label("Role for Rua Hill").select_option("member")
+    page.locator("[data-people-add]").click()
+    dialog = page.locator("[data-people-dialog]")
+    dialog.locator("#people-email").fill("new@example.test")
+    return dialog, let_go
+
+
+def test_a_late_refusal_keeps_the_role_and_end_date_of_an_open_invitation(sales_page, db, org):  # noqa: F811
+    dialog, let_go = _late_refusal_while_inviting(sales_page, db, org)
+    role, until = dialog.locator("[data-people-role-select]"), dialog.locator("[name=access_expires_at]")
+    role.select_option("auditor")
+    until.fill(UNTIL)
+
+    assert let_go() == 409
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Choose again")
+
+    expect(role).to_have_value("auditor")
+    expect(until).to_be_visible()
+    expect(until).to_have_value(UNTIL)
+    with sales_page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/org/users")) as sent:
+        dialog.locator("[data-people-form] button[type=submit]").click()
+    body = sent.value.post_data_json
+    assert (body["role"], body["access_expires_at"]) == ("auditor", UNTIL)
+    expect(dialog.locator("[data-people-invite-result]")).to_be_visible()
+
+
+def test_a_role_deleted_while_inviting_is_said_not_swapped(sales_page, cellar, db, org):  # noqa: F811
+    dialog, let_go = _late_refusal_while_inviting(sales_page, db, org)
+    role, problem = dialog.locator("[data-people-role-select]"), dialog.locator("[data-people-form-error]")
+    role.select_option(label="Cellar door")
+    db.delete(cellar)
+    db.commit()
+
+    assert let_go() == 409
+
+    expect(problem).to_have_text("“Cellar door” can’t be given any more. Choose another role.")
+    expect(role.locator("option:checked")).to_have_text("Choose a role")
+    sent = []
+    sales_page.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+    dialog.locator("[data-people-form] button[type=submit]").click()
+    expect(problem).to_have_text("Choose a role.")
+    assert sent == []
+    role.select_option("sales")
+    dialog.locator("[data-people-form] button[type=submit]").click()
+    expect(dialog.locator("[data-people-invite-result]")).to_be_visible()
+
+
+def test_a_late_role_save_keeps_the_role_of_an_open_invitation(sales_page, cellar):  # noqa: F811
+    """INVITE-ROLE-RESET-ON-SAVE: the same after a save that worked."""
+    edit = _edit_cellar(sales_page)
+    let_go = _hold(sales_page, f"**/org/roles/{cellar.id}", "PATCH")
+    edit.get_by_label("Name").fill("Cellar team")
+    edit.get_by_role("button", name="Save role").click()
+    sales_page.keyboard.press("Escape")
+    sales_page.get_by_role("navigation", name="People and roles").get_by_role("link", name="People").click()
+    sales_page.locator("[data-people-add]").click()
+    dialog = sales_page.locator("[data-people-dialog]")
+    dialog.locator("[data-people-role-select]").select_option("auditor")
+    dialog.locator("[name=access_expires_at]").fill(UNTIL)
+
+    assert let_go() == 200
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Cellar team saved.")
+
+    expect(dialog.locator("[data-people-role-select]")).to_have_value("auditor")
+    expect(dialog.locator("[name=access_expires_at]")).to_be_visible()
+    expect(dialog.locator("[name=access_expires_at]")).to_have_value(UNTIL)
