@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from decimal import Decimal, localcontext
 from typing import Any
 from uuid import UUID
@@ -119,8 +120,8 @@ def _get_process_or_404(process_id: UUID):
     return proc
 
 
-def _delete_steps(process_id: UUID, org_id: UUID, step_ids: list[UUID]) -> tuple[list[str] | None, Any]:
-    """The names of the steps deleted, or the response that says why none were."""
+def _delete_steps(process_id: UUID, org_id: UUID, step_ids: list[UUID], delete: Callable) -> tuple[Any, Any]:
+    """What ``delete`` returns, or the response that says why nothing was deleted."""
     # A step's ExecutionSteps cascade with it: refuse rather than erase what batches recorded.
     batches, name = (
         db_session.query(func.count(ExecutionStep.execution_id.distinct()), func.min(Step.name))
@@ -146,7 +147,7 @@ def _delete_steps(process_id: UUID, org_id: UUID, step_ids: list[UUID]) -> tuple
             409,
         )
     try:
-        return ProcessRepository(db_session).delete_steps(step_ids, process_id, org_id), None
+        return delete(ProcessRepository(db_session)), None
     except RecipeLinkError as exc:
         db_session.rollback()  # release the workflow
         return None, (jsonify({"error": str(exc)}), 409)
@@ -1060,7 +1061,10 @@ def register_routes(bp):
             step_ids = read_json(DeleteStepsInput).step_ids
         except InvalidInputError as exc:
             return _process_field_error(exc)
-        names, refusal = _delete_steps(process_uuid, UUID(g.org_id), step_ids)
+        org_id = UUID(g.org_id)
+        names, refusal = _delete_steps(
+            process_uuid, org_id, step_ids, lambda repo: repo.delete_steps(step_ids, process_uuid, org_id)
+        )
         if refusal:
             return refusal
         if names is None:
@@ -1078,10 +1082,15 @@ def register_routes(bp):
         except ValueError:
             return jsonify({"error": "Invalid process or step ID"}), 400
 
-        names, refusal = _delete_steps(process_uuid, org_id, [step_uuid])
+        deleted, refusal = _delete_steps(
+            process_uuid,
+            org_id,
+            [step_uuid],
+            lambda repo: repo.delete_step(step_id=step_uuid, process_id=process_uuid, org_id=org_id),
+        )
         if refusal:
             return refusal
-        if not names:
+        if not deleted:
             return jsonify({"error": "Step or process not found"}), 404
 
         return jsonify({"message": "Step deleted successfully"}), 200
