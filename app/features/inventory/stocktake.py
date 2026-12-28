@@ -445,20 +445,6 @@ def _lock_line(session, org_id: UUID, line: StocktakeLine) -> tuple[Stocktake, S
     return count, current
 
 
-def _lock_stock(session, org_id: UUID, lot_ids: set[UUID]) -> None:
-    """Hold these lots and read them as they are now: a sale may have changed one since it was loaded. Always in the
-    same order, so two corrections of linked lots take turns."""
-    session.flush()
-    (
-        session.query(InventoryItem)
-        .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(lot_ids))
-        .order_by(InventoryItem.id)
-        .with_for_update()
-        .populate_existing()
-        .all()
-    )
-
-
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
     """Record a count against what the system holds right now.
 
@@ -599,10 +585,18 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     }
     siblings: dict = {}
     return_places = {loc_id for reason, _, _, loc_id, _ in cleaned if reason == "returned" and loc_id is not None}
-    linked = set()
-    if any(reason in ("found_elsewhere", "returned") for reason, *_ in cleaned):
-        linked = linked_stock_lots(session, org_id, item.id)
-    _lock_stock(session, org_id, {item.id, *linked})
+    repo = InventoryRepository(session)
+
+    def lots_to_change() -> list[UUID]:
+        """This lot and every one the reasons may move stock to or from: all are locked before any is changed."""
+        found = {item.id}
+        if any(reason in ("found_elsewhere", "returned") for reason, *_ in cleaned):
+            found |= linked_stock_lots(session, org_id, item.id)
+        for place in writeoff_places.values():
+            found.update(repo.same_batch_at(item, place.id, stocktake_writeoff=True))
+        return sorted(found)
+
+    linked = {lot.id for lot in repo.lock_lots(org_id, lots_to_change)} - {item.id}
     if return_places:
         lots = (
             session.query(InventoryItem)
@@ -619,7 +613,6 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             siblings.setdefault(lot.location_id, []).append(lot)
     counted_on = count.counted_on
     by_register = bool(writeoff_reasons) and register_decides(session, org_id)
-    repo = InventoryRepository(session)
     records = []
     investigating = False
     for reason, qty, occurred, loc_id, note in cleaned:
