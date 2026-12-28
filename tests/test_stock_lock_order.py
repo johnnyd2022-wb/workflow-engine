@@ -216,3 +216,17 @@ def test_waiting_for_a_batch_while_holding_another_is_refused_in_tests(st, pair)
         with pytest.raises(HeldLotError):
             repo.move_lot(org_id, main, "1", st["car"].id, TODAY, commit=False)
         session.rollback()
+
+
+def test_two_changes_looking_at_once_are_not_taken_for_holding_a_batch(st):
+    """Looking locks the free batches for a moment, so two looks could each find the other's."""
+    org_id = st["org"].id
+    for number in range(3):
+        st["lot"](f"VAT{number}", 5)
+
+    def look(_):
+        with unscoped(), Session(st["db"].get_bind()) as session:
+            return [held for held in (held_lots(session, org_id) for _ in range(150)) if held]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert list(pool.map(look, range(3))) == [[], [], []]
