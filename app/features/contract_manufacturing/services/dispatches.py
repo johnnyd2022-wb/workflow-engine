@@ -172,12 +172,14 @@ def dispatch(db, org_id: UUID, order_id: UUID, data, user_id) -> ContractDispatc
         except ValueError:
             raise OrderError("Choose a batch made for this order") from None
         wanted[item_id] = wanted.get(item_id, Decimal(0)) + _quantity(pick.get("quantity"))
+    db.flush()  # the lots are read again under their lock, over anything unsaved
     lots = {
         item.id: item
         for item in _lots_query(db, org_id, order_id)
         .filter(InventoryItem.id.in_(list(wanted)))
         .order_by(InventoryItem.id)
         .with_for_update()
+        .populate_existing()
     }
     customer = (
         db.query(ContractCustomer)
