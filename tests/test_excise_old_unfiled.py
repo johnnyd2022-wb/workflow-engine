@@ -81,6 +81,44 @@ def test_each_licence_counts_its_own_old_entry(two_ccas):  # noqa: F811
     assert _counts(_position(two_ccas, "twelve_monthly", today, "2026-07-01")) == (1, 1)
 
 
+def _waiting(books, today, since):
+    """What each licence's period list shows as finished and still to lodge, and how many of those are overdue."""
+    cfg = excise.settings_for(_profile("monthly", since))
+    found = []
+    for licence in excise.cca_licences(books["db"], books["org"].id, date.min, date.max):
+        rows, _choices, _licence = excise.period_picker(books["db"], books["org"].id, cfg, licence.id, today)
+        found += [end for _start, end, entry in rows if entry is None and date.fromisoformat(since) < end <= today]
+    return len(found), len([end for end in found if today > excise.entry_due(end)])
+
+
+@pytest.mark.parametrize(("today", "to_lodge"), [(date(2027, 8, 25), 38), (date(2026, 2, 10), 2)])
+def test_months_before_any_licence_are_not_to_lodge(two_ccas, today, to_lodge):  # noqa: F811
+    """Both licences began on 1 January 2026. The six months before that from "Remind me from" can't be lodged."""
+    where = _position(two_ccas, "monthly", today, "2025-07-01")
+    assert where["unlodged_periods"] == to_lodge
+    assert _counts(where) == _waiting(two_ccas, today, "2025-07-01")
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_the_count_is_every_licences_list_whatever_was_lodged(two_ccas, seed):  # noqa: F811
+    rng = random.Random(seed)
+    db = two_ccas["db"]
+    begins = [date(2026, rng.randint(1, 9), 1) for _ in range(2)]
+    for key, begin in zip(("lma", "oss"), begins, strict=True):
+        two_ccas[key].valid_from = begin
+    db.commit()
+    since, today = date(2025, rng.randint(6, 12), 1), date(2027, rng.randint(3, 12), rng.randint(1, 28))
+    for step in range(12):
+        day = date(2026, 1, 1) + timedelta(days=rng.randrange((today - date(2026, 1, 1)).days))
+        try:
+            _lodge(two_ccas, day, "monthly", today, licence_id=two_ccas[rng.choice(("lma", "oss"))].id)
+        except ValueError:  # lodged already, not finished, or not in force
+            db.rollback()
+        if step % 6 == 5:
+            where = _position(two_ccas, "monthly", today, since.isoformat())
+            assert _counts(where) == _waiting(two_ccas, today, since.isoformat())
+
+
 @pytest.mark.parametrize("seed", range(8))
 def test_the_count_is_the_list_whatever_was_lodged(world, seed):  # noqa: F811
     """ "To lodge" is every finished entry the period list shows as waiting: any order, frequency or age."""

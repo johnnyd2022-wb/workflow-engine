@@ -1626,8 +1626,12 @@ def entry_periods(
     if found:
         return sorted(found, key=lambda p: p[0])
     # With no licence yet there is still the period to ask about, less what was lodged as one site: its draft says to
-    # register them.
-    return [(start, end, None, entry) for start, end, entry in periods_within(day, frequency, _lodged_for(paid, None))]
+    # register them. Once there are licences, days none of them covers are nobody's to lodge.
+    return [
+        (start, end, None, entry)
+        for start, end, entry in periods_within(day, frequency, _lodged_for(paid, None))
+        if entry is not None or not paid.register
+    ]
 
 
 def credited_waiting(session: Session, org_id: UUID, start: date, end: date) -> list[dict]:
