@@ -193,6 +193,45 @@ def test_customer_contact_sharing_is_off_by_default_and_saves_independently(worl
         expect(save).to_be_disabled()
 
 
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_a_page_left_open_does_not_give_back_access_somebody_removed(world, page, size):
+    """The admin has the page open to share contacts. Meanwhile Sales is unticked and assistants are switched off."""
+    from app.core.db import SessionLocal
+    from app.features.mcp_oauth.services.settings_service import update_settings
+
+    def elsewhere(**changes):
+        with SessionLocal() as session:
+            update_settings(session, world.org_id, None, changes, from_page=False)
+
+    elsewhere(enabled=True, allowed_roles=["builtin:admin", "builtin:sales"])
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    _open(page, world.admin)
+    access = page.get_by_role("switch", name=SWITCH_NAME)
+    sharing = page.get_by_role("switch", name="Share customer contact details with AI assistants")
+    save = page.get_by_role("button", name="Save changes")
+    expect(access).to_be_checked()
+    elsewhere(enabled=False, allowed_roles=["builtin:admin"])
+
+    sharing.check()
+    save.click()
+    said = page.locator("[data-ai-settings-error]")
+    expect(said).to_contain_text("Assistants are now off. No longer ticked: Sales. Nothing was saved.")
+    clear = "el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + 5, r.bottom - 5)); }"
+    assert said.evaluate(clear), "the end of the message is behind something"
+    assert world.settings() == (False, ["builtin:admin"])
+    # The page shows what is there now, and saving from it changes only what the person picks.
+    expect(access).not_to_be_checked()
+    expect(sharing).not_to_be_checked()
+    expect(_roles(page).get_by_label("Sales", exact=True)).not_to_be_checked()
+    expect(save).to_be_disabled()
+    _no_sideways_scroll(page, "settings changed elsewhere")
+    sharing.check()
+    save.click()
+    expect(page.locator("[data-ai-status]")).to_contain_text("Saved")
+    expect(said).to_be_hidden()
+    assert world.settings() == (False, ["builtin:admin"])
+
+
 # --- AC34 -----------------------------------------------------------------------------------------
 
 

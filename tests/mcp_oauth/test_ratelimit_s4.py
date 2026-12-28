@@ -42,7 +42,7 @@ def two_workers_no_store(monkeypatch):
 def test_s4_the_settings_api_refuses_to_turn_mcp_on_without_a_shared_store(world, db, two_workers_no_store):
     world.enable(enabled=False, roles=[])
     resp = world.session("admin").put(
-        "/api/core/mcp/settings", json={"enabled": True, "allowed_roles": ["builtin:admin"]}
+        "/api/core/mcp/settings", json=world.seen(enabled=True, allowed_roles=["builtin:admin"])
     )
     assert resp.status_code == 409, resp.get_json()
     message = resp.get_json()["error"]
@@ -74,7 +74,7 @@ def test_s4_one_worker_on_memory_can_still_turn_mcp_on(world, db, monkeypatch):
     monkeypatch.setenv("WEB_CONCURRENCY", "1")
     world.enable(enabled=False, roles=[])
     resp = world.session("admin").put(
-        "/api/core/mcp/settings", json={"enabled": True, "allowed_roles": ["builtin:admin"]}
+        "/api/core/mcp/settings", json=world.seen(enabled=True, allowed_roles=["builtin:admin"])
     )
     assert resp.status_code == 200, resp.get_json()
 

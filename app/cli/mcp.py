@@ -51,7 +51,7 @@ def enable(org_id, roles):
     try:
         with tenant_scope(org):
             result = settings_service.update_settings(
-                db, org, None, {"enabled": True, "allowed_roles": _role_keys(roles)}
+                db, org, None, {"enabled": True, "allowed_roles": _role_keys(roles)}, from_page=False
             )
     except SharedStoreRequiredError as err:
         db.rollback()
@@ -72,10 +72,7 @@ def disable(org_id):
     db = db_session()
     try:
         with tenant_scope(org):
-            current = settings_service.get_settings(db, org)
-            settings_service.update_settings(
-                db, org, None, {"enabled": False, "allowed_roles": current["allowed_roles"]}
-            )
+            settings_service.update_settings(db, org, None, {"enabled": False}, from_page=False)
     finally:
         db.close()
     click.echo(f"Assistants are off for {org}.")
