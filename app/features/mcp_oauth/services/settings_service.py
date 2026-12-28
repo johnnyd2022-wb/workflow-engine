@@ -14,7 +14,12 @@ from app.core.utils.log_action import log_action
 from app.features.mcp_oauth.repositories.grant_repo import GrantRepository
 from app.features.mcp_oauth.repositories.settings_repo import SettingsRepository
 from app.features.mcp_oauth.services import verified_clients
-from app.features.mcp_oauth.services.settings_edits import ACCESS_FIELDS, gives_more_access, settings_to_save
+from app.features.mcp_oauth.services.settings_edits import (
+    ACCESS_FIELDS,
+    ONLY_SWITCHED_OFF,
+    gives_more_access,
+    settings_to_save,
+)
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -26,6 +31,10 @@ _CUSTOM_RE = re.compile(r"custom:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 
 class SettingsError(Exception):
     """A settings body that cannot be saved. The message is safe to show."""
+
+
+class UnknownRoleError(SettingsError):
+    """A ticked role this organisation doesn't have, such as one deleted while the page was open."""
 
 
 SHARED_STORE_MESSAGE = (
@@ -110,7 +119,7 @@ def validate_role_keys(db, org_id: UUID, keys) -> list[str]:
         else:
             match = _CUSTOM_RE.fullmatch(key)
             if match is None or not repo.custom_role_exists(org_id, UUID(match.group(1))):
-                raise SettingsError("Choose a role belonging to this organisation")
+                raise UnknownRoleError("Choose a role belonging to this organisation")
         if key not in clean:
             clean.append(key)
     return clean
@@ -143,7 +152,14 @@ def update_settings(db, org_id: UUID, user_id: UUID | None, body, *, from_page: 
     notice = None
     if from_page:
         changes, notice = settings_to_save(now, changes, seen)
-    keys = validate_role_keys(db, org_id, changes.get("allowed_roles", now["allowed_roles"]))
+    try:
+        keys = validate_role_keys(db, org_id, changes.get("allowed_roles", now["allowed_roles"]))
+    except UnknownRoleError:
+        # A role that was ticked but never saved is in nobody's settings, so deleting it doesn't put the page out of
+        # date. It must not stop assistants being switched off.
+        if not (from_page and now["enabled"] and changes.get("enabled") is False):
+            raise
+        changes, notice, keys = {"enabled": False}, ONLY_SWITCHED_OFF, now["allowed_roles"]
     if changes.get("enabled", now["enabled"]) and gives_more_access(now, changes):
         _require_shared_store()  # also when they are on already and this adds a role; taking access away always works
     row = repo.save(

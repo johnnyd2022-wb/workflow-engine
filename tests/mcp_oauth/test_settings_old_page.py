@@ -113,6 +113,28 @@ def test_switching_off_goes_through_with_the_rest_of_an_out_of_date_form(world, 
     assert _save(world, page).status_code == 409, "already off, so this only asks for more access"
 
 
+def test_a_deleted_role_never_saved_does_not_stop_assistants_being_switched_off(world, db):
+    """AI-ASSISTANT-OFF-DELETED-ROLE: the settings match what the page showed, so only the role itself is wrong."""
+    role = OrgRole(org_id=world.org.id, name="Short lived", base_role="production", permissions=[])
+    db.add(role)
+    db.commit()
+    world.enable(roles=["admin"])
+    _grant, token, _refresh = mint_grant(db, world.users["admin"], world.client_row)
+    ticked = [ADMIN, f"custom:{role.id}"]
+    page = world.seen(enabled=False, allowed_roles=ticked, share_customer_contacts=True)
+    adding = world.seen(allowed_roles=ticked)
+    assert world.session("admin").delete(f"/org/roles/{role.id}").status_code == 200
+
+    refused = _save(world, adding)
+    assert refused.status_code == 400, "leaving them on, the role still has to exist"
+    assert _access(db, world.org.id) == (True, [ADMIN], False)
+    answer = _save(world, page)
+    assert answer.status_code == 200, answer.get_json()
+    assert "Assistants are now off. Nothing else was saved" in answer.get_json()["notice"]
+    assert _access(db, world.org.id) == (False, [ADMIN], False)
+    assert world.anon().get("/api/core/inventory", headers=bearer(token)).status_code == 403
+
+
 def test_one_change_leaves_the_other_settings_alone(world, db):
     world.enable(roles=["admin"])
     assert _save(world, world.seen(share_customer_contacts=True)).status_code == 200

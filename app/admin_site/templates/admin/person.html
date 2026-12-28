@@ -26,7 +26,7 @@
       <div><dt>2FA</dt><dd>{{ 'On' if person.two_factor_enabled else 'Off' }}</dd></div>
       <div><dt>Google sign-in</dt><dd>{{ 'Linked' if google_linked else 'Not linked' }}</dd></div>
       <div><dt>Last signed in</dt><dd>{{ last_sign_in.strftime('%-d %b %Y, %H:%M UTC') if last_sign_in else 'Never' }}</dd></div>
-      <div><dt>Access ends</dt><dd>{{ person.access_expires_at.strftime('%-d %b %Y') if person.access_expires_at else 'No end date' }}</dd></div>
+      <div><dt>Access ends</dt><dd>{{ access_ends or 'No end date' }}</dd></div>
       <div><dt>Remembered devices</dt><dd>{{ devices }}</dd></div>
       <div><dt>Failed sign-ins</dt><dd>{{ person.failed_login_attempts or 0 }}</dd></div>
       <div><dt>Added</dt><dd>{{ person.created_at.strftime('%-d %b %Y') }}</dd></div>
@@ -124,8 +124,10 @@
       </form>
       {% endif %}
       {{ post('admin.set_access') }}
+        <input type="hidden" name="seen_role" value="{{ person.role.value }}">
+        <input type="hidden" name="seen_until" value="{{ person.access_expires_at.isoformat() if person.access_expires_at else '' }}">
         <label>Access ends
-          <input type="date" name="until" value="{{ person.access_expires_at.strftime('%Y-%m-%d') if person.access_expires_at else '' }}">
+          <input type="date" name="until" value="{{ access_day }}">
         </label>
         <div class="workspace-form__actions"><button type="submit" class="workspace-button">Set end date</button></div>
         <p>Through the end of that day, New Zealand time. Leave empty for no end date. Auditors need one within 90 days.</p>

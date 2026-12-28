@@ -17,6 +17,11 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def nz_day(moment: datetime) -> str:
+    """The New Zealand day of a stored instant, as a date field holds it: "2026-12-06"."""
+    return moment.astimezone(_NZ).date().isoformat()
+
+
 def nz_date_words(moment: datetime, *, with_time: bool = False) -> str:
     """A stored instant as a person in New Zealand reads it: "6 Dec 2026", or "6 Dec 2026 at 9:30am".
 
