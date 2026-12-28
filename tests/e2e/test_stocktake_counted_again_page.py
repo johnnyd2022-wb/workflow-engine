@@ -84,3 +84,56 @@ def test_the_second_count_asks_for_a_recount(gin, sales_page, db, width, height,
     expect(line).to_contain_text("Matches")
     db.expire_all()
     assert db.get(InventoryItem, gin).quantity == 47
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize(("width", "height"), [(1440, 900), (1280, 800), (390, 844)])
+def test_a_finished_count_can_still_settle_its_difference(gin, sales_page, db, width, height, theme):  # noqa: F811
+    """The first count finished with 3 under investigation. The second then wrote those 3 off."""
+    page = sales_page
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(f"{BASE}/core/stocktake")
+    page.evaluate("theme => localStorage.setItem('spa-theme', theme)", theme)
+    page.reload()
+    line = page.locator(".st-line", has_text="Orris gin")
+
+    def start(name):
+        page.goto(f"{BASE}/core/stocktake")
+        page.get_by_role("button", name=name).click()
+        page.get_by_role("spinbutton", name="Counted Orris gin OG-7").fill("47")
+        line.get_by_role("button", name="Save").click()
+        expect(page.get_by_label("Reason", exact=True)).to_be_visible()
+
+    def resolve(reason):
+        page.get_by_label("Reason", exact=True).select_option(reason)
+        page.get_by_role("button", name="Resolve").click()
+
+    start("Start stocktake")
+    finished = page.url
+    resolve("investigating")
+    expect(line).to_contain_text("Investigating until")
+    page.get_by_role("spinbutton", name="Counted Sloe gin SG-2").fill("20")
+    page.locator(".st-line", has_text="Sloe gin").get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="Finish stocktake").click()
+    expect(page.locator("[data-st-message]")).to_have_text("Stocktake finished.")
+    line.get_by_role("button", name="Recount").click()
+    expect(line).to_contain_text("Difference to resolve")
+
+    start("Inspector is here")
+    resolve("unexplained_loss")
+    expect(page.locator("[data-st-message]")).to_have_text("Recorded.")
+
+    page.goto(finished)
+    resolve("unexplained_loss")
+    expect(line.get_by_role("alert")).to_contain_text("It holds 47 bottles now. Count it again first")
+    page.wait_for_load_state("networkidle")
+    if shots := os.environ.get("STOCKTAKE_SHOTS"):
+        line.evaluate("el => el.scrollIntoView({ block: 'center' })")
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(Path(shots) / f"finished-{os.environ.get('SHOT', 'after')}-{width}-{theme}.png"))
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    line.get_by_role("button", name="Recount").click()
+    expect(line).to_contain_text("Matches")
+    expect(line.get_by_role("spinbutton")).to_have_count(0)
+    db.expire_all()
+    assert db.get(InventoryItem, gin).quantity == 47
