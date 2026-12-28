@@ -97,10 +97,7 @@ def test_bottles_found_elsewhere_are_not_brought_back_from_there_too(st):
 
 
 def _typed(send, url, body):
-    """Say what the page showed (!1056); without it on a version whose routes don't take that yet."""
-    answer = send(url, json={**body, "quantity_seen": "50"})
-    if answer.status_code == 400:
-        answer = send(url, json=body)
+    answer = send(url, json={**body, "quantity_seen": "50", "unit_seen": "bottles"})
     assert answer.status_code == 200, answer.get_json()
 
 
