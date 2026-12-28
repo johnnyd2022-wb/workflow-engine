@@ -18,6 +18,7 @@ from app.core.db.models.stocktake import StocktakeLine
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.security.tenant_scope import unscoped
 from app.features.inventory import stocktake
+from tests.lock_order import HeldLotError, held_lots
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_excise import world  # noqa: F401
 from tests.test_stocktake import MAIN, TODAY, _count, _line, _start, st  # noqa: F401
@@ -45,7 +46,9 @@ def _together(db, first, second):
             session.commit()
 
     waiting = text("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid)))")
-    with ThreadPoolExecutor(max_workers=2) as pool, Session(db.get_bind()) as watch:
+    # Autocommit: inside one transaction PostgreSQL keeps showing the connections it had at the first look.
+    watching = db.get_bind().engine.execution_options(isolation_level="AUTOCOMMIT")
+    with ThreadPoolExecutor(max_workers=2) as pool, watching.connect() as watch:
         one = pool.submit(run, first, True)
         assert locked.wait(20) or one.result()
         two = pool.submit(run, second, False)
@@ -182,3 +185,34 @@ def test_a_sale_waiting_for_a_move_sees_the_batch_it_made(st):
 
     _together(db, _move(org.id, lot.id, "3", st["car"].id), sale)
     assert sorted(Decimal(row["quantity_consumed"]) for row in taken) == [3, 10]
+
+
+def test_waiting_for_a_batch_while_holding_another_is_refused_in_tests(st, pair):
+    """The guard behind the rest (``tests/lock_order.py``): a batch locked first, by a check or an earlier step, is out
+    of order. Locking the same ones again, or after a savepoint let them go, is not."""
+    _batch, main, car = pair
+    org_id = st["org"].id
+    with unscoped(), Session(st["db"].get_bind()) as session:
+        repo = InventoryRepository(session)
+        repo.get_inventory_item_by_id_for_update(car, org_id)
+        with pytest.raises(HeldLotError):
+            repo.move_lot(org_id, car, "1", None, TODAY, commit=False)
+        session.rollback()
+
+        let_go = session.begin_nested()
+        repo.get_inventory_item_by_id_for_update(car, org_id)
+        let_go.rollback()
+        repo.move_lot(org_id, car, "1", None, TODAY, commit=False)
+        repo.move_lot(org_id, main, "1", st["car"].id, TODAY, commit=False)
+        session.rollback()
+
+        # A lock taken under a savepoint is kept once that is released, and so is one taken twice.
+        for _again in range(2):
+            with session.begin_nested():
+                repo.get_inventory_item_by_id_for_update(car, org_id)
+            assert held_lots(session, org_id) == {car}
+        with Session(st["db"].get_bind()) as other:
+            assert held_lots(other, org_id) == set()  # someone else's
+        with pytest.raises(HeldLotError):
+            repo.move_lot(org_id, main, "1", st["car"].id, TODAY, commit=False)
+        session.rollback()

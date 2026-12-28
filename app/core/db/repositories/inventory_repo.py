@@ -745,6 +745,9 @@ class InventoryRepository:
         Lots are locked by id everywhere, so two requests that need the same ones can't each hold what the other is
         waiting for. Which lots those are can change while this waits, so ``find`` is asked again once they are held.
         If it names others, everything taken here is let go (the savepoint) and it starts over with those as well.
+
+        The transaction must hold no other lot yet, or the order means nothing: lock everything it needs in one call.
+        Tests refuse it otherwise (``tests/lock_order.py``).
         """
         self.db.flush()
         wanted = set(find())
@@ -831,6 +834,7 @@ class InventoryRepository:
         user_id: UUID | None = None,
         commit: bool = True,
         *,
+        may_move=None,
         stocktake_return: bool = False,
         stocktake_writeoff: bool = False,
     ):
@@ -841,6 +845,9 @@ class InventoryRepository:
         recorded as direction "out" (an excise removal), crossing back in as "in".
         ``stocktake_writeoff`` is a stocktake's own record of stock that is gone, into its
         write-off place: nothing travels, so the dispatch and receipt rules don't apply to it.
+        ``may_move(lot)`` is the caller's own check on the lot (None if there isn't one). It is asked once the lots
+        are locked and before anything changes. A caller must not lock the lot to check it first: this then takes
+        the locks out of order, and two moves can each wait for the other.
         Returns ``(new_item, transfer)``.
         """
         from app.core.db.models.organisation import Organisation
@@ -872,6 +879,8 @@ class InventoryRepository:
             return [source.id, *there]
 
         item, existing = [*self.lock_lots(org_id, lots_to_move), None, None][:2]
+        if may_move is not None:
+            may_move(item)
         if item is None:
             raise ValueError("Stock not found")
         if item.transfer_receipt_id and not stocktake_writeoff:
