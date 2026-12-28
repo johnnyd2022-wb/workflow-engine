@@ -329,7 +329,9 @@ def test_a_save_cannot_give_two_outputs_one_id(recipe):
     _refused(recipe.add("Cut", outputs=[copied]), "outputs", said)
     _refused(recipe.put("Bottle", outputs=[copied]), "outputs", said)
     _refused(tonic.put("Bottle", outputs=[_out("New"), copied]), "outputs", said)
-    _refused(recipe.put("Mix", outputs=[recipe.base, recipe.spent, copied]), "outputs", "Heads is in Mix more than once.")
+    _refused(
+        recipe.put("Mix", outputs=[recipe.base, recipe.spent, copied]), "outputs", "Heads is in Mix more than once."
+    )
     fresh = _out("Fresh")
     _refused(recipe.add("Cut", outputs=[fresh, fresh]), "outputs", "Fresh is in Cut more than once.")
     # The step it already belongs to can still be saved, and an id no other output has any more can be used.
@@ -382,6 +384,10 @@ def test_outputs_that_already_share_an_id_open_say_so_and_can_be_mended(recipe):
     ours = {(row["step"], row["input"]): row["problem"] for row in found if row["recipe"] in ("Gin", "Tonic")}
     share = "shares its id: Base in Mix (Gin), Heads in Bottle (Tonic), Heads in Bottle (Tonic)"
     assert ours[("Mix", "Base")] == ours[("Bottle", "Heads")] == share
+
+    # Blend meant its own workflow's Base, so the copy elsewhere doesn't make it safe to remove.
+    _refused(recipe.put("Mix", outputs=[recipe.spent]), "outputs", "Blend uses Base.")
+    _refused(recipe.delete("Mix"), None, "Blend uses Base.", 409)
 
     # Saving them as they are adds nothing new; taking the copies out is saved, one at a time.
     assert tonic.put("Bottle", name="Bottle it", outputs=[heads, heads]).status_code == 200

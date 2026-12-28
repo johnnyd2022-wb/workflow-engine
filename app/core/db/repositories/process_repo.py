@@ -172,10 +172,10 @@ class ProcessRepository:
             if isinstance(row, dict) and row.get("id")
         }
         for oid, output in gone.items():
-            if oid in elsewhere:
-                continue
             users = [step.name for step in after if any(used == oid for used, _ in step.uses)]
-            users += self._used_elsewhere(process_id, org_id, {oid})
+            # An old recipe's output elsewhere may share this id. Steps here still meant this one; others still have that.
+            if oid not in elsewhere:
+                users += self._used_elsewhere(process_id, org_id, {oid})
             if users:
                 raise RecipeLinkError(
                     "outputs",
@@ -197,7 +197,8 @@ class ProcessRepository:
         for oid, times in Counter(ids).items():
             if times > max(1, had[oid]):
                 raise RecipeLinkError(
-                    "outputs", f"{called[oid]} is in {step.name} more than once. Keep one, then add another if you need it."
+                    "outputs",
+                    f"{called[oid]} is in {step.name} more than once. Keep one, then add another if you need it.",
                 )
         new = sorted(set(ids) - set(had))
         if not new:
