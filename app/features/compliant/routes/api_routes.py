@@ -1222,6 +1222,7 @@ def list_excise_rates():
         .order_by(ExciseRate.tariff_item.asc(), ExciseRate.effective_from.desc())
         .all()
     )
+    kept = product_setup_history.changes(db_session, _org_id()) if rows else {}
     return jsonify(
         {
             "rates": [
@@ -1232,6 +1233,9 @@ def list_excise_rates():
                     "rate_per_lal": f"{Decimal(str(r.rate_per_lal)).normalize():f}",
                     "basis": excise_tariff.basis_for_item(r.tariff_item),
                     "effective_from": r.effective_from.isoformat(),
+                    "added_at": r.created_at.isoformat(),
+                    # Null for one added before this was recorded (WB EXCISE-RATE-NO-WHO).
+                    "added_by": next((change["by"] for change in kept.get(r.id, [])), None),
                 }
                 for r in rows
             ]
@@ -1248,16 +1252,18 @@ def add_excise_rate():
         data = read_json(ExciseRateInput)
     except InvalidInputError as exc:
         return exc.response()
-    db_session.add(
-        ExciseRate(
-            org_id=_org_id(),
-            tariff_item=excise_tariff.item_code(data.tariff_item),
-            rate_per_lal=data.rate_per_lal,
-            effective_from=data.effective_from,
-            description=data.description or None,
-        )
+    rate = ExciseRate(
+        org_id=_org_id(),
+        tariff_item=excise_tariff.item_code(data.tariff_item),
+        rate_per_lal=data.rate_per_lal,
+        effective_from=data.effective_from,
+        description=data.description or None,
     )
+    db_session.add(rate)
     try:
+        db_session.flush()
+        added = {"rate": {"before": "", "after": str(data.rate_per_lal)}}
+        product_setup_history.record(db_session, rate.org_id, rate.id, added)
         db_session.commit()
     except IntegrityError:
         db_session.rollback()

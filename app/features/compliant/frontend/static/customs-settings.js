@@ -220,12 +220,16 @@
         : basis ? item + ' is charged per ' + unit + '.' : item + ' isn\'t a built-in item, so its rate is read as per litre of alcohol.';
     }
 
+    function addedOn(at) {
+      return new Date(at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Pacific/Auckland' });
+    }
+
     async function loadOverrides() {
       var data = await api('GET', '/api/compliant/nz-alcohol/excise/rates');
       var wrap = page.querySelector('[data-excise-rates]'); wrap.replaceChildren();
       if (!data.rates.length) { wrap.append(el('p', { className: 'excise-hint', text: 'No overrides: every product pays the built-in rate for its type.' })); return; }
       var ul = el('ul', { className: 'customs-plain-list' });
-      data.rates.forEach(function (r) { ul.append(el('li', { text: r.tariff_item + ': ' + rateMoney(r.rate_per_lal) + (r.basis === 'per_litre' ? ' per litre' : ' per LAL') + ' from ' + fmtDate(r.effective_from) })); });
+      data.rates.forEach(function (r) { ul.append(el('li', { text: r.tariff_item + ': ' + rateMoney(r.rate_per_lal) + (r.basis === 'per_litre' ? ' per litre' : ' per LAL') + ' from ' + fmtDate(r.effective_from) }, r.added_at ? [el('span', { className: 'customs-rate-added', text: 'Added ' + (r.added_by ? 'by ' + r.added_by + ' ' : '') + 'on ' + addedOn(r.added_at) + '.' })] : [])); });
       wrap.append(ul);
     }
 
