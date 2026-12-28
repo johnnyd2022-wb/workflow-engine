@@ -56,31 +56,14 @@
     });
   }
 
-  function stepSortKey(step) {
-    // Avoid JS float precision issues: treat position as a string-ish key.
-    // We only need stable ordering; server normalization keeps positions simple.
-    if (!step) return '';
-    if (step.position !== null && step.position !== undefined && step.position !== '') {
-      return String(step.position);
-    }
-    return String(step.step_number || '');
-  }
-
   function sortStepsForDisplay(steps) {
-    return [...(steps || [])].sort(function(a, b) {
-      const ka = stepSortKey(a);
-      const kb = stepSortKey(b);
-      if (ka < kb) return -1;
-      if (ka > kb) return 1;
-      return String(a && a.id || '').localeCompare(String(b && b.id || ''));
-    });
+    return [...(steps || [])].sort(window.StepPosition.compare);
   }
 
   window.ProcessModalStepData = Object.freeze({
     countNamedStepInputs,
     countNamedStepOutputs,
     mergeDraftCreatedStepsIntoApiSteps,
-    stepSortKey,
     sortStepsForDisplay
   });
 })();

@@ -294,6 +294,8 @@
           <textarea id="task-notes" maxlength="20000" class="crm-form-textarea" x-model="drawerForm.description" placeholder="Optional"></textarea>
         </div>
       </div>
+      {# Outside the scrolling part, so it is on screen whatever the form's height. #}
+      <p class="crm-error-banner crm-task-sheet__error" role="alert" x-show="drawerError" x-text="drawerError" x-cloak></p>
 
       <div class="crm-task-sheet__footer">
         <template x-if="editingTask">

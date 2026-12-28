@@ -56,3 +56,18 @@ def test_a_short_row_is_kept_and_a_nameless_one_is_counted(tmp_path):
     assert done.returncode == 0, done.stderr
     assert [row["Store Name"] for row in rows] == ["Short Shop"]
     assert "rows_without_a_name_dropped=1" in done.stderr
+
+
+def test_a_name_of_only_spaces_is_no_name(tmp_path):
+    done, rows = run(tmp_path, HEADINGS, "   ,1 Road,012,High,ABC", VENUE)
+    assert done.returncode == 0, done.stderr
+    assert [row["Store Name"] for row in rows] == ["Café Kōwhai"]
+    assert "rows_written=1" in done.stderr and "rows_without_a_name_dropped=1" in done.stderr
+
+
+def test_a_blank_column_gives_way_to_the_next_one_that_is_filled_in(tmp_path):
+    headings = "Store Name,Bar Name,Address,Phone,Phone Number,Priority,Suburb,Store Type,Type"
+    done, rows = run(tmp_path, headings, "  , The Bar ,1 Road,  , 012 ,High,ABC,  , Bar ")
+    assert done.returncode == 0, done.stderr
+    assert [(row["Store Name"], row["Phone"], row["Store Type"]) for row in rows] == [("The Bar", "012", "Bar")]
+    assert "blank_phone_count" not in done.stderr

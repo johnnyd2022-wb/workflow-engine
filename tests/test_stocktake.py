@@ -18,6 +18,7 @@ from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.inventory_wastage import InventoryWastage
 from app.core.db.models.stock_location import StockLocation, StockTransfer
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
+from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.tenant_scope import unscoped
 from app.features.compliant.models.excise import ExciseLodgement
@@ -983,3 +984,91 @@ def test_the_organisation_is_locked_before_the_count(st, operation):
         finally:
             first.rollback()
         assert pending.result(timeout=10).status_code == 200
+
+
+def _resolve_during(st, body, reason, change):
+    """Resolve VAT44's difference while another transaction has changed its lot and not yet committed."""
+    db, client = st["db"], st["client"]
+    url = f"/api/core/stocktakes/{body['id']}/lines/{_line(body, 'VAT44')['id']}/resolve"
+    with ThreadPoolExecutor(max_workers=1) as pool, unscoped(), Session(db.get_bind()) as first:
+        change(first)
+        pending = pool.submit(client.post, url, json={"reasons": [reason]})
+        try:
+            _until_waiting(first, pending)
+        finally:
+            first.commit()
+        return pending.result(timeout=10)
+
+
+def test_a_return_adds_to_what_the_lot_holds_now(st):
+    db, org, client, repo = st["db"], st["org"], st["client"], st["repo"]
+    lot = st["lot"]("VAT44", 15)
+    shed = StockLocation(org_id=org.id, name="Shed", inside_licensed_area=True)
+    db.add(shed)
+    db.commit()
+    in_car, _ = repo.move_lot(org.id, lot.id, "3", st["car"].id, TODAY)
+    in_shed, _ = repo.move_lot(org.id, lot.id, "2", shed.id, TODAY)
+    places = {(MAIN, "VAT44"): "11", ("Sam's car", "VAT44"): "3", ("Shed", "VAT44"): "2"}
+    body = _count(client, _start(client), places)
+    reason = {"reason": "returned", "quantity": "1", "location_id": str(st["car"].id)}
+    shed_lot = in_shed.id
+
+    answer = _resolve_during(
+        st,
+        body,
+        reason,
+        lambda other: InventoryRepository(other).move_lot(org.id, shed_lot, "2", None, TODAY, commit=False),
+    )
+    assert answer.status_code == 200, answer.get_json()
+    for each in (lot, in_car, in_shed):
+        db.refresh(each)
+    assert (lot.quantity, in_car.quantity, in_shed.quantity) == (13, 2, 0)  # 10 + 2 + 1: none is lost
+
+
+@pytest.mark.parametrize(
+    ("reason", "counted", "left", "after"),
+    [
+        ("broken", "47", 45, 42),
+        ("under_recorded", "52", 45, 47),
+        ("removal_not_happened", "52", 45, 47),
+        ("unexplained_gain", "52", 45, 47),
+        ("broken", "47", 2, None),
+    ],
+)
+def test_a_correction_keeps_a_sale_made_at_the_same_moment(st, reason, counted, left, after):
+    db, client = st["db"], st["client"]
+    lot = st["lot"]("VAT44", 50)
+    body = _count(client, _start(client), {(MAIN, "VAT44"): counted})
+    quantity = str(abs(int(counted) - 50))
+    lot_id = lot.id
+
+    def sell(other):
+        with allow_inventory_quantity_write(InventoryQuantityWriteReason.MANUAL_API_UPDATE):
+            other.get(InventoryItem, lot_id).quantity = Decimal(left)
+            other.flush()
+
+    answer = _resolve_during(st, body, {"reason": reason, "quantity": quantity}, sell)
+    db.refresh(lot)
+    if after is None:  # not enough is left to have broken
+        assert answer.status_code == 400 and "Only 2 bottles" in answer.get_json()["error"], answer.get_json()
+        assert lot.quantity == left
+        assert db.query(InventoryWastage).filter_by(org_id=st["org"].id).count() == 0
+    else:
+        assert answer.status_code == 200, answer.get_json()
+        assert lot.quantity == after
+
+
+def test_a_move_adds_to_what_the_other_lot_holds_now(st):
+    """The same for an ordinary move, in a session that read the other lot before it changed."""
+    db, org, repo = st["db"], st["org"], st["repo"]
+    lot = st["lot"]("VAT44", 15)
+    in_car, _ = repo.move_lot(org.id, lot.id, "3", st["car"].id, TODAY)
+    with unscoped(), Session(db.get_bind()) as other:
+        held = other.get(InventoryItem, lot.id)
+        assert held.quantity == 12
+        other.commit()
+        held = other.get(InventoryItem, lot.id)
+        _set_qty(db, lot.id, 20)
+        InventoryRepository(other).move_lot(org.id, in_car.id, "1", None, TODAY)
+    db.refresh(lot)
+    assert lot.quantity == 21

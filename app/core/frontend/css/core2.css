@@ -2755,7 +2755,7 @@ body.core2-sheet-open {
 .core2-suppliers .core2-hub-card__text .page-subtitle { margin-top: 4px; }
 .core2-suppliers-form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .core2-suppliers__status { margin: 12px 0 0; padding: 8px 12px; border-radius: 8px; background: rgba(16, 185, 129, 0.12); }
-.core2-suppliers-form__error { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: rgba(239, 68, 68, 0.12); }
+.core2-suppliers-form__error { flex: none; margin: 0 16px 12px; padding: 8px 12px; border-radius: 8px; background: rgba(239, 68, 68, 0.12); }
 .core2-suppliers-form__field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; font-size: 13px; font-weight: 600; }
 .core2-suppliers-form__field input, .core2-suppliers-form__field textarea { font: inherit; font-weight: 400; padding: 8px 10px; border: 1px solid var(--border-default, #d1d5db); border-radius: 8px; background: var(--bg-input, transparent); color: inherit; }
 .core2-suppliers-form__hint { font-size: 12px; font-weight: 400; color: var(--ui-text-muted, var(--text-secondary)); }

@@ -39,9 +39,10 @@ TYPE_KEYS = ["Store Type", "Type"]
 
 
 def first_present(row, keys):
+    """The first of these columns that holds something, trimmed. Spaces alone are nothing."""
     for k in keys:
-        if k in row and row[k]:
-            return row[k]
+        if value := (row.get(k) or "").strip():
+            return value
     return ""
 
 
@@ -73,7 +74,7 @@ def main():
     seen = set()
     rows = []
     for r in raw_rows:
-        name = first_present(r, NAME_KEYS).strip()
+        name = first_present(r, NAME_KEYS)
         address = r.get("Address", "").strip()
         key = (name.lower(), address.lower())
         if key in seen:
@@ -86,7 +87,7 @@ def main():
     priority_rank_fn = lambda r: (
         PRIORITY_RANK.get(r.get("Priority", "").strip(), 3),
         r.get("Suburb", "").strip(),
-        first_present(r, NAME_KEYS).strip(),
+        first_present(r, NAME_KEYS),
     )
     rows.sort(key=priority_rank_fn)
 
@@ -97,10 +98,10 @@ def main():
     blank_phone = []
 
     for r in rows:
-        name = first_present(r, NAME_KEYS).strip()
+        name = first_present(r, NAME_KEYS)
         store_type = first_present(r, TYPE_KEYS) or args.type
         address = r.get("Address", "").strip()
-        phone = first_present(r, PHONE_KEYS).strip()
+        phone = first_present(r, PHONE_KEYS)
         priority = r.get("Priority", "").strip()
         suburb = r.get("Suburb", "").strip()
         source_note = r.get("Source Note", "").strip()
