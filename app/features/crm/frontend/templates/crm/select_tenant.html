@@ -7,12 +7,13 @@
 
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='glass-sales.css') }}">
 <div class="crm-root" style="max-width:592px; margin:0 auto; padding:24px 16px 0;">
 
   <div class="crm-page-header" style="margin-bottom:24px;">
     <div>
       <h1 class="crm-page-title">Connect Xero</h1>
-      <p class="crm-page-subtitle">Multiple Xero organisations were found on your account. Select the one you want to connect to biz-e.</p>
+      <p class="crm-page-subtitle">Choose which of your Xero organisations to connect to biz-e.</p>
     </div>
   </div>
 

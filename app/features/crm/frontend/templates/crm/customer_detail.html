@@ -9,6 +9,7 @@
 
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='glass-sales.css') }}">
 <script src="{{ url_for('crm.serve_crm_js', filename='invoice-sheet.js') }}" defer data-alpine-component="crmInvoiceSheet"></script>
 <script src="{{ url_for('crm.serve_crm_js', filename='credit-note-sheet.js') }}" defer data-alpine-component="crmCreditNoteSheet"></script>
 <script src="{{ url_for('crm.serve_crm_js', filename='customer-detail.js') }}" defer data-alpine-component="crmCustomerDetail"></script>
@@ -111,7 +112,7 @@
               </fieldset>
             </template>
             <button type="button" class="crm-btn crm-btn--ghost crm-btn--sm" style="justify-self:start;" @click="copyPostalToStreet()">Street address is the same as postal</button>
-            <p style="margin:0; font-size:.78rem; color:var(--text-secondary,#6b7280);" x-show="xeroSync.syncs">Saving sends these changes to Xero; you will see them before they go.</p>
+            <p style="margin:0; font-size:.78rem; color:var(--text-secondary,#6b7280);" x-show="xeroSync.syncs">You’ll review your changes before they go to Xero.</p>
             <p class="crm-error-banner" role="alert" x-show="editError" x-text="editError" x-cloak></p>
             <div style="display:flex; gap:8px; justify-content:flex-end;">
               <button type="button" class="crm-btn crm-btn--secondary" @click="cancelEdit()">Cancel</button>

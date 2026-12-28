@@ -331,11 +331,12 @@ def test_saved_order_never_strands_the_figures_at_half_width(browser, app_url, w
 
 
 def test_board_pairs_on_content_width_not_window_width(browser, app_url, workspace_user):
-    """At 1280 with the sidebar open the content is too narrow to pair, whatever the window says."""
+    """At 1280 a narrow container must still stack the widgets."""
     context, page = _page(browser, app_url, workspace_user, 1280)
     try:
         _data(page)
         _ready(page)
+        page.locator(".sales-overview").evaluate("el => el.style.maxWidth = '1040px'")
         board = page.locator(".sales-board").bounding_box()
         assert board["width"] < 1100
         glance = page.get_by_role("region", name="At a glance", exact=True).bounding_box()
@@ -391,7 +392,7 @@ def test_empty_board_offers_a_next_step_and_filtered_board_does_not(browser, app
         page.route("**/api/crm/overview", lambda route: route.fulfill(json={**OVERVIEW, "overview_tasks": []}))
         _ready(page)
         board = page.locator('[data-widget-type="task_board"]')
-        expect(board.get_by_text("No open follow-ups.", exact=True)).to_be_visible()
+        expect(board.get_by_text("You’re up to date with your follow-ups.", exact=True)).to_be_visible()
         expect(board.get_by_role("link", name="New task", exact=True)).to_have_attribute("href", "/crm/tasks?new=1")
         expect(board.get_by_text("No tasks", exact=True).first).to_be_hidden()
         expect(page.get_by_label("Filter tasks by operator")).to_be_hidden()
@@ -402,7 +403,7 @@ def test_empty_board_offers_a_next_step_and_filtered_board_does_not(browser, app
         operator = page.get_by_label("Filter tasks by operator")
         operator.select_option(operator.locator("option").nth(1).get_attribute("value"))
         # Filtered to nothing is not an empty board: the lanes and the filter stay so it can be undone.
-        expect(board.get_by_text("No open follow-ups.", exact=True)).to_be_hidden()
+        expect(board.get_by_text("You’re up to date with your follow-ups.", exact=True)).to_be_hidden()
         expect(board.get_by_text("No tasks", exact=True).first).to_be_visible()
         expect(operator).to_be_visible()
     finally:
@@ -648,5 +649,28 @@ def test_unmatched_revenue_uses_last_selected_period(browser, app_url, workspace
         page.route("**/api/crm/analytics/rankings*", lambda route: route.fulfill(json=response("33.00")))
         panel.get_by_role("button", name="Add Widget", exact=True).click()
         expect(page.locator('[data-widget-type="custom"] .sales-customer-note')).to_contain_text("$33.00")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("trigger", [".sales-kpi", "widget"])
+def test_phone_sheets_reach_the_bottom(browser, app_url, workspace_user, trigger):
+    context, page = _page(browser, app_url, workspace_user, 390)
+    try:
+        _data(page)
+        _ready(page)
+        if trigger == ".sales-kpi":
+            page.locator(trigger).first.click()
+        else:
+            page.get_by_role("button", name="Add widget", exact=True).click()
+        sheet = page.get_by_role("dialog")
+        expect(sheet).to_be_visible()
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('[role=dialog]')].some(el => {
+                const r = el.getBoundingClientRect()
+                return r.width >= innerWidth - 2 && Math.abs(r.bottom - innerHeight) <= 1
+            })""",
+            timeout=3000,
+        )
     finally:
         context.close()

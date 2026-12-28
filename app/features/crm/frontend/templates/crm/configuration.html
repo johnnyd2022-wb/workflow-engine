@@ -4,6 +4,7 @@
 
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='glass-sales.css') }}">
 <script src="{{ url_for('crm.serve_crm_js', filename='configuration.js') }}" defer data-alpine-component="crmConfiguration"></script>
 {% if show_ship_from %}<script src="{{ url_for('crm.serve_crm_js', filename='channel-sites.js') }}" defer data-alpine-component="crmChannelSites"></script>{% endif %}
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='sales-settings.css') }}">

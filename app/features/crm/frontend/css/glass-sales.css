@@ -1,0 +1,73 @@
+/* The section marker follows the page during an in-app visit. */
+#page-content:has([data-nav-section="sales"]) {
+  --ui-accent: var(--wave-pill);
+  --ui-accent-strong: var(--wave-pill);
+  --ui-accent-soft: var(--wave-stroke);
+}
+#page-content:has([data-nav-section="sales"]) :is(.crm-card,.workspace-card,.ss-section,.tasks-lane) {
+  background: var(--wave-panel);
+  border-color: var(--wave-stroke);
+  border-radius: 20px;
+  box-shadow: 0 8px 26px #19193808;
+}
+#page-content .sales-overview .sales-glance {
+  background: linear-gradient(116deg,var(--wave-panel),var(--wave-stroke));
+  border: 1px solid var(--wave-stroke);
+}
+#page-content .sales-glance .sales-glance-hint {
+  margin: 4px 0 16px;
+  font-size: 14px;
+  color: var(--ui-text-muted);
+}
+#page-content .sales-overview .sales-kpi {
+  background: var(--wave-panel);
+  color: var(--wave-ink);
+  border: 1px solid var(--wave-stroke);
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+#page-content .sales-overview .sales-kpi:is(:hover,:focus-visible) { border-color: var(--wave-pill); }
+#page-content .sales-overview .sales-kpi .crm-kpi-value {
+  letter-spacing: -.04em;
+  font-size: clamp(22px,2.4vw,34px);
+  font-variant-numeric: tabular-nums;
+  margin: 8px 0;
+}
+#page-content:has([data-nav-section="sales"]) .workspace-header h1 {
+  letter-spacing: -.045em;
+  color: var(--wave-ink);
+}
+#page-content:has([data-nav-section="sales"]) :is(.crm-lane-sheet__header,.crm-task-sheet__header) {
+  background: var(--wave-stroke);
+  color: var(--wave-ink);
+}
+@media (max-width: 767px) {
+  #page-content #customers-page .customers-preview {
+    inset: auto 0 0;
+    width: 100%;
+    max-height: 92dvh;
+    border-radius: 24px 24px 0 0;
+    padding-bottom: max(24px, env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+    box-sizing: border-box;
+  }
+  #page-content .sales-overview .sales-glance { padding: 16px; }
+  #page-content .sales-overview .sales-kpi { min-width: 0; padding: 14px; }
+  #page-content .sales-overview .crm-widget-card { padding: 16px; }
+}
+#page-content #customers-page {
+  max-width: 1280px;
+  margin-inline: auto;
+}
+#page-content:has([data-nav-section="sales"]) :is(.sales-header-actions,.workspace-header) .workspace-button {
+  background: var(--wave-panel);
+  border-color: var(--wave-stroke);
+  color: var(--wave-ink);
+}
+#page-content:has([data-nav-section="sales"]) :is(.sales-header-actions,.workspace-header) .workspace-button:is(.workspace-button--primary,:hover) {
+  background: var(--wave-pill);
+  color: var(--wave-active);
+}
+#page-content .sales-analytics .sales-analytics__product-section tbody tr:not(:hover) {
+  background-color: var(--wave-panel);
+}

@@ -2,6 +2,7 @@
 {% block title %}Set up Xero · Sales{% endblock %}
 {% block body_class %}crm-page{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='glass-sales.css') }}">
 {% include "crm/_customer_link_sheet.html" %}
 <script src="{{ url_for('crm.serve_crm_js', filename='xero-setup.js') }}" defer data-alpine-component="crmXeroSetup"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='xero-setup.css') }}">

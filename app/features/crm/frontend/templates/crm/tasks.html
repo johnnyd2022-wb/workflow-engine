@@ -8,6 +8,7 @@
 
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='glass-sales.css') }}">
 <script src="{{ url_for('crm.serve_crm_js', filename='tasks-calendar.js') }}" defer data-alpine-component="crmTasks"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='tasks.css') }}">
 <div id="tasks-page" class="max-content crm-root workspace-overview tasks-page" x-data="crmTasks()"
@@ -18,7 +19,7 @@
   <header class="workspace-header">
     <div>
       <h1>Sales tasks</h1>
-      <p class="tasks-summary" aria-live="polite" x-text="summaryLine">Follow-ups for your customers, and who is doing them.</p>
+      <p class="tasks-summary" aria-live="polite" x-text="summaryLine">See who’s following up with each customer and what’s due next.</p>
     </div>
     <div class="tasks-header-actions">
       {% if tastings_enabled %}<button type="button" class="tasks-text-action" @click="openTastingStock()">Tasting stock</button>{% endif %}

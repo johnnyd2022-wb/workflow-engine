@@ -2,6 +2,7 @@
 {% block title %}Customers · Sales{% endblock %}
 {% block body_class %}crm-page{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='glass-sales.css') }}">
 <script src="{{ url_for('crm.serve_crm_js', filename='customers.js') }}" defer data-alpine-component="crmCustomers"></script>
 <link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='customers.css') }}">
 {# Connecting Xero lands here, so this is where it asks where new invoices go. #}
@@ -13,7 +14,7 @@
 <div id="customers-page" class="crm-root workspace-overview customers-page" x-data="crmCustomers()" @xero-synced.window="afterXeroSync()"
      @keydown.escape.window="closePreview()">
   <header class="workspace-header">
-    <div><h1>Customers</h1><p>Find a customer. Keep their contact details ready.</p></div>
+    <div><h1>Customers</h1><p>Find your customers, update their details or plan your next follow-up.</p></div>
     <div style="display:flex; gap:8px; flex-wrap:wrap;">
       <a class="workspace-button" href="/crm/invoices">Invoices</a>
       {% if can('sales.record') %}

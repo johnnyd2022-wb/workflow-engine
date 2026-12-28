@@ -2,6 +2,7 @@
 {% block title %}Invoices · Sales{% endblock %}
 {% block body_class %}crm-page{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('crm.serve_crm_css', filename='glass-sales.css') }}">
 <script src="{{ url_for('crm.serve_crm_js', filename='invoice-sheet.js') }}" defer data-alpine-component="crmInvoiceSheet"></script>
 <script src="{{ url_for('crm.serve_crm_js', filename='credit-note-sheet.js') }}" defer data-alpine-component="crmCreditNoteSheet"></script>
 <script src="{{ url_for('crm.serve_crm_js', filename='invoices.js') }}" defer data-alpine-component="crmInvoices"></script>
