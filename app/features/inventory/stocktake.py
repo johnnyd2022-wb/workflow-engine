@@ -625,9 +625,12 @@ def can_count(count: Stocktake, line: StocktakeLine) -> bool:
     return line.status == "investigating" or (line.status == "open" and line.counted_quantity is not None)
 
 
-def count_ref(line: StocktakeLine) -> str | None:
-    """Names this count of the line, so that an answer given for one count is never used for another."""
-    return None if line.counted_after_seq is None else str(line.counted_after_seq)
+def count_ref(line: StocktakeLine) -> str:
+    """Names this count of the line, so that an answer given for one count is never used for another.
+
+    Its own number, not ``counted_after_seq``: two counts share that when nothing wrote a stock event in between.
+    """
+    return str(line.count_number)
 
 
 def _wastage_since_counted(session, count: Stocktake, line: StocktakeLine) -> list[InventoryWastage]:
@@ -726,6 +729,7 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
         session.query(func.coalesce(func.max(EntityEvent.seq), 0)).filter(EntityEvent.org_id == line.org_id).scalar()
     )
     line.counted_quantity = value
+    line.count_number += 1  # the line is locked and was read again, so no other count can take this number
     expected = _d(line.expected_quantity)
     allowed = expected * _tolerance(line.unit, settings) / 100
     line.status = "matched" if abs(value - expected) <= allowed else "open"

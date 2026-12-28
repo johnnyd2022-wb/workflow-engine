@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -61,6 +62,8 @@ class StocktakeLine(TenantScoped, Base):
     # The business's last stock event (EntityEvent.seq) when this was counted: a correction after it changed what
     # was counted. NULL: not counted, or counted before this was kept.
     counted_after_seq = Column(BigInteger, nullable=True)
+    # Goes up by one every time the line is counted, so an answer can name the count it is for.
+    count_number = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class StocktakeResolution(TenantScoped, Base):
