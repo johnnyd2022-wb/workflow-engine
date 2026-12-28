@@ -255,6 +255,51 @@ def test_approving_is_refused_when_what_was_shown_has_changed(db, shop):
     assert _stock(db, shop) == [D("2"), D("20")]
 
 
+def _seen(shop, invoice):
+    now = shop.client.get(f"/api/crm/invoices/{invoice['id']}").get_json()["invoice"]
+    return {"updated_at": now["updated_at"]}
+
+
+def test_an_edit_from_an_old_page_is_refused_and_changes_nothing(db, shop):
+    """EDIT-FORMS-DRAFT-INVOICES: the page sends what changed and the invoice it was editing."""
+    draft = _draft(shop, lines=[_line(shop, quantity=1)])
+    url = f"/api/crm/invoices/{draft['id']}"
+    old = _seen(shop, draft)
+    first = shop.client.patch(url, json={"line_items": [_line(shop, quantity=3)], "seen": old})
+    assert first.status_code == 200, first.get_json()
+    before = shop.client.get(url).get_json()
+
+    refused = shop.client.patch(url, json={"line_items": [_line(shop, quantity=9)], "seen": old})
+    assert refused.status_code == 409
+    assert refused.get_json() == {
+        "error": "Someone changed this invoice while you had it open. Nothing was saved.",
+        "code": "changed_elsewhere",
+    }
+    assert shop.client.get(url).get_json() == before
+
+    again = shop.client.patch(url, json={"reference": "PO 7", "seen": _seen(shop, draft)})
+    assert again.status_code == 200 and again.get_json()["invoice"]["total"] == 34.5, "the lines are left alone"
+    assert shop.client.patch(url, json={"reference": "x", "seen": {"total": 1}}).status_code == 400
+    event = db.query(EntityEvent).filter_by(org_id=shop.org_id, event_type="crm_invoice.updated")
+    assert [sorted(row.payload["fields"]) for row in event.order_by(EntityEvent.seq)] == [
+        ["line_items"],
+        ["reference"],
+    ]
+
+
+def test_an_old_draft_page_cannot_move_the_stock_of_an_invoice_approved_since(db, shop):
+    draft = _draft(shop, lines=[_line(shop, quantity=1)])
+    url, old = f"/api/crm/invoices/{draft['id']}", _seen(shop, draft)
+    assert shop.client.post(f"{url}/approve", json={}).status_code == 200
+    left = _stock(db, shop)
+    refused = shop.client.patch(url, json={"line_items": [_line(shop, quantity=4)], "seen": old})
+    assert (refused.status_code, refused.get_json()["code"]) == (409, "changed_elsewhere")
+    assert _stock(db, shop) == left
+    assert shop.client.post(f"{url}/mark-paid", json={"confirm": True}).status_code == 200
+    paid = shop.client.patch(url, json={"reference": "late", "seen": old})
+    assert (paid.status_code, paid.get_json()["code"]) == (409, "changed_elsewhere")
+
+
 def test_ac7_gst_is_per_line_exclusive_and_none_when_not_registered(db, shop):
     invoice = _draft(shop, lines=[_line(shop, quantity=3, unit_amount="10.00")])
     line = invoice["line_items"][0]

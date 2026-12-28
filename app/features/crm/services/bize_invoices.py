@@ -94,6 +94,12 @@ def _returns_conflict():
         raise InvoiceConflictError(str(exc)) from None
 
 
+class InvoiceChangedError(InvoiceConflictError):
+    """Someone changed it after the page opened it: the page loads it again and keeps what was typed."""
+
+    code = "changed_elsewhere"
+
+
 def sale_key(row_id: UUID) -> str:
     return f"{KEY_PREFIX}{row_id}"
 
@@ -572,9 +578,11 @@ class BizeInvoiceService:
         """Edit a draft or an approved invoice; a paid or void one is read-only (decision 3). On an
         approved invoice the lines whose product or quantity changed, and lines removed, give their
         stock back and are matched again, under the org's sync lock as approving is. Editing an approved
-        invoice moves stock, so it needs ``can_approve`` (founder, 2026-12-22)."""
+        invoice moves stock, so it needs ``can_approve`` (founder, 2026-12-22). ``seen`` is
+        ``{updated_at}`` of the invoice the page was editing: if it has changed since, nothing is saved."""
         from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService, require_held
+        from app.features.crm.services.shown import require_as_shown
 
         self._invoice(org_id, invoice_id)
         approved = self._invoice(org_id, invoice_id).status == "AUTHORISED"
@@ -584,9 +592,11 @@ class BizeInvoiceService:
             self._take_sync_lock(org_id)
         invoice = self._invoice(org_id, invoice_id, lock=True)
         if invoice.status not in {"DRAFT", "AUTHORISED"}:
-            raise InvoiceConflictError("A paid or void invoice can't be edited")
+            raise InvoiceChangedError("A paid or void invoice can't be edited")
         if (invoice.status == "AUTHORISED") != approved:
-            raise InvoiceConflictError("This invoice changed while you were editing it. Reload it and try again.")
+            raise InvoiceChangedError("This invoice changed while you were editing it. Reload it and try again.")
+        if "seen" in data:  # what the page showed when Edit was pressed: a save can't undo what it never showed
+            require_as_shown(data["seen"], {"updated_at": invoice.updated_at}, self.CHANGED, InvoiceChangedError)
         credited = approved and self._has_active_credit(invoice)
         if "contact_id" in data:
             new_contact = _uuid(data.get("contact_id"), "contact_id")
@@ -667,7 +677,7 @@ class BizeInvoiceService:
             invoice,
             "crm_invoice.updated",
             actor_id,
-            fields=sorted(k for k in data if isinstance(k, str)),
+            fields=sorted(k for k in data if isinstance(k, str) and k != "seen"),
             **({"matching": summary} if approved else {}),
         )
         self.db.commit()
@@ -680,6 +690,8 @@ class BizeInvoiceService:
         "A credit note is approved against this invoice, so its customer, date and lines can't change. "
         "Void the credit note first."
     )
+
+    CHANGED = "Someone changed this invoice while you had it open. Nothing was saved."
 
     def _has_active_credit(self, invoice: XeroInvoice) -> bool:
         from app.features.crm.services.bize_credit_notes import has_active_credit
