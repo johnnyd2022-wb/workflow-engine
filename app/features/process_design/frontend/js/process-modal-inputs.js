@@ -89,7 +89,7 @@
       const linkable = outputs.filter(function(output) { return output.source_output_id; });
       const fixes = [problem.fix, linkable.length && 'pick what to use instead', 'remove this input'].filter(Boolean);
       const fix = fixes.join(', ').replace(/, (?=[^,]*$)/, ' or ') + '.';
-      const message = problem.why + ' ' + (problem.blocks ? fix[0].toUpperCase() + fix.slice(1) : 'If not, ' + fix);
+      const message = problem.message || problem.why + ' ' + (problem.blocks ? fix[0].toUpperCase() + fix.slice(1) : 'If not, ' + fix);
       if (problem.blocks) row.dataset.linkProblem = message;
       row.querySelector('.guided-input-content').before(linkProblemNotice(row, problem, message, linkable));
     });

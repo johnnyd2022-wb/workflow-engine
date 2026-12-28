@@ -505,6 +505,20 @@
     updateStep4SummaryBar();
   }
   
+  // "Start new" replaces the steps that were there. The server removes every one or none, so if another workflow uses
+  // one of them this throws, saying which, and the recipe stays whole.
+  async function removeOldSteps(processId) {
+    if (!isStartNewOverwriteDraft || !startNewOldStepIds.length) return;
+    try {
+      await CoreAPI.deleteSteps(processId, startNewOldStepIds);
+    } catch (error) {
+      if (error.status === 409) throw new Error(`${error.message} The old steps are all still there.`);
+      throw error;
+    }
+    startNewOldStepIds = [];
+    isStartNewOverwriteDraft = false;
+  }
+
   // Save draft to database
   window.saveDraft = async function() {
     if (isProcessFlowSpaPage() && typeof window.persistSpaWizardState === 'function') {
@@ -540,21 +554,9 @@
         newUrl.searchParams.set('id', processId);
         replaceWizardUrl(newUrl);
       } else {
+        await removeOldSteps(processId);
         // Mark existing process as draft
         await CoreAPI.updateProcess(processId, { is_draft: true });
-      }
-      
-      // If user chose "Start New", overwrite old draft: remove existing steps before saving
-      if (isStartNewOverwriteDraft && startNewOldStepIds.length > 0) {
-        for (const stepId of [...startNewOldStepIds].reverse()) { // a step goes before the one it uses
-          try {
-            await CoreAPI.deleteStep(processId, stepId);
-          } catch (err) {
-            console.warn('Could not delete old draft step:', stepId, err);
-          }
-        }
-        startNewOldStepIds = [];
-        isStartNewOverwriteDraft = false;
       }
       
       // Collect current form data
@@ -1338,8 +1340,18 @@
     await navigateProcessFlowSpaEvidenceToSummary();
   };
 
+  let savingPendingStep = false; // a second click would save the step, and its outputs' ids, twice
   window.savePendingStepFromFlowWizard = async function() {
-    if (!isProcessFlowSummaryPage()) return;
+    if (!isProcessFlowSummaryPage() || savingPendingStep) return;
+    savingPendingStep = true;
+    try {
+      await savePendingStep();
+    } finally {
+      savingPendingStep = false;
+    }
+  };
+
+  async function savePendingStep() {
     if (typeof window.persistSpaWizardState === 'function') window.persistSpaWizardState();
     const session = loadWizardSessionMergeBase();
     if (!session || session.v !== 1) {
@@ -1378,7 +1390,7 @@
         alert(e.message || 'Failed to save step');
       }
     }
-  };
+  }
   
   function isProcessFlowSummaryPage() {
     return document.body && document.body.getAttribute('data-flow-wizard-page') === 'summary';
@@ -1658,22 +1670,13 @@
     const urlParams = new URLSearchParams(window.location.search);
     const processId = urlParams.get('id');
     if (processId) {
-      // If user chose "Start New", remove old draft steps so only the new steps remain
-      if (isStartNewOverwriteDraft && startNewOldStepIds.length > 0) {
-        for (const stepId of [...startNewOldStepIds].reverse()) { // a step goes before the one it uses
-          try {
-            await CoreAPI.deleteStep(processId, stepId);
-          } catch (err) {
-            console.warn('Could not delete old draft step on finish:', stepId, err);
-          }
-        }
-        startNewOldStepIds = [];
-        isStartNewOverwriteDraft = false;
-      }
       try {
+        await removeOldSteps(processId);
         await CoreAPI.updateProcess(processId, { is_draft: false });
       } catch (error) {
-        console.error('Error updating process draft status:', error);
+        console.error('Could not finish the process:', error);
+        if (window.showNotification) window.showNotification('error', 'Not finished yet', error.message || 'Try again.');
+        return;
       }
     }
 

@@ -31,6 +31,7 @@ class StepLinks:
     position: Any
     uses: tuple[tuple[str, str], ...]  # (output id, what the input is called)
     makes: dict[str, str]  # output id -> name
+    output_ids: tuple[str, ...] = ()  # each output's id, so one listed twice is there twice
 
 
 def _rows(value: Any) -> list[dict]:
@@ -48,6 +49,7 @@ def links_of(step: Any) -> StepLinks:
             if row.get("source_output_id")
         ),
         makes={str(row["id"]): str(row.get("name") or "an output") for row in _rows(step.outputs) if row.get("id")},
+        output_ids=tuple(str(row["id"]) for row in _rows(step.outputs) if row.get("id")),
     )
 
 

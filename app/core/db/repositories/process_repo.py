@@ -1,9 +1,11 @@
 """Process repository with tenancy enforcement"""
 
+from collections import Counter
 from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import func, or_
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.backend.event_writer import EventWriter
@@ -183,6 +185,53 @@ class ProcessRepository:
         for (kind, step_id, oid), problem in added.items():
             if kind != "missing" or oid not in elsewhere:
                 raise RecipeLinkError("position" if (step_id, oid) in had else "inputs", problem)
+
+    def _refuse_copied_outputs(self, org_id: UUID, step: Step, before: list[StepLinks]) -> None:
+        """An output's id is how links find it, in this workflow and in others, so a save can't add a second one.
+
+        One saved twice before this check existed can still be saved again, and put right.
+        """
+        ids = links_of(step).output_ids
+        had = Counter(oid for links in before if links.id == step.id for oid in links.output_ids)
+        called = links_of(step).makes
+        for oid, times in Counter(ids).items():
+            if times > max(1, had[oid]):
+                raise RecipeLinkError(
+                    "outputs", f"{called[oid]} is in {step.name} more than once. Keep one, then add another if you need it."
+                )
+        new = sorted(set(ids) - set(had))
+        if not new:
+            return
+        # Two people adding the same one, in any two workflows: the second waits here, then sees the first's.
+        keys = array([f"{org_id}:{oid}" for oid in new])
+        self.db.query(func.pg_advisory_xact_lock(func.hashtextextended(func.unnest(keys), 0))).all()
+        other = (
+            self.db.query(Step.name, Process.name, Step.outputs)
+            .join(Process, Process.id == Step.process_id)
+            .filter(Step.org_id == org_id, Step.id != step.id)
+            .filter(or_(*(Step.outputs.contains([{"id": oid}]) for oid in new)))
+            .order_by(Process.name, Step.position)
+            .first()
+        )
+        if other:
+            maker, workflow, outputs = other
+            oid = next(str(row["id"]) for row in outputs if isinstance(row, dict) and str(row.get("id")) in new)
+            raise RecipeLinkError(
+                "outputs",
+                f"{called[oid]} is already an output of {maker} in {workflow}. If you have just saved this step, reload "
+                f"the page. If not, remove {called[oid]} here and add it again as a new output.",
+            )
+
+    def shared_outputs(self, org_id: UUID, steps: list[Step]) -> list[str]:
+        """The outputs these steps use whose id more than one output has, so a lot's id can't say which made it."""
+        used = {oid for step in steps for oid, _called in links_of(step).uses}
+        made = Counter(
+            str(row["id"])
+            for _maker, outputs in self._steps_making(org_id, used)
+            for row in outputs
+            if isinstance(row, dict) and row.get("id")
+        )
+        return sorted(oid for oid in used if made[oid] > 1)
 
     def _rename_where_used(self, step: Step, before: list[StepLinks]) -> list[str]:
         """An input keeps its link by id. Where it still shows the output's old name, show the new one."""
@@ -433,6 +482,7 @@ class ProcessRepository:
             self.db.flush()
             _ = step.id
 
+            self._refuse_copied_outputs(org_id, step, before)
             all_steps = _current_steps(self.db, process_id)
             self._check_links(process_id, org_id, before, [links_of(s) for s in all_steps], saving=step.id)
             pv = _insert_process_version(self.db, org_id, process, all_steps, change_summary=f"Added step: {name}")
@@ -534,6 +584,7 @@ class ProcessRepository:
                 return step
 
             self.db.flush()
+            self._refuse_copied_outputs(org_id, step, links_before)
             all_steps = _current_steps(self.db, process_id)
             self._check_links(process_id, org_id, links_before, [links_of(s) for s in all_steps], saving=step.id)
             renamed_in = self._rename_where_used(step, links_before)
@@ -562,43 +613,58 @@ class ProcessRepository:
 
     def delete_step(self, step_id: UUID, process_id: UUID, org_id: UUID) -> bool:
         """Delete a step from a process"""
+        return bool(self.delete_steps([step_id], process_id, org_id))
+
+    def delete_steps(self, step_ids: list[UUID], process_id: UUID, org_id: UUID) -> list[str] | None:
+        """Delete these steps together, or raise and delete none. Returns the names of the ones deleted.
+
+        They are checked as one change, so a step may go with the one it uses, in any order. One that has already gone
+        is left out, so a retry is safe. ``None`` when there is no such workflow.
+        """
         with start_span(
             "process.step_delete",
-            attributes={"org_id": str(org_id), "process_id": str(process_id), "step_id": str(step_id)},
+            attributes={"org_id": str(org_id), "process_id": str(process_id), "steps": len(step_ids)},
         ):
             process = self.get_process_by_id(process_id, org_id)
             if not process:
-                return False
+                return None
 
             before = self._locked_links(process_id, org_id)
-            step = self.db.query(Step).filter(Step.id == step_id, Step.process_id == process_id).first()
-            if not step:
-                return False
+            steps = (
+                self.db.query(Step)
+                .filter(Step.id.in_(step_ids), Step.process_id == process_id)
+                .order_by(Step.step_number)
+                .all()
+            )
+            if not steps:
+                return []
 
-            step_snap = _step_snapshot(step)
-            self.db.delete(step)
+            deleted = [_step_snapshot(step) for step in steps]
+            for step in steps:
+                self.db.delete(step)
             self.db.flush()
 
             remaining_steps = _current_steps(self.db, process_id)
             self._check_links(process_id, org_id, before, [links_of(s) for s in remaining_steps])
-            pv = _insert_process_version(
-                self.db, org_id, process, remaining_steps, change_summary=f"Deleted step: {step_snap['name']}"
-            )
+            names = [step["name"] for step in deleted]
+            summary = f"Deleted step{'s' if len(names) > 1 else ''}: {', '.join(names)}"[:500]
+            pv = _insert_process_version(self.db, org_id, process, remaining_steps, change_summary=summary)
 
             ew = EventWriter(self.db, org_id)
-            ew.emit(
-                event_type="process.step_deleted",
-                entity_type="process",
-                entity_id=process.id,
-                payload={
-                    "deleted_step": step_snap,
-                    "process_version_id": str(pv.id),
-                    "version_number": pv.version_number,
-                    "change_summary": f"Deleted step: {step_snap['name']}",
-                },
-            )
+            for step in deleted:
+                ew.emit(
+                    event_type="process.step_deleted",
+                    entity_type="process",
+                    entity_id=process.id,
+                    payload={
+                        "deleted_step": step,
+                        "process_version_id": str(pv.id),
+                        "version_number": pv.version_number,
+                        "change_summary": f"Deleted step: {step['name']}",
+                    },
+                )
             self.db.commit()
-            return True
+            return names
 
     def reorder_steps(
         self,

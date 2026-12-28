@@ -22,6 +22,8 @@
     throw new Error("execution-inventory-row-renderer.js must load before execution-render-inputs.js");
   }
 
+  var SHARED_LINK_WARNING = "Check this is the right lot. Two outputs in your workflows share one link, so biz-e can't tell which made it.";
+
   /** Max inventory rows for which we reuse picker card DOM (see flows-and-batches-review cache guidance). */
   var PICKER_CARD_CACHE_MAX_ROWS = 400;
 
@@ -599,7 +601,7 @@
 
         function isUnexpectedItem(inv) {
           if (!inv) return false;
-          if (isUnexpectedType(inv)) return true;
+          if (isUnexpectedType(inv) || input.link_is_shared) return true;
           if (inputExpectsOutput()) return false;
           return !nameMatchesExact(inv.name);
         }
@@ -609,7 +611,7 @@
           var inv = invId ? inventoryById.get(String(invId)) : null;
           if (!inv) return false;
           if (inputExpectsOutput()) {
-            return isLinkedLot(inv);
+            return isLinkedLot(inv) && !input.link_is_shared;
           }
           return !itemIsOutput(inv) && nameMatchesExact(inv.name);
         }
@@ -631,7 +633,9 @@
             el.textContent = '';
             return;
           }
-          el.textContent = 'Warning - this selection is not the expected input for this step';
+          el.textContent = input.link_is_shared && !isUnexpectedType(inv)
+            ? SHARED_LINK_WARNING
+            : 'Warning - this selection is not the expected input for this step';
           el.style.display = 'block';
         }
 
@@ -684,7 +688,9 @@
           });
           if (unexpectedEl) {
             if (hasUnexpected) {
-              unexpectedEl.textContent = 'Warning - one or more selections are not the expected input for this step';
+              unexpectedEl.textContent = input.link_is_shared
+                ? SHARED_LINK_WARNING
+                : 'Warning - one or more selections are not the expected input for this step';
               unexpectedEl.style.display = 'block';
             } else {
               unexpectedEl.style.display = 'none';

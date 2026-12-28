@@ -254,3 +254,138 @@ def test_the_query_lists_every_recipe_with_a_broken_link(recipe):
     recipe.db.rollback()
     ours = {row["input"]: row["problem"] for row in found if str(row["process_id"]) in (recipe.id, tonic.id)}
     assert ours == {"Base": "the step makes it itself", "Blended": "made later, by Blend", "Lost": "nothing makes it"}
+
+
+# --- "Start new": every old step goes, or none does ---
+
+
+def _delete_together(recipe, *names):
+    ids = [recipe.ids[name] for name in names]
+    return recipe.client.post(f"/api/core/processes/{recipe.id}/steps/delete", json={"step_ids": ids})
+
+
+def _names(recipe):
+    return [step["name"] for step in _get_process(recipe.client, recipe.id)["steps"]]
+
+
+def test_old_steps_go_together_whatever_their_order_and_a_retry_is_safe(recipe, db):
+    recipe.add("Fresh start")
+    done = _delete_together(recipe, "Mix", "Blend", "Bottle")  # one at a time, Mix would be refused
+    assert (done.status_code, done.get_json()) == (200, {"deleted": ["Mix", "Blend", "Bottle"]})
+    assert _names(recipe) == ["Fresh start"]
+    assert _delete_together(recipe, "Mix", "Blend", "Bottle").get_json() == {"deleted": []}
+    versions = db.query(ProcessVersion).filter(ProcessVersion.process_id == UUID(recipe.id))
+    latest = versions.order_by(ProcessVersion.version_number.desc()).first()
+    assert latest.change_summary == "Deleted steps: Mix, Blend, Bottle"
+
+
+def test_no_old_step_goes_when_another_workflow_or_a_batch_needs_one(recipe, db):
+    recipe.add("Fresh start")
+    everything = _names(recipe)
+    tonic = Recipe(recipe.client, db, "Tonic")
+    assert tonic.put("Mix", inputs=[_use(recipe.base)]).status_code == 200
+    _refused(_delete_together(recipe, "Mix", "Blend", "Bottle"), None, "Mix in Tonic uses Base.", 409)
+    assert _names(recipe) == everything
+    assert tonic.put("Mix", inputs=[]).status_code == 200
+
+    from app.core.db.models.execution_step import ExecutionStep
+
+    org_id = db.get(Step, UUID(recipe.ids["Blend"])).org_id
+    batch = Execution(org_id=org_id, process_id=UUID(recipe.id))
+    batch.execution_steps.append(ExecutionStep(org_id=org_id, step_id=UUID(recipe.ids["Blend"]), step_number=2))
+    db.add(batch)
+    db.commit()
+    words = "1 batch has recorded Blend, so these steps can't be deleted"
+    _refused(_delete_together(recipe, "Mix", "Blend", "Bottle"), None, words, 409)
+    assert _names(recipe) == everything
+    db.delete(batch)
+    db.commit()
+
+
+def test_another_businesss_steps_cannot_be_deleted(recipe, db):
+    from app.core.db.models.user import UserRole
+    from tests.test_process_design import _make_logged_in_client
+
+    others = _make_logged_in_client(db, UserRole.ADMIN)
+    theirs = Recipe(next(others), db)
+    try:
+        url = f"/api/core/processes/{theirs.id}/steps/delete"
+        assert recipe.client.post(url, json={"step_ids": list(theirs.ids.values())}).status_code == 404
+        mixed = f"/api/core/processes/{recipe.id}/steps/delete"
+        assert recipe.client.post(mixed, json={"step_ids": [theirs.ids["Mix"]]}).get_json() == {"deleted": []}
+        assert _names(theirs) == ["Mix", "Blend", "Bottle"]
+        assert recipe.client.post(mixed, json={"step_ids": []}).status_code == 400
+    finally:
+        next(others, None)
+
+
+# --- An output's id is how a link finds it, so no two outputs may have the same one ---
+
+
+def test_a_save_cannot_give_two_outputs_one_id(recipe):
+    tonic = Recipe(recipe.client, recipe.db, "Tonic")
+    copied = recipe.base | {"name": "Heads"}
+    said = "Heads is already an output of Mix in Gin. If you have just saved this step, reload the page."
+    _refused(recipe.add("Cut", outputs=[copied]), "outputs", said)
+    _refused(recipe.put("Bottle", outputs=[copied]), "outputs", said)
+    _refused(tonic.put("Bottle", outputs=[_out("New"), copied]), "outputs", said)
+    _refused(recipe.put("Mix", outputs=[recipe.base, recipe.spent, copied]), "outputs", "Heads is in Mix more than once.")
+    fresh = _out("Fresh")
+    _refused(recipe.add("Cut", outputs=[fresh, fresh]), "outputs", "Fresh is in Cut more than once.")
+    # The step it already belongs to can still be saved, and an id no other output has any more can be used.
+    assert recipe.put("Mix", outputs=[recipe.spent, recipe.base]).status_code == 200
+    assert recipe.put("Mix", outputs=[recipe.base]).status_code == 200
+    assert recipe.add("Settle", outputs=[recipe.spent]).status_code == 201
+
+
+def test_another_businesss_output_id_is_not_mentioned(recipe, db):
+    from app.core.db.models.user import UserRole
+    from tests.test_process_design import _make_logged_in_client
+
+    others = _make_logged_in_client(db, UserRole.ADMIN)
+    theirs = Recipe(next(others), db)
+    try:
+        assert recipe.add("Cut", outputs=[theirs.base]).status_code == 201
+    finally:
+        next(others, None)
+
+
+@pytest.mark.parametrize("same_workflow", [True, False])
+def test_two_people_adding_the_same_output_at_once(recipe, same_workflow):
+    org_id = recipe.db.get(Step, UUID(recipe.ids["Mix"])).org_id
+    recipe.db.rollback()
+    pid = UUID(recipe.id)
+    other = pid if same_workflow else UUID(Recipe(recipe.client, recipe.db, "Tonic").id)
+    copied = _out("Copied")
+
+    def add(process_id, name):
+        return lambda repo: repo.add_step(
+            process_id, org_id, 9, name, position=Decimal(9000), outputs=[copied], commit=False
+        )
+
+    result = _while_unsaved(add(pid, "Cut"), add(other, "Trim"))
+    assert result.startswith("Copied is already an output of Cut in Gin.")
+
+
+def test_outputs_that_already_share_an_id_open_say_so_and_can_be_mended(recipe):
+    tonic = Recipe(recipe.client, recipe.db, "Tonic")
+    heads = recipe.base | {"name": "Heads"}
+    assert _get_process(recipe.client, recipe.id)["shared_output_ids"] == []
+    tonic.force("Bottle", outputs=[heads, heads])
+    # Blend uses Base, and only the workflow that uses it needs telling.
+    assert _get_process(recipe.client, recipe.id)["shared_output_ids"] == [recipe.base["id"]]
+    assert _get_process(tonic.client, tonic.id)["shared_output_ids"] == []
+
+    recipe.db.execute(text("SET TRANSACTION READ ONLY"))
+    found = recipe.db.execute(text(QUERY.read_text().replace(":", r"\:"))).mappings().all()
+    recipe.db.rollback()
+    ours = {(row["step"], row["input"]): row["problem"] for row in found if row["recipe"] in ("Gin", "Tonic")}
+    share = "shares its id: Base in Mix (Gin), Heads in Bottle (Tonic), Heads in Bottle (Tonic)"
+    assert ours[("Mix", "Base")] == ours[("Bottle", "Heads")] == share
+
+    # Saving them as they are adds nothing new; taking the copies out is saved, one at a time.
+    assert tonic.put("Bottle", name="Bottle it", outputs=[heads, heads]).status_code == 200
+    _refused(tonic.put("Bottle", outputs=[heads, heads, heads]), "outputs", "Heads is in Bottle it more than once.")
+    for left in ([heads], [_out("Heads")]):
+        assert tonic.put("Bottle", outputs=left).status_code == 200
+    assert _get_process(recipe.client, recipe.id)["shared_output_ids"] == []

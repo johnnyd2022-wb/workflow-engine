@@ -10,6 +10,13 @@
     return (step.inputs || []).map(input => input && input.source_output_id).filter(Boolean).map(String);
   }
 
+  // Every step output with this id. It should be one: with more, the link can't say which it means.
+  function outputsWithId(steps, outputId) {
+    return steps.flatMap(step => (step.outputs || [])
+      .filter(output => output && String(output.id) === String(outputId))
+      .map(output => `${output.name} in ${step.name}`));
+  }
+
   function makerOf(steps, outputId) {
     return steps.find(step => (step.outputs || []).some(output => output && String(output.id) === String(outputId)));
   }
@@ -38,6 +45,14 @@
         return { blocks: false, why: `No step in this workflow makes ${name}. If another workflow makes it, leave it as it is.` };
       }
       return { blocks: true, why: `No step makes ${name} any more.` };
+    }
+    const sharing = outputsWithId(steps, id);
+    if (sharing.length > 1) {
+      return {
+        blocks: false,
+        message: `${sharing.join(' and ')} share one link, so biz-e can't tell which is meant. ` +
+          `Remove one from its step, add it again as a new output, then pick ${name} here again.`
+      };
     }
     if (!edited) return null;
     if (maker === edited) {
