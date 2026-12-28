@@ -319,15 +319,10 @@ def _lock_lots(db: Session, org_id: UUID, entries: list) -> dict:
 
 
 def _qualifying_lot(db: Session, org_id: UUID, item_id) -> InventoryItem:
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+
     uid = _uuid(item_id)
-    item = (
-        db.query(InventoryItem)
-        .filter(InventoryItem.org_id == org_id, InventoryItem.id == uid)
-        .with_for_update()
-        .one_or_none()
-        if uid
-        else None
-    )
+    item = InventoryRepository(db).get_inventory_item_by_id_for_update(uid, org_id) if uid else None
     if item is None:
         raise CostingNotFoundError("Lot not found")
     return item
