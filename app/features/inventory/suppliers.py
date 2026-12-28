@@ -22,6 +22,7 @@ from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.supplier import Supplier
 from app.core.security.permissions import requires_auth
 from app.core.utils.log_action import log_action
+from app.core.utils.seen_edits import SeenFields, refuse_if_changed
 from app.core.utils.time import utc_now
 from app.observability import get_logger
 from app.utils.request_validation import CleanText, InvalidInputError, JsonInput, read_json
@@ -42,6 +43,10 @@ class SupplierInput(JsonInput):
     lead_time_days: Annotated[int, Field(ge=0, le=365)] | Annotated[str, StringConstraints(max_length=5)] | None = None
 
 
+class EditSupplierInput(SupplierInput):
+    seen: SeenFields | None = None
+
+
 class SupplierError(ValueError):
     """The request is invalid; the message is safe to show the user."""
 
@@ -59,6 +64,17 @@ def _lead_time(raw: Any) -> int | None:
     if not isinstance(days, int) or not 0 <= days <= 365:
         raise SupplierError("Lead time must be a whole number of days, from 0 to 365")
     return days
+
+
+_LABELS = {
+    "name": "Supplier name",
+    "contact_name": "Contact",
+    "phone": "Phone",
+    "email": "Email",
+    "address": "Address",
+    "notes": "Notes",
+    "lead_time_days": "Lead time",
+}
 
 
 def clean_fields(data: dict[str, Any]) -> dict[str, Any]:
@@ -167,11 +183,18 @@ def create_supplier(session: Session, org_id: UUID, actor_id: UUID | None, data:
 def update_supplier(
     session: Session, org_id: UUID, actor_id: UUID | None, supplier_id: UUID, data: dict[str, Any]
 ) -> dict[str, Any] | None:
-    supplier = session.query(Supplier).filter(Supplier.org_id == org_id, Supplier.id == supplier_id).first()
+    supplier = (
+        session.query(Supplier)
+        .filter(Supplier.org_id == org_id, Supplier.id == supplier_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
     if supplier is None:
         logger.warning("access_denied", reason="supplier_not_found_or_cross_org", org_id=str(org_id))
         return None
     values = clean_fields(data)
+    refuse_if_changed("supplier", _LABELS, _snapshot(supplier), values, data.get("seen"))
     if values.get("name") and values["name"].lower() != supplier.name.lower():
         clash = (
             # nosemgrep: name-as-identifier-filter -- uniqueness check on rename, backed by uq_suppliers_org_name_lower
@@ -266,7 +289,7 @@ def register_routes(bp) -> None:
     @requires_auth
     def update_core_supplier(supplier_id: str):
         try:
-            data = read_json(SupplierInput).model_dump(exclude_unset=True)
+            data = read_json(EditSupplierInput).model_dump(exclude_unset=True)
             supplier = update_supplier(db_session(), org_id(), actor_id(), UUID(supplier_id), data)
         except InvalidInputError as exc:
             return exc.response()

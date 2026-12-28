@@ -10,6 +10,7 @@ from datetime import date
 from typing import Any
 
 from app.features.compliant.modules.nz_alcohol.catalogue import control_reference, framework_by_slug
+from app.features.compliant.record_state import closing, is_closing, settle
 
 NP3_GUIDANCE_VERSION = "2025-v2"
 NP3_GUIDANCE_URL = "https://www.mpi.govt.nz/dmsdocument/21853/direct"
@@ -1717,20 +1718,19 @@ def build_np3_audit_rows(
         for control_id, topic in topics:
             playbook = evidence_playbook(control_id)
             matched = [record for record in records if record.control_id == control_id]
-            current = [
-                record
-                for record in matched
-                if record.status == "complete" and not (record.due_date and record.due_date < today)
-            ]
-            failed = [
-                record
-                for record in matched
-                if record.status in {"open", "failed"} or (record.due_date and record.due_date < today)
-            ]
+            settled = settle(matched, today)
+            current = settled.current
+            failed = settled.open or settled.lapsed
+            # A closed record shows how it was closed, so the record that closed it isn't listed as well.
+            shown = sorted(
+                (record for record in matched if not is_closing(record)),
+                key=lambda record: record.created_at,
+                reverse=True,
+            )
             derived = [item for item in derived_evidence if item.get("control_id") == control_id]
             attestations = [
                 record
-                for record in matched
+                for record in shown
                 if getattr(record, "record_type", None) == "attestation"
                 and (getattr(record, "details", None) or {}).get("np3_guidance_version")
             ]
@@ -1749,8 +1749,8 @@ def build_np3_audit_rows(
                 state = "attention"
             log_template = np3_log_template(control_id)
             log_entries = [
-                _log_entry(record)
-                for record in sorted(matched, key=lambda record: record.created_at, reverse=True)
+                _log_entry(record) | {"closed": closing(settled, record), "closable": settled.closable(record)}
+                for record in shown
                 if (getattr(record, "details", None) or {}).get("np3_log_type") == (log_template or {}).get("key")
             ]
             # A log's employee is evidence about the person trained/observed.  It is
@@ -1781,9 +1781,7 @@ def build_np3_audit_rows(
                     "evidence_playbook": playbook,
                     "topic": topic,
                     "state": state,
-                    "open_remediation": any(
-                        getattr(record, "status", None) in {"open", "failed"} for record in matched
-                    ),
+                    "open_remediation": bool(settled.open),
                     "guidance_update_required": guidance_update_required,
                     "review_due_date": review_due_date,
                     "evidence_count": len(current) + len(derived),
@@ -1811,8 +1809,10 @@ def build_np3_audit_rows(
                             "evidence_fields": (getattr(record, "details", None) or {}).get("evidence_fields", {}),
                             "guidance_version": (getattr(record, "details", None) or {}).get("np3_guidance_version"),
                             "log_entry": bool((getattr(record, "details", None) or {}).get("np3_log_type")),
+                            "closed": closing(settled, record),
+                            "closable": settled.closable(record),
                         }
-                        for record in sorted(matched, key=lambda record: record.created_at, reverse=True)
+                        for record in shown
                     ],
                 }
             )

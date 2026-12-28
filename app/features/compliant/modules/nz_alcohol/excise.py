@@ -291,6 +291,20 @@ class Places:
         rows = self.session.query(CustomsCoverage.site_id, CustomsCoverage.location_id)
         return set(rows.filter(CustomsCoverage.org_id == self.org_id).tuples())
 
+    @cached_property
+    def _sent_out(self) -> set:
+        """The lots stock became when it was moved out of the licensed area: its duty was due then."""
+        moved = self.session.query(StockTransfer.to_item_id)
+        moved = moved.filter(StockTransfer.org_id == self.org_id, StockTransfer.direction == "out")
+        return {lot for (lot,) in moved}
+
+    def registered(self, removal: Removal) -> bool:
+        """Whether a licence covered the place it left that day, whatever the area's own flag says. Not stock that was
+        moved there as a removal."""
+        if removal.kind == "tasting" or removal.item.id in self._sent_out:
+            return False
+        return self.of(removal) is not None
+
     def was_licensed(self, removal: Removal) -> bool:
         """Whether a removal the one-site rule counts belongs in an entry lodged as one site. Stock at a site added
         since does unless no licence has ever covered its place: then its duty was paid when it was sent there."""
@@ -375,11 +389,25 @@ def returns_between(
     return [r for r in found if r.kind == "returned"]
 
 
+def entry_removals(
+    session: Session, org_id: UUID, start: date, end: date, licence_id: UUID | None, paid, returns_only: bool = False
+) -> list[Removal]:
+    """``removals_between`` for an entry. As one site, an area's flag says whether it is licensed; once a business has
+    also worked by licence, so does the Customs register: an area registered then may never have been flagged."""
+    read = returns_between if returns_only else removals_between
+    found = read(session, org_id, start, end, licence_id)
+    if licence_id is not None or not paid.switched:
+        return found
+    flagged = {r.record for r in found}
+    every = _removals(session, org_id, start, end, licensed_only=False, returns_only=returns_only)
+    return found + [r for r in every if r.record not in flagged and paid.place.registered(r)]
+
+
 def unlodged_removals(session: Session, org_id: UUID, since: date, licence_id: UUID | None, paid) -> list[Removal]:
     """Every removal from ``since`` in a period this licence hasn't lodged, less what other entries dealt with."""
     removals = [
         r
-        for r in removals_between(session, org_id, since, date.max, licence_id)
+        for r in entry_removals(session, org_id, since, date.max, licence_id, paid)
         if r.kind != "returned" and paid.is_open(licence_id, r.occurred_on)
     ]
     return paid.undeclared(licence_id, removals)
@@ -396,7 +424,7 @@ def _one_site_removals(session: Session, org_id: UUID, start: date, end: date, p
     """Removals in days lodged as one site, now that there are several: by the rule that entry was made with, and any
     dispatch between sites dated back into it. Not those of a licence that also lodged the day itself, unless
     ``every``: they settle against its own entry."""
-    found = [r for r in removals_between(session, org_id, start, end) if paid.place.was_licensed(r)]
+    found = [r for r in entry_removals(session, org_id, start, end, None, paid) if paid.place.was_licensed(r)]
     for licence_id in paid.licences:
         found += _site_transfer_removals(session, org_id, start, end, licence_id) if licence_id else []
     if every or not any(e.licence_id and e.period_start < end and e.period_end >= start for e in paid.entries):
@@ -1574,15 +1602,14 @@ def _one_site_picker(session: Session, org_id: UUID, frequency: str, today: date
     """``period_picker`` for a business back at one site: one row for each first day, showing what is left to lodge
     before what is lodged, and a link to each licence that still has an entry to lodge from before."""
     rows, start, reached = {}, period_for(today, frequency)[0], 0
+    waiting: dict = {}  # by licence: several can still have the same month to lodge
     while reached < 12 or (since and start.year > 1 and start >= period_for(since, frequency)[0]):
         for a, b, licence, entry in _one_site_periods(session, org_id, start, frequency, paid):
             if (reached < 12 or entry is None) and (a not in rows or (entry is None and rows[a][2] is not None)):
                 rows[a] = (a, b, entry, licence)
+            if entry is None and licence is not None and (not since or b > since):
+                waiting[licence] = min(a, waiting.get(licence, a))
         start, reached = previous_period(start, frequency)[0], reached + 1
-    waiting: dict = {}
-    for a, b, entry, licence in rows.values():
-        if entry is None and licence is not None and (not since or b > since):
-            waiting[licence] = min(a, waiting.get(licence, a))
     choices = [
         {**_licence_dict(lic), "period_start": waiting[lic.id].isoformat()}
         for lic in paid.register
@@ -1768,7 +1795,7 @@ def draft(
         }
 
     elsewhere = late_removals.belonging_to(start, declared_facts(paid, licence_id))
-    removals = removals_between(session, org_id, start, end, licence_id)
+    removals = entry_removals(session, org_id, start, end, licence_id, paid)
     removals = paid.undeclared(licence_id, removals, start)
     period = {"belongs_to": base["period_start"], "belongs_to_label": base["label"]}
     removals, duty_paid = paid.split(removals, ProductProfiles(session, org_id), period)
@@ -1993,11 +2020,7 @@ def redated_since(
     }
     if not before:
         return set()
-    snapshot = entry.snapshot or {}
-    rows = [row for part in ("lines", "not_alcohol") for line in snapshot.get(part, []) for row in line["removals"]]
-    for part in ("adjustments", "duty_paid", "declared_elsewhere", "left_out", "cca_transfers"):
-        rows += snapshot.get(part, [])
-    named = {row["record"] for row in rows if row.get("record")}
+    named = {row["record"] for row in _named_rows(entry) if row.get("record")}
     missing = {k: r for k, r in before.items() if k not in named and not old_rows.on_entry(entry.id, r.invoice_id)}
     if not missing:
         return set()
@@ -2080,6 +2103,8 @@ def lodged_periods(session: Session, org_id: UUID, licence_id: UUID | None, paid
         end = entry.period_end + timedelta(days=1)
         found = _ledger_removals(session, org_id, entry.period_start, end, licence_id, paid)
         redated = redated_since(session, org_id, entry, found, paid.old_rows)
+        if licence_id is None and paid.switched:
+            redated |= _registered_since(session, org_id, entry, found, paid)
         late = [
             r
             for r in found
@@ -2092,6 +2117,33 @@ def lodged_periods(session: Session, org_id: UUID, licence_id: UUID | None, paid
         ]
         out.append(LodgedPeriod(entry, found, late))
     return out
+
+
+def _registered_since(
+    session: Session, org_id: UUID, entry: ExciseLodgement, removals: list[Removal], paid
+) -> set[str]:
+    """What an entry lodged as one site was lodged without because its area wasn't flagged as licensed, though the
+    register says it was. An old entry names a sale by its number, and nothing else for sure."""
+    end = entry.period_end + timedelta(days=1)
+    flagged = {r.record for r in removals_between(session, org_id, entry.period_start, end)}
+    named = {row["record"] for row in _named_rows(entry) if row.get("record")}
+    old = entry.id in paid.old_rows.entries
+    return {
+        r.record
+        for r in removals
+        if r.record not in flagged | named
+        and (r.kind == "sale" or (r.kind == "contract_dispatch" and not old))
+        and not paid.old_rows.on_entry(entry.id, r.invoice_id)
+    }
+
+
+def _named_rows(entry: ExciseLodgement) -> list[dict]:
+    """Every removal a lodged entry names, wherever in it."""
+    snapshot = entry.snapshot or {}
+    rows = [row for part in ("lines", "not_alcohol") for line in snapshot.get(part, []) for row in line["removals"]]
+    for part in ("adjustments", "duty_paid", "declared_elsewhere", "left_out", "cca_transfers"):
+        rows += snapshot.get(part, [])
+    return rows
 
 
 def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -> _Late:

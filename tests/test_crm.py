@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -604,6 +604,59 @@ class TestCRMTasks:
         assert updated_event is not None
         assert str(updated_event.entity_id) == task["id"]
         assert updated_event.diff["status"]["after"] == "completed"
+
+    @pytest.mark.parametrize("reopened_as", ["pending", "in_progress", "cancelled"])
+    @pytest.mark.parametrize("reopened_before_the_fix", [False, True])
+    def test_a_task_finished_again_gets_the_new_date_and_stays_on_the_page(
+        self, db, org, user, reopened_as, reopened_before_the_fix
+    ):
+        from app.features.crm.models.crm_task import CRMTask
+        from app.features.crm.services.crm_service import CRMService
+
+        svc = CRMService(db)
+        long_ago = datetime.now(UTC) - timedelta(days=60)
+        task = CRMTask(org_id=org.id, title="Ring back", status="completed", completed_at=long_ago)
+        db.add(task)
+        db.flush()
+
+        if reopened_before_the_fix:  # such a task still carries its first date
+            task.status = reopened_as
+            db.flush()
+        else:
+            reopened = svc.update_task(task_id=task.id, org_id=org.id, data={"status": reopened_as})
+            assert reopened["completed_at"] is None
+        before = datetime.now(UTC)
+        again = svc.update_task(task_id=task.id, org_id=org.id, data={"status": "completed"})
+        assert datetime.fromisoformat(again["completed_at"]) >= before
+        assert task.id in {UUID(row["id"]) for row in svc.get_overview(org.id)["overview_tasks"]}
+
+    @pytest.mark.parametrize("data", [{"title": "Rang back"}, {"title": "Rang back", "status": "pending"}])
+    def test_editing_an_open_task_never_writes_its_finished_date(self, db, org, user, data):
+        """Somebody else may finish it meanwhile, and a write here would clear the date they saved."""
+        from sqlalchemy import inspect
+
+        from app.features.crm.models.crm_task import CRMTask
+        from app.features.crm.repositories.crm_task_repo import CRMTaskRepository
+
+        # Reopened before reopening cleared the date, so it still has one.
+        first = datetime.now(UTC) - timedelta(days=1)
+        task = CRMTask(org_id=org.id, title="Ring back", status="pending", completed_at=first)
+        db.add(task)
+        db.flush()
+        CRMTaskRepository(db).update(task, **data)
+        assert not inspect(task).attrs.completed_at.history.has_changes()
+
+    def test_editing_a_finished_task_keeps_the_day_it_was_finished(self, db, org, user):
+        from app.features.crm.models.crm_task import CRMTask
+        from app.features.crm.services.crm_service import CRMService
+
+        finished = datetime.now(UTC) - timedelta(days=3)
+        task = CRMTask(org_id=org.id, title="Ring back", status="completed", completed_at=finished)
+        db.add(task)
+        db.flush()
+        data = {"title": "Rang back", "status": "completed"}
+        saved = CRMService(db).update_task(task_id=task.id, org_id=org.id, data=data)
+        assert datetime.fromisoformat(saved["completed_at"]) == finished
 
     def test_delete_task(self, db, org, user):
         from uuid import UUID as _UUID

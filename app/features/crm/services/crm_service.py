@@ -11,6 +11,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
+from app.core.backend.tasks import TASK_FIELD_LABELS, board_lane, refuse_stale_task_edit
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.step import Step
 from app.core.services.product_identity import label_outputs, mapped_products, mapping_products
@@ -810,16 +811,25 @@ class CRMService:
         return _serialise_task(task, db=self.db)
 
     def update_task(self, task_id: UUID, org_id: UUID, data: dict) -> dict | None:
-        task = self.task_repo.get_by_id(task_id, org_id)
+        task = self.task_repo.get_by_id(task_id, org_id, lock=True)
         if not task:
             self._log_access_denied(org_id=org_id, ref_kind="task_id", ref_id=task_id)
             return None
+        self.task_repo.refuse_tasting(task)  # before a stale edit is told what the task holds now
 
         if "task_type" in data and (
             not isinstance(data["task_type"], str) or data["task_type"] not in {"general", "call", "email"}
         ):
             raise ValueError("A tasting type cannot be attached or removed through ordinary task editing")
         before = _task_event_snapshot(task)
+        data = dict(data)
+        refuse_stale_task_edit(
+            self.db,
+            org_id,
+            {field: getattr(task, field) for field in TASK_FIELD_LABELS},
+            data,
+            data.pop("seen", None),
+        )
         allowed = {
             "title",
             "description",
@@ -829,6 +839,7 @@ class CRMService:
             "assigned_to_user_id",
             "contact_id",
             "task_type",
+            "board_lane_id",
         }
         updates = {k: v for k, v in data.items() if k in allowed}
 
@@ -854,16 +865,20 @@ class CRMService:
             else:
                 updates["contact_id"] = None
 
+        if "board_lane_id" in updates:
+            updates["board_lane_id"] = board_lane(self.db, org_id, "crm", updates["board_lane_id"])
+
         self.task_repo.update(task, **updates)
         after = _task_event_snapshot(task)
-        self._emit_event(
-            org_id=org_id,
-            event_type="crm_task.updated",
-            entity_type="crm_task",
-            entity_id=task.id,
-            payload=after,
-            diff=_dict_diff(before, after),
-        )
+        if after != before or "board_lane_id" not in updates:  # arranging the board is not a change to the task
+            self._emit_event(
+                org_id=org_id,
+                event_type="crm_task.updated",
+                entity_type="crm_task",
+                entity_id=task.id,
+                payload=after,
+                diff=_dict_diff(before, after),
+            )
         self.db.commit()
         return _serialise_task(task, db=self.db)
 

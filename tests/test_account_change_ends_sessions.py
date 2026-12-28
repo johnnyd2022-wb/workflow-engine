@@ -34,6 +34,7 @@ from app.core.db.repositories.user_repo import UserRepository
 from app.core.security.auth_service import AuthService, auth_stamp, session_stamp
 from app.features.passkeys.models.user_passkey import UserPasskey
 from tests.factories import OrganisationFactory
+from tests.test_custom_roles import seen
 
 PASSWORD = "TestPass123!"
 SIGNED_IN_ONLY = "/auth/csrf-token"
@@ -442,7 +443,9 @@ def test_narrowing_a_custom_roles_permissions_cuts_every_holders_streams(world, 
     theirs = _signed_in(flask_app, holder)
     pulse_control()
 
-    assert admin.patch(f"/org/roles/{role_id}", json={"permissions": ["sales.view"]}).status_code == 200
+    (role,) = admin.get("/org/roles").get_json()["custom_roles"]
+    narrower = {"permissions": ["sales.view"], "seen": seen(role)}
+    assert admin.patch(f"/org/roles/{role_id}", json=narrower).status_code == 200
 
     assert pulse_control() == [_cut(holder)]
     assert theirs.get(SIGNED_IN_ONLY).status_code == 200

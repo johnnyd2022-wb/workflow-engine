@@ -12,6 +12,7 @@ import pytest
 from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.site import Site
+from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.user import User
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.models.excise import ExciseLodgement
@@ -66,7 +67,21 @@ class Switch:
         self.db.commit()
         return site
 
-    def second_lot(self, site, batch="BOND"):
+    def area(self, site, licence, name="Back room", since="2026-01-01", until=None):
+        """A named place the licence covers. Nobody has ticked that it is inside a licensed area, as is usual."""
+        place = StockLocation(id=uuid4(), org_id=self.org_id, site_id=site.id, name=name)
+        self.db.add(place)
+        self.db.flush()
+        assert not place.inside_licensed_area
+        self.cover(site, place, licence, since, until)
+        return place
+
+    def cover(self, site, place, licence, since="2026-01-01", until=None):
+        dates = {"valid_from": since, "valid_until": until}
+        premises.add_coverage(self.db, self.org_id, coverage_data(licence, site, location_id=str(place.id), **dates))
+        self.db.commit()
+
+    def second_lot(self, site, batch="BOND", place=None):
         lot = self.world["repo"].create_inventory_item(
             org_id=self.org_id,
             name=GIN,
@@ -76,6 +91,7 @@ class Switch:
             supplier_batch_number=batch,
             extra_data={"abv_percent": "44"},
             site_id=site.id,
+            location_id=place.id if place else None,
             source_output_id=output_for(self.db, self.org_id, GIN),
         )
         self.db.commit()
@@ -140,6 +156,75 @@ def switch(world):
     for model in (ExciseLeftOutRemoval, ExciseLodgement, CustomsCoverage, CustomsLicence):
         db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     db.commit()
+
+
+def test_a_late_sale_from_a_registered_area_nobody_flagged_is_owed(switch):
+    """Codex on !1058: July was lodged as one site. Four bottles sold in July from an area CCA-2 covers were on no
+    entry, because the area's own flag was never set."""
+    switch.lodge(JUL)
+    switch.several()
+    bond = switch.second_site()
+    first, second = switch.licence("CCA-1", switch.main), switch.licence("CCA-2", bond, kind="oss")
+    switch.sell(4, JUL, lot=switch.second_lot(bond, place=switch.area(bond, second)))
+    assert (charged(switch.draft(AUG, first)), charged(switch.draft(AUG, second))) == (0, 4)
+    switch.lodge(AUG, second)
+    switch.lodge(AUG, first)
+    assert (charged(switch.draft(SEP, first)), charged(switch.draft(SEP, second))) == (0, 0)
+
+
+def test_a_sale_an_entry_left_out_for_its_area_is_owed_once_that_is_registered(switch):
+    """Sold before July was lodged. As one site the area was outside; the register now says it was inside."""
+    switch.several()
+    bond = switch.second_site()
+    room = StockLocation(id=uuid4(), org_id=switch.org_id, site_id=bond.id, name="Back room")
+    switch.db.add(room)
+    switch.db.commit()
+    lot = switch.second_lot(bond, place=room)
+    switch.several(False)
+    switch.sell(4, JUL, lot=lot)
+    assert charged(switch.lodge(JUL).snapshot) == 0
+    switch.several()
+    licence = switch.licence("CCA-2", bond, kind="oss")
+    assert charged(switch.draft(AUG, licence)) == 0
+    switch.cover(bond, room, licence)
+    assert charged(switch.draft(AUG, licence)) == 4
+
+
+def test_a_registered_area_still_counts_back_at_one_site(switch):
+    switch.several()
+    bond = switch.second_site()
+    second = switch.licence("CCA-2", bond, kind="oss")
+    lot = switch.second_lot(bond, place=switch.area(bond, second))
+    switch.lodge(JUL, second)
+    switch.several(False)
+    switch.sell(4, AUG, lot=lot)
+    assert charged(switch.draft(AUG)) == 4
+    switch.sell(3, JUL, lot=lot)  # late, in the month its licence lodged
+    assert charged(switch.lodge(AUG).snapshot) == 7
+    assert charged(switch.draft(SEP)) == 0
+
+
+def test_every_licence_with_an_entry_to_lodge_has_its_link(switch):
+    """CCA-1 lodged July; CCA-2 and CCA-3 hadn't when the business went back to one site."""
+    switch.several()
+    first = switch.licence("CCA-1", switch.main)
+    others = [
+        switch.licence(number, switch.second_site(name), kind="oss")
+        for number, name in (("CCA-2", "Bond store"), ("CCA-3", "Far store"))
+    ]
+    switch.lodge(JUL, first)
+    switch.several(False)
+    cfg = {"frequency": "monthly", "tracking_from": "2026-07-01", "reminders_from": "2026-07-01"}
+    _rows, links, _licence = excise.period_picker(switch.db, switch.org_id, cfg, None, TODAY)
+    assert [(link["number"], link["period_start"]) for link in links] == [
+        ("CCA-2", "2026-07-01"),
+        ("CCA-3", "2026-07-01"),
+    ]
+    # Each link opens its own entry, there and back from the whole business's August.
+    for licence in (*others, *others):
+        july = switch.draft(JUL, licence)
+        assert (july["cca"]["number"], july["status"]) == (licence.number, "draft")
+        assert switch.draft(AUG, licence)["cca"] is None
 
 
 def tastings(draft):

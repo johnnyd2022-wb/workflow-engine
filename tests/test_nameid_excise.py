@@ -503,7 +503,8 @@ def test_settings_rows_are_outputs_labelled_without_ids(world):
 def test_settings_refuses_a_second_profile_or_a_re_point(world):
     client, harbour = world["client"], world["profiles"][world["harbour"]]
     # Saving by output id updates that output's own profile; it never makes a second one.
-    saved = client.put(PRODUCTS_API, json={"output_id": str(world["harbour"]), "pack_volume_ml": "750"})
+    seen = {"pack_volume_ml": "700"}
+    saved = client.put(PRODUCTS_API, json={"output_id": str(world["harbour"]), "pack_volume_ml": "750", "seen": seen})
     assert saved.status_code == 200 and saved.get_json()["saved_profile_id"] == str(harbour.id)
     assert world["db"].query(AlcoholProductProfile).filter_by(org_id=world["org"].id).count() == 2
     # A linked profile is its output: it can't be moved onto another product's stock.

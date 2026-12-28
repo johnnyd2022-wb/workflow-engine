@@ -12,6 +12,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 import app.features.execution.evidence.evidence_service as evidence_service_module
 import app.features.execution.evidence.evidence_validation as evidence_validation_module
@@ -180,9 +182,7 @@ def two_org_evidence(db, two_org_two_user):
         db.query(ExecutionEvidence).filter(ExecutionEvidence.org_id.in_([org_a.id, org_b.id])).delete(
             synchronize_session=False
         )
-        db.query(Execution).filter(Execution.id.in_([execution_a.id, execution_b.id])).delete(
-            synchronize_session=False
-        )
+        db.query(Execution).filter(Execution.id.in_([execution_a.id, execution_b.id])).delete(synchronize_session=False)
         db.query(Process).filter(Process.id.in_([process_a.id, process_b.id])).delete(synchronize_session=False)
         db.commit()
 
@@ -399,6 +399,52 @@ class TestEvidenceDelete:
         assert resp.get_json()["deleted"] is True
         assert db.query(ExecutionEvidence).filter(ExecutionEvidence.id == evidence_id).first() is None
         assert _storage_files(execution.org_id, execution.id) == []
+
+    def _uploaded(self, app_client, execution) -> str:
+        resp = app_client.post(
+            "/api/core/evidence/upload",
+            data={"execution_id": str(execution.id), "file": (BytesIO(_PNG_BYTES), "proof.png", "image/png")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 201, resp.get_data(as_text=True)
+        return resp.get_json()["id"]
+
+    def test_a_delete_that_cannot_be_saved_keeps_the_file(self, app_client, db, org_process_execution):
+        evidence_id = self._uploaded(app_client, org_process_execution["execution"])
+        for row in org_process_execution.values():  # the rollback would expire what the fixture cleans up by
+            db.refresh(row)
+        db.expunge_all()
+
+        def fails(_session):
+            raise RuntimeError("the database went away")
+
+        event.listen(Session, "before_commit", fails, propagate=True)
+        try:
+            resp = app_client.delete(f"/api/core/evidence/{evidence_id}")
+        finally:
+            event.remove(Session, "before_commit", fails)
+        assert resp.status_code == 500
+        kept = app_client.get(f"/api/core/evidence/{evidence_id}/download")
+        assert (kept.status_code, kept.data) == (200, _PNG_BYTES)
+
+    def test_a_file_that_cannot_be_removed_is_left_behind_and_logged(
+        self, app_client, db, org_process_execution, monkeypatch
+    ):
+        execution = org_process_execution["execution"]
+        evidence_id = self._uploaded(app_client, execution)
+        logged = []
+        monkeypatch.setattr(evidence_service_module.logger, "error", lambda *args, **_kw: logged.append(args))
+        with monkeypatch.context() as patch:
+
+            def refuses(*_args, **_kw):
+                raise PermissionError("read-only")
+
+            patch.setattr(Path, "unlink", refuses)
+            resp = app_client.delete(f"/api/core/evidence/{evidence_id}")
+        assert resp.status_code == 200
+        assert db.query(ExecutionEvidence).filter(ExecutionEvidence.id == evidence_id).first() is None
+        assert len(_storage_files(execution.org_id, execution.id)) == 1
+        assert any("file left behind" in args[0] and str(args[1]) == evidence_id for args in logged)
 
     def test_delete_is_idempotent_on_missing(self, app_client):
         missing_id = str(uuid4())

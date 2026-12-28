@@ -299,7 +299,7 @@ class DutyPaid:
             open_days = {day for day in days if self.is_open(licence_id, day)}
             if open_days:
                 until = max(open_days) + timedelta(days=1)
-                removals = excise.removals_between(self.session, self.org_id, min(open_days), until, licence_id)
+                removals = excise.entry_removals(self.session, self.org_id, min(open_days), until, licence_id, self)
                 found += [(r, licence_id) for r in removals if r.kind == "sale" and r.occurred_on in open_days]
         return found
 
@@ -352,7 +352,9 @@ class DutyPaid:
         found = {
             r.record: r
             for licence in self.ledgers
-            for r in excise.returns_between(self.session, self.org_id, date.min, self._returns_until(licence), licence)
+            for r in excise.entry_removals(
+                self.session, self.org_id, date.min, self._returns_until(licence), licence, self, returns_only=True
+            )
         }
         known = self._duty_on_customer_returns([UUID(r[7:]) for r in found if r.startswith("return:")])
         return {

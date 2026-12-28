@@ -125,7 +125,8 @@
     var data = await api('GET', '/api/compliant/nz-alcohol/excise?period=' + encodeURIComponent(start) + (state.cca ? '&cca=' + encodeURIComponent(state.cca) : ''));
     if (state.period !== start) return;
     state.draft = data.draft;
-    if (data.draft.cca) state.cca = data.draft.cca.id;
+    // The whole business's entry is no licence's: then every licence's button opens its own again.
+    state.cca = data.draft.cca ? data.draft.cca.id : null;
     // Another CCA's entry can start on a different day, when they last lodged at different times.
     if (data.draft.period_start !== start) { state.period = data.draft.period_start; renderPeriods(); }
     renderCcas(data.draft);

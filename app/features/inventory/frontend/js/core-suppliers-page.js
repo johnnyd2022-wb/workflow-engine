@@ -348,7 +348,8 @@
   function edit(supplier, opener) {
     closeDrawer(false);
     if (opener && document.contains(opener)) opener.focus();
-    window.CoreSuppliers.openForm(supplier, async function (saved) {
+    window.CoreSuppliers.openForm(supplier, async function (saved, _editing, late) {
+      if (late) { load(); return; }  // the form was closed meanwhile: don't open anything over what they do now
       selectedId = saved.id;
       savedId = saved.id;
       await load();

@@ -25,6 +25,7 @@ from app.core.db.models.organisation import Organisation
 from app.core.db.models.user import User
 from tests import midnight
 from tests.factories import OrganisationFactory, UserFactory
+from tests.lock_order import refuse_out_of_order
 from tests.org_purge import created_org_ids, purge_orgs, track_created_orgs
 
 # Record every Organisation this run inserts, so the session-end backstop below can remove
@@ -143,6 +144,12 @@ def _no_hidden_tenant_refusals(request, monkeypatch):
     yield
     if not request.node.get_closest_marker("tenant_refusals_expected"):
         assert not seen, f"read with no organisation set: {seen}"
+
+
+@pytest.fixture(autouse=True)
+def _batches_locked_in_one_go(monkeypatch):
+    """Fail a test in which something waits for a batch while it holds another: two of those can deadlock."""
+    refuse_out_of_order(monkeypatch)
 
 
 @pytest.fixture(scope="session", autouse=True)
