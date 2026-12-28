@@ -5,13 +5,20 @@ means counting again; a separate loss is resolved as usual, and the resolution k
 """
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
+from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.db import engine
 from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.inventory_wastage import InventoryWastage
 from app.core.db.models.stocktake import StocktakeLine, StocktakeResolution
+from app.core.security.tenant_scope import unscoped
+from app.features.inventory import stocktake
 from tests.factories import UserFactory
 from tests.test_compliant_routes import flask_app  # noqa: F401
 from tests.test_excise import world  # noqa: F401
@@ -146,6 +153,50 @@ def test_an_answer_for_one_count_is_not_used_for_a_later_one_of_the_same_size(st
     assert _resolve(st, page_b).status_code == 200
 
 
+def test_counts_with_no_stock_event_between_them_are_still_told_apart(st):
+    """Codex on !1066: the version before this one records wastage without an event, so nothing moved the event order."""
+    lot, page_a = _counted(st)
+    wastage = _waste(st, lot)
+    st["db"].query(EntityEvent).filter_by(org_id=st["org"].id, event_type="inventory_item.wasted").delete()
+    st["db"].commit()
+    assert _resolve(st, page_a).status_code == 409
+    page_b = _count(st["client"], page_a, {(MAIN, "VAT44"): "44"})
+    seqs = st["db"].query(StocktakeLine.counted_after_seq).filter_by(org_id=st["org"].id).distinct().all()
+    assert len(seqs) == 1 and _line(page_b, "VAT44")["variance"] == _line(page_a, "VAT44")["variance"] == "-3"
+    stale = _resolve(st, page_a, different=[wastage])
+    assert stale.status_code == 400 and "counted again after you opened it" in stale.get_json()["error"]
+    assert _left(st, lot) == 47
+    assert st["db"].query(StocktakeResolution).filter_by(org_id=st["org"].id).count() == 0
+    assert _resolve(st, page_b, different=[wastage]).status_code == 200
+
+
+def test_every_count_has_its_own_number(st):
+    _lot, body = _counted(st)
+    seen = [_line(body, "VAT44")["count_ref"]]
+    for counted in ("47", "46", "47"):
+        body = _count(st["client"], body, {(MAIN, "VAT44"): counted})
+        seen.append(_line(body, "VAT44")["count_ref"])
+    assert seen == ["1", "2", "3", "4"]
+
+
+def test_two_counts_at_once_do_not_share_a_number(st):
+    """Both have read the line at its first count before either takes the lock."""
+    lot, body = _counted(st)
+    line_id, both = _line(body, "VAT44")["id"], threading.Barrier(2, timeout=20)
+
+    def count_again(counted):
+        with Session(engine) as session, unscoped():
+            line = session.get(StocktakeLine, line_id)
+            both.wait()
+            stocktake.record_count(session, line, counted)
+            number = line.count_number
+            session.commit()
+            return number
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(count_again, ("46", "45"))) == [2, 3]
+
+
 @pytest.mark.parametrize("words", ["manual_correction", "manual_edit", "stock_transfer"])
 def test_wastage_is_wastage_whatever_reason_is_typed(st, words):
     """Codex on !1066: these are also codes that stock changes are recorded with."""
@@ -205,7 +256,6 @@ def test_wastage_or_a_count_from_before_the_order_was_kept_is_asked_about(st):
     db.commit()
     assert _resolve(st, body).status_code == 409
     body = st["client"].get(f"/api/core/stocktakes/{body['id']}").get_json()
-    assert _line(body, "VAT44")["count_ref"] is None
     assert _resolve(st, body, different=[wastage]).status_code == 200
 
 
