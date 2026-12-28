@@ -1646,7 +1646,7 @@ def draft(
         "status": "draft",
         "adjustments": adjustments,
         "left_out": late_removals.left_out_of_draft(session, org_id, start, licence_id),
-        "to_check": [row for row in paid.late(licence_id).to_check if row["belongs_to"] < start.isoformat()],
+        "to_check": [row for row in paid.to_check(licence_id) if row["belongs_to"] < start.isoformat()],
         "declared_elsewhere": elsewhere,
         "duty_paid": duty_paid + late_paid,
     }

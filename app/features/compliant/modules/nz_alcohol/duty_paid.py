@@ -216,6 +216,32 @@ class DutyPaid:
             return set()
         return {row["record"] for licence_id in self.settling for row in self.late(licence_id).to_check}
 
+    def to_check(self, licence_id: UUID | None) -> list[dict]:
+        """The sales an old entry may have, for this licence's entries to list: those of its own entries, and those of
+        entries lodged the other way, as one site or by licence, before a switch. Nothing is lodged that way any more,
+        so whose stock it was lists each of them, on its first entry too."""
+        rows = {row["record"]: row for row in self.late(licence_id).to_check}
+        for before in self.settling:
+            if before not in self.licences:
+                for row in self.late(before).to_check:
+                    if row["record"] not in rows and self._now_under(row) == licence_id:
+                        rows[row["record"]] = row
+        return list(rows.values())
+
+    def _now_under(self, row: dict) -> UUID | None:
+        """The licence a sale left; when none covered its place, the one that runs longest, so it is never dropped."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        if self.licences == [None]:
+            return None
+        day = date.fromisoformat(row["date"])
+        for licence_id in self.licences:
+            left = excise.removals_between(self.session, self.org_id, day, day + timedelta(days=1), licence_id)
+            if any(r.record == row["record"] for r in left):
+                return licence_id
+        register = excise.cca_licences(self.session, self.org_id, date.min, date.max)
+        return max(register, key=lambda lic: lic.valid_until or date.max).id if register else None
+
     def late(self, licence_id: UUID | None):
         """What this licence's lodged periods leave for a later entry (``excise.settle_late``), worked out once."""
         from app.features.compliant.modules.nz_alcohol import excise
