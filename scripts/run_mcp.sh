@@ -138,7 +138,7 @@ cleanup() {
         if [ "$new_attempted" = 1 ]; then
             docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
         fi
-        if [ "$old_moved" = 1 ] && docker container inspect "$PREVIOUS" >/dev/null 2>&1; then
+        if previous_kept; then
             echo "Restoring the previous MCP container." >&2
             if docker rename "$PREVIOUS" "$CONTAINER" && docker start "$CONTAINER" >/dev/null; then
                 wait_health "$CONTAINER" || echo "CRITICAL: the previous MCP container failed its health check; manual recovery required." >&2
@@ -194,13 +194,7 @@ docker rm -f "$CANDIDATE" >/dev/null
 candidate_created=0
 
 echo "== Handover ($TARGET)"
-if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
-    # Record intent first: a signal may land after Docker renames it but before the command
-    # returns. Cleanup checks whether PREVIOUS exists.
-    old_moved=1
-    docker rename "$CONTAINER" "$PREVIOUS"
-    docker stop "$PREVIOUS" >/dev/null
-fi
+set_aside_running
 new_attempted=1
 start_container "$CONTAINER" --restart unless-stopped -p "127.0.0.1:${HOST_PORT}:${MCP_PORT}"
 wait_health "$CONTAINER"

@@ -94,6 +94,34 @@ backup_database() (
     echo "$file"
 )
 
+# The handover, shared by deploy_app and run_mcp.sh. Both set CONTAINER, PREVIOUS and old_moved=0, run with set -e,
+# and in their cleanup put PREVIOUS back when previous_kept says so.
+# set_aside_running: rename the running container to PREVIOUS and stop it, or do nothing if there isn't one.
+set_aside_running() {
+    # A list, not an inspect: if Docker fails here the deploy stops, where a failed inspect would look like "nothing
+    # is running". The new container's name would then clash, and cleanup would remove the running one.
+    local running
+    running="$(docker ps -aqf "name=^${CONTAINER}\$")" || {
+        echo "Docker isn't answering, so this deploy stopped. $CONTAINER was left as it was." >&2
+        return 1
+    }
+    [ -n "$running" ] || return 0
+    # Record intent before Docker: INT/TERM may arrive after the daemon renames it
+    # but before the command returns. Cleanup asks previous_kept whether PREVIOUS exists.
+    old_moved=1
+    docker rename "$CONTAINER" "$PREVIOUS"
+    docker stop "$PREVIOUS" >/dev/null
+}
+
+# previous_kept: whether there is a container to put back. If Docker won't say, assume so: trying in vain only prints
+# a warning, while not trying would leave nothing running and say nothing.
+previous_kept() {
+    local found
+    [ "$old_moved" = 1 ] || return 1
+    found="$(docker ps -aqf "name=^${PREVIOUS}\$" 2>/dev/null)" || return 0
+    [ -n "$found" ]
+}
+
 deploy_app() {
     set -euo pipefail
     local -a web_only_args=("$@")
@@ -110,7 +138,7 @@ deploy_app() {
             if [ "$new_attempted" = 1 ]; then
                 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
             fi
-            if [ "$old_moved" = 1 ] && docker container inspect "$PREVIOUS" >/dev/null 2>&1; then
+            if previous_kept; then
                 echo "Restoring previous app container (database migrations are not reversed)." >&2
                 if docker rename "$PREVIOUS" "$CONTAINER" && docker start "$CONTAINER" >/dev/null; then
                     if ! wait_health "$CONTAINER" published; then
@@ -169,17 +197,7 @@ deploy_app() {
     candidate_created=0
 
     echo "== Port handover"
-    # A list, not an inspect: if Docker fails here the deploy stops, where a failed inspect would look like "no app
-    # is running". The new container's name would then clash, and cleanup would remove the running app.
-    local running_app
-    running_app="$(docker ps -aqf "name=^${CONTAINER}\$")"
-    if [ -n "$running_app" ]; then
-        # Record intent before Docker: INT/TERM may arrive after the daemon renames it
-        # but before the command returns. Cleanup reconciles whether PREVIOUS exists.
-        old_moved=1
-        docker rename "$CONTAINER" "$PREVIOUS"
-        docker stop "$PREVIOUS" >/dev/null
-    fi
+    set_aside_running
     new_attempted=1
     start_app "$CONTAINER" --restart unless-stopped -p "$PUBLISH_ADDRESS"
     wait_health "$CONTAINER" published
