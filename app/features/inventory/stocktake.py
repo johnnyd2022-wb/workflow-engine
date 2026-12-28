@@ -577,10 +577,27 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     cleaned = _parse_parts(line, parts, variance)
     known = _locations(session, org_id)
     item = session.get(InventoryItem, line.inventory_item_id)
+    # Acquire any new system places before stock locks and in the same order in every request.
+    writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
+    writeoff_places = {
+        reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
+        for reason in sorted(writeoff_reasons)
+    }
     siblings: dict = {}
     return_places = {loc_id for reason, _, _, loc_id, _ in cleaned if reason == "returned" and loc_id is not None}
+    repo = InventoryRepository(session)
+
+    def lots_to_change() -> list[UUID]:
+        """This lot and every one the reasons may move stock to or from: all are locked before any is changed."""
+        found = {item.id}
+        if any(reason in ("found_elsewhere", "returned") for reason, *_ in cleaned):
+            found |= linked_stock_lots(session, org_id, item.id)
+        for place in writeoff_places.values():
+            found.update(repo.same_batch_at(item, place.id, stocktake_writeoff=True))
+        return sorted(found)
+
+    linked = {lot.id for lot in repo.lock_lots(org_id, lots_to_change)} - {item.id}
     if return_places:
-        linked = linked_stock_lots(session, org_id, item.id)
         lots = (
             session.query(InventoryItem)
             .filter(
@@ -594,15 +611,8 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         )
         for lot in lots:
             siblings.setdefault(lot.location_id, []).append(lot)
-    # Acquire any new system places before stock locks and in the same order in every request.
-    writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
-    writeoff_places = {
-        reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
-        for reason in sorted(writeoff_reasons)
-    }
     counted_on = count.counted_on
     by_register = bool(writeoff_reasons) and register_decides(session, org_id)
-    repo = InventoryRepository(session)
     records = []
     investigating = False
     for reason, qty, occurred, loc_id, note in cleaned:
@@ -659,6 +669,8 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             res.dutiable = transfer.direction == "out"
             res.raise_with_customs = reason == "unexplained_loss"
         elif reason == "broken":
+            if _d(item.quantity) < qty:
+                raise ValueError(f"Only {_s(item.quantity)} {item.unit} of {item.name} left. Count it again first")
             wastage = WastageRepository(session).create_wastage_record(
                 org_id=org_id,
                 inventory_item_id=item.id,

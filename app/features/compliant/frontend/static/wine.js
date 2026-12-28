@@ -167,9 +167,11 @@
         if (item.source === 'production') side.append(el('span', { className: 'wine-row__meta', text: 'From production' }));
         else if (forms[item.source] && canRecord) side.append(el('button', { type: 'button', className: 'workspace-link wine-link', 'data-open-dialog': item.source, text: forms[item.source] }));
         else if (canRecord) side.append(el('button', { type: 'button', className: 'workspace-link wine-link', 'data-record': item.control, 'data-framework': item.framework, 'data-text': item.text, text: 'Record' }));
+        if (item.close_id && canRecord) side.append(el('button', { type: 'button', className: 'workspace-link wine-link', 'data-close-record': item.close_id, 'data-text': item.latest.title, text: 'Close' }));
         list.append(el('li', { className: 'wine-row' }, [
           el('div', { className: 'wine-row__main' }, [
             el('strong', { text: item.text }),
+            item.close_id ? el('span', { className: 'wine-row__meta', text: item.latest.title }) : null,
             el('span', { className: 'wine-row__meta', text: item.detail }),
           ]),
           side,
@@ -352,6 +354,11 @@
         form.elements.done_on.value = todayIso();
         dialog.querySelector('[data-record-what]').textContent = rec.dataset.text;
       });
+      var closer = t.closest('[data-close-record]');
+      if (closer) openDialog(root, 'close', function (dialog, form) {
+        form.elements.record_id.value = closer.dataset.closeRecord;
+        dialog.querySelector('[data-close-what]').textContent = closer.dataset.text;
+      });
       var appr = t.closest('[data-approve]');
       if (appr) openDialog(root, 'approve', function (dialog, form) { form.elements.lot_id.value = appr.dataset.approve; });
       var tr = t.closest('[data-trace]');
@@ -360,6 +367,7 @@
 
     var ENDPOINTS = {
       record: function () { return ['/api/compliant/wine/records', 'POST']; },
+      close: function (data) { return ['/api/compliant/records/' + encodeURIComponent(data.record_id) + '/close', 'POST']; },
       problem: function () { return ['/api/compliant/wine/problems', 'POST']; },
       consignment: function () { return ['/api/compliant/wine/export/consignments', 'POST']; },
       eligibility: function () { return ['/api/compliant/wine/export/eligibility', 'POST']; },
@@ -373,6 +381,7 @@
         new FormData(form).forEach(function (v, k) { if (String(v).trim()) data[k] = String(v).trim(); });
         var err = form.querySelector('[data-form-error]');
         var target = ENDPOINTS[form.dataset.form](data);
+        delete data.record_id; // it's in the address
         try {
           await api(target[0], data, target[1]);
           form.closest('dialog').close();

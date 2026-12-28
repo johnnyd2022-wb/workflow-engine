@@ -211,6 +211,66 @@ def test_historical_stock_can_be_classified_in_customs_settings(browser, app_url
     page.context.close()
 
 
+@pytest.mark.parametrize("viewport", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_saving_a_product_from_an_old_page_keeps_a_colleagues_change(browser, app_url, excise_org, viewport):
+    """Somebody corrects the product type while the page is open; then both change the pack size."""
+    from app.core.db import SessionLocal
+    from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+
+    def setup(**changes):
+        with SessionLocal() as session:
+            profile = session.query(AlcoholProductProfile).filter_by(org_id=uuid.UUID(excise_org["org_id"])).one()
+            for field, value in changes.items():
+                setattr(profile, field, value)
+            session.commit()
+            return profile.excise_category, profile.pack_volume_ml, profile.abv_percent
+
+    size = {"width": viewport[0], "height": viewport[1]}
+    page = _open(browser, app_url, excise_org, size, path=PAGE + "/settings", ready=".customs-product")
+    product = page.locator(".customs-product", has_text=GIN)
+    strength, pack = product.locator("[name=abv_fallback]"), product.locator("[name=pack_volume_ml]")
+    save, said = product.get_by_role("button", name="Save"), product.locator(".customs-product__said")
+
+    save.click()
+    expect(said).to_have_text("You haven't changed anything for this product.")
+
+    setup(excise_category="spirit_other")
+    strength.fill("40")
+    save.click()
+    expect(page.locator(".customs-product--saved")).to_be_visible()
+    assert setup() == ("spirit_other", Decimal("700.00"), Decimal("40.0000"))
+
+    setup(pack_volume_ml=Decimal("750"))
+    pack.fill("500")
+    save.click()
+    expect(said).to_contain_text(
+        "Pack size is now 750 mL (it was 700 mL). Nothing was saved. Save again to use your version"
+    )
+    assert setup()[1] == Decimal("750.00")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    with page.expect_response(lambda r: r.request.method == "PUT") as saved:
+        save.click()
+    assert saved.value.ok
+    assert setup() == ("spirit_other", Decimal("500.00"), Decimal("40.0000"))
+    page.context.close()
+
+
+def test_a_tab_opened_before_the_save_helper_existed_can_still_save_a_product(browser, app_url, excise_org):
+    """Codex on !1077: Customs Entry was open during the deploy, and Settings is opened by its link, not a reload."""
+    page = _open(browser, app_url, excise_org)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.evaluate("delete window.BizeEdits; window.__sameTab = true")
+    page.get_by_role("link", name="Settings", exact=True).and_(page.locator("[href$='/customs/settings']")).click()
+    product = page.locator(".customs-product", has_text=GIN)
+    product.locator("[name=abv_fallback]").fill("41")
+    product.get_by_role("button", name="Save").click()
+    expect(page.locator(".customs-product--saved [name=abv_fallback]")).to_have_value("41")
+    assert page.evaluate("window.__sameTab"), "the page reloaded, so this proves nothing"
+    assert errors == []
+    page.context.close()
+
+
 def test_settings_shows_lodging_limits_and_saves_the_stocktake_schedule(browser, app_url, excise_org):
     page = _open(browser, app_url, excise_org, path=PAGE + "/settings", ready="[data-lodging-eligibility]:not(:empty)")
     # The fixture's gin is its workflow output's product (NAMEID-EXCISE), already set up.

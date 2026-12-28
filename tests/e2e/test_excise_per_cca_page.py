@@ -228,3 +228,37 @@ def test_a_sale_no_licence_covered_is_hard_to_miss(sales_page, two_ccas, org, db
     sales_page.get_by_role("button", name="Record nil return as lodged for CCA-1").click()
     expect(sales_page.locator("[data-excise-draft]")).to_contain_text("Recorded as lodged")
     expect(warning).to_be_visible()
+
+
+def test_each_licence_left_to_lodge_opens_from_the_whole_business_entry(sales_page, two_ccas, org, db):  # noqa: F811
+    """Codex on !1058: back at one site, CCA-2 and CCA-3 still had last month to lodge. Only one had a button, and it did
+    nothing once this month's entry, for the whole business, had been opened."""
+    from app.core.db.models.organisation import Organisation
+    from app.features.compliant.models import ComplianceProfile
+    from app.features.compliant.modules.nz_alcohol import excise, premises
+
+    last, this = _last_month(), date.today().replace(day=1)
+    with unscoped():
+        far = Site(id=uuid.uuid4(), org_id=org.id, name="Far store", kind="storage", is_active=True)
+        db.add(far)
+        db.flush()
+        three = premises.add_licence(db, org.id, licence_data(number="CCA-3", name="Far store", kind="oss"))
+        premises.add_coverage(db, org.id, coverage_data(three, far))
+        excise.lodge(db, org.id, last, "monthly", date.today(), None, None, licence_id=two_ccas[0].id)
+        settings = {"excise_frequency": "monthly", "excise_tracking_from": last.isoformat()}
+        db.query(ComplianceProfile).filter_by(org_id=org.id).update({"settings": settings})
+        db.query(Organisation).filter_by(id=org.id).update({"multiple_sites_enabled": False})
+        db.commit()
+    for width, height in ((1440, 900), (390, 844)):
+        sales_page.set_viewport_size({"width": width, "height": height})
+        sales_page.goto(f"{BASE}/compliant/nz-alcohol/customs?period={this.isoformat()}")
+        pressed = sales_page.locator(".excise-cca[aria-pressed='true']")
+        for number in ("CCA-2", "CCA-3", "CCA-2"):
+            button = sales_page.locator(".excise-cca", has_text=number)
+            expect(button).to_be_visible()
+            expect(pressed).to_have_count(0)
+            button.click()
+            expect(pressed).to_contain_text(number)
+            expect(sales_page.get_by_role("button", name=f"Record nil return as lodged for {number}")).to_be_visible()
+            # Back to this month: one entry, for the whole business.
+            sales_page.locator(f".excise-period[data-period='{this.isoformat()}']").click()

@@ -6724,7 +6724,7 @@
         }
       },
       "put": {
-        "description": "``profile_id`` edits a saved one, ``output_id`` (or a single-output workflow's ``process_id``)\nsays which output it is. ``name`` is never used to find or create a profile.",
+        "description": "``profile_id`` edits a saved one, ``output_id`` (or a single-output workflow's ``process_id``)\nsays which output it is. ``name`` is never used to find or create a profile. Only the setup fields sent\nare changed; ``seen`` is what they showed, so an old page can't undo a colleague's change.",
         "operationId": "compliant_compliant_api_save_excise_product",
         "parameters": [],
         "responses": {
@@ -7124,6 +7124,87 @@
           "mcp": false,
           "permission": "compliance.record",
           "schema_status": "skeleton"
+        }
+      }
+    },
+    "/api/compliant/records/{record_id}/close": {
+      "post": {
+        "description": "Closes an open or failed record, a reading over its limit, or a person's lapsed certificate, by saying what was done (`note`). The record itself doesn't change: a new one says how it was closed. 409 when there is nothing to close, or it is closed already.",
+        "operationId": "compliant_compliant_api_close_record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "record": {
+                    "details": {
+                      "closed_by": "Ana Smith",
+                      "resolution": "Seal replaced",
+                      "resolves": "9a1f0c52-8f0b-4c39-8f63-0f4f5f0a7c11"
+                    },
+                    "id": "3f0c1c1e-6f0e-4a43-9d0b-2f6d5c0f7a11",
+                    "status": "complete",
+                    "title": "Closed: Still leak"
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "record": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "record"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The record that closed it. Its `details.resolves` is the id of the one closed."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Close a record",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.record",
+          "schema_status": "documented"
         }
       }
     },

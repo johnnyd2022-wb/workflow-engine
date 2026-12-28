@@ -159,12 +159,13 @@ def _parse_uuid(raw: Any) -> UUID | None:
 
 def get_lot(db: Session, org_id: UUID, item_id: Any, *, for_update: bool = False) -> InventoryItem:
     item_uuid = _parse_uuid(item_id)
-    if item_uuid is None:
+    if item_uuid is None or org_id is None:  # the repository reads any business's lot when it is given none
         raise CostingNotFoundError("Lot not found")
-    query = db.query(InventoryItem).filter(InventoryItem.org_id == org_id, InventoryItem.id == item_uuid)
-    if for_update:
-        query = query.with_for_update()
-    item = query.one_or_none()
+    from app.core.db.repositories.inventory_repo import InventoryRepository
+
+    repo = InventoryRepository(db)
+    read = repo.get_inventory_item_by_id_for_update if for_update else repo.get_inventory_item_by_id
+    item = read(item_uuid, org_id)
     if item is None:
         raise CostingNotFoundError("Lot not found")
     return item

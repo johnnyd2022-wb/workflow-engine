@@ -25,6 +25,8 @@ VALKEY_PASSWORD = "canary-mcp-valkey-password"
 #   candidate_health  the candidate never answers /healthz
 #   final_health      the replacement answers nothing once it holds the name and the port
 #   final_start       `docker run -p ...` for the replacement fails (e.g. the port is taken)
+#   lookup            Docker doesn't answer when asked whether the running container exists
+#   restore_lookup    final_health, and then Docker doesn't answer when asked about the previous container
 FAKE_DOCKER = r"""import json, os, pathlib, re, sys
 state_path = pathlib.Path(os.environ["MCP_FAKE_STATE"])
 s = json.loads(state_path.read_text())
@@ -49,7 +51,8 @@ if op == "run":
         rc = 125 if fails else 0
 elif op == "inspect" or a[:2] == ["container", "inspect"]:
     c = s["containers"].get(a[-1])
-    rc = int(c is None)
+    unanswered = a[0] == "container" and (scenario == "lookup" or (scenario == "restore_lookup" and "-previous-" in a[-1]))
+    rc = int(c is None or unanswered)
     if c is not None and "-f" in a:
         out = str(c["running"]).lower()
 elif op == "exec":
@@ -57,7 +60,7 @@ elif op == "exec":
     healthy = bool(c and c["running"])
     if "-candidate-" in a[1] and scenario == "candidate_health":
         healthy = False
-    if "-candidate-" not in a[1] and c and c["image"] != "old" and scenario == "final_health":
+    if "-candidate-" not in a[1] and c and c["image"] != "old" and scenario in ("final_health", "restore_lookup"):
         healthy = False
     rc = int(not healthy)
 elif op == "rename":
@@ -75,6 +78,9 @@ elif op == "rm":
 elif op == "ps":
     pattern = re.compile(next(x.split("name=", 1)[1] for x in a if "name=" in x))
     out = "\n".join(n for n in s["containers"] if pattern.search(n))
+    whole = pattern.pattern.endswith("$")  # asking about one container by name, not clearing old ones
+    if whole and (scenario == "lookup" or (scenario == "restore_lookup" and "-previous-" in pattern.pattern)):
+        rc, out = 1, ""
 elif op == "logs":
     out = "boot log line"
 elif op == "pull":
@@ -312,6 +318,20 @@ def test_a_replacement_that_fails_after_the_swap_is_rolled_back_to_the_previous_
 
 def test_a_replacement_that_cannot_start_is_rolled_back_to_the_previous_container(mcp):
     mcp.run("test", scenario="final_start")
+    assert mcp.result.returncode != 0
+    assert mcp.containers == {"workflow-engine-mcp-test": {"running": True, "image": "old", "args": []}}
+
+
+def test_docker_not_answering_leaves_the_running_container_alone(mcp):
+    """Taken for "nothing is running", the new container's name clashed and cleanup removed the running one."""
+    mcp.run(scenario="lookup")
+    assert mcp.result.returncode != 0
+    assert mcp.containers == {"workflow-engine-mcp-test": {"running": True, "image": "old", "args": []}}
+    assert "Docker isn't answering" in mcp.result.stderr
+
+
+def test_the_previous_container_is_put_back_even_if_docker_wont_say_it_is_there(mcp):
+    mcp.run(scenario="restore_lookup")
     assert mcp.result.returncode != 0
     assert mcp.containers == {"workflow-engine-mcp-test": {"running": True, "image": "old", "args": []}}
 

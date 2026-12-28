@@ -18,8 +18,10 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core.utils.time import nz_date_words
 from app.features.compliant.models import ComplianceRecord
 from app.features.compliant.modules.nz_alcohol.catalogue import framework_applies, framework_by_slug
+from app.features.compliant.record_state import closing, is_closing, settle
 
 WINE_FRAMEWORKS: Final = ("wine-standards", "wine-export", "swnz", "organic-wine")
 LIVE_CONTROLS: Final = {
@@ -134,23 +136,30 @@ def applicable_frameworks(settings: dict) -> list[dict]:
     return out
 
 
-def _record_status(rows: list[ComplianceRecord], today: date) -> tuple[str, str, ComplianceRecord | None]:
-    live = [r for r in rows if r.status != "superseded"]
-    if not live:
-        return "missing", "Nothing recorded yet", None
-    latest = live[0]
-    if latest.status == "open":
+def _record_status(rows: list[ComplianceRecord], today: date) -> tuple[str, str, ComplianceRecord | None, str | None]:
+    """Status, why, the record it rests on, and that record's id when a person can close it."""
+    settled = settle(rows, today)
+    if settled.open:
+        latest = settled.open[0]
         due = latest.due_date
+        more = f" ({len(settled.open)} open)" if len(settled.open) > 1 else ""
         if due and due < today:
-            return "overdue", f"Open, was due {due:%-d %b %Y}", latest
-        return "due", f"Open{f', due {due:%-d %b %Y}' if due else ''}", latest
+            return "overdue", f"Open, was due {due:%-d %b %Y}{more}", latest, str(latest.id)
+        return "due", f"Open{f', due {due:%-d %b %Y}' if due else ''}{more}", latest, str(latest.id)
+    if settled.lapsed:
+        latest = settled.lapsed[0]
+        closable = str(latest.id) if settled.closable(latest) else None
+        return "overdue", f"Next one was due {latest.due_date:%-d %b %Y}", latest, closable
+    if not settled.current:
+        return "missing", "Nothing recorded yet", None, None
+    latest = settled.current[0]
+    if closed := closing(settled, latest):
+        return "ok", f"Closed {nz_date_words(closed['at'])} by {closed['by']}: {closed['note']}", latest, None
     due = latest.due_date
-    if due and due < today:
-        return "overdue", f"Next one was due {due:%-d %b %Y}", latest
     if due and (due - today).days <= DUE_SOON_DAYS:
-        return "due", f"Next due {due:%-d %b %Y}", latest
+        return "due", f"Next due {due:%-d %b %Y}", latest, None
     when = latest.created_at.date() if latest.created_at else today
-    return "ok", f"Recorded {when:%-d %b %Y}" + (f", next due {due:%-d %b %Y}" if due else ""), latest
+    return "ok", f"Recorded {when:%-d %b %Y}" + (f", next due {due:%-d %b %Y}" if due else ""), latest, None
 
 
 def checklist(session: Session, org_id: UUID, settings: dict, live: dict, today: date) -> list[dict]:
@@ -171,9 +180,9 @@ def checklist(session: Session, org_id: UUID, settings: dict, live: dict, today:
             if framework["slug"] == "wine-standards" and control_id in live:
                 status, detail = live[control_id]
                 source = "production"
-                latest = None
+                latest = close_id = None
             else:
-                status, detail, latest = _record_status(rows_by_control.get(control_id, []), today)
+                status, detail, latest, close_id = _record_status(rows_by_control.get(control_id, []), today)
                 # Checks with their own form: the export register and the problem report.
                 source = {
                     ("wine-export", "batch-eligibility"): "eligibility",
@@ -190,6 +199,7 @@ def checklist(session: Session, org_id: UUID, settings: dict, live: dict, today:
                     "status": status,
                     "detail": detail,
                     "source": source,
+                    "close_id": close_id,
                     "latest": record_dict(latest) if latest else None,
                 }
             )
@@ -357,10 +367,14 @@ def _levy_year(day: date) -> tuple[date, date]:
 
 def export_register(session: Session, org_id: UUID, today: date) -> dict:
     eligibilities = [
-        r for r in _records(session, org_id, "wine-export", "batch-eligibility") if r.status != "superseded"
+        r
+        for r in _records(session, org_id, "wine-export", "batch-eligibility")
+        if r.status != "superseded" and not is_closing(r)
     ]
     consignments = [
-        r for r in _records(session, org_id, "wine-export", "customs-export-clearance") if r.status != "superseded"
+        r
+        for r in _records(session, org_id, "wine-export", "customs-export-clearance")
+        if r.status != "superseded" and not is_closing(r)
     ]
     shipped: dict[str, Decimal] = {}
     for row in consignments:

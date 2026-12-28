@@ -172,7 +172,9 @@ def test_a_product_set_up_as_alcohol_is_refused_until_its_setup_is_cleared(shop,
     refused = _mark(shop)
     assert refused.status_code == 409 and "Customs settings" in refused.get_json()["error"]
     assert not refused.get_json()["needs_confirmation"]
-    cleared = {"output_id": str(shop["output"]), "pack_volume_ml": "", "abv_fallback": "", "tariff_item": ""}
+    blank = {field: None for field in ("excise_category", "pack_volume_ml", "abv_fallback", "tariff_item")}
+    (row,) = [p for p in shop["client"].get(URL).get_json()["products"] if p["output_id"] == str(shop["output"])]
+    cleared = {"output_id": row["output_id"], **blank, "seen": {field: row[field] for field in blank}}
     assert shop["client"].put(URL, json=cleared).status_code == 200
     assert _mark(shop).status_code == 200
     assert _draft(shop)["problems"] == []
