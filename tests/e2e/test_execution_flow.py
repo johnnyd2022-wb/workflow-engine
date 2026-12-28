@@ -20,6 +20,7 @@ flow, so the assertion is on the app's own error-rendering code path
 """
 
 import time
+from contextlib import contextmanager
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -87,27 +88,31 @@ def _open_batch_start(page: Page, pid: str, eid: str) -> None:
     page.wait_for_load_state("networkidle")
 
 
-def _record_step_and_confirm(page: Page, *, delay_redirect: bool = False) -> None:
+@contextmanager
+def _record_step_and_confirm(page: Page):
     """Drives the real two-click "Record step" -> "Confirm" flow (batch-start-scripts.html).
 
     On a successful (or warning) completion, execution-submit.js calls showNotification()
-    and then `await`s onStepCompleted(), which immediately HTMX-navigates to /core/flows —
+    and then `await`s onStepCompleted(), which immediately HTMX-navigates to /core/flows,
     swapping #page-content, including the notification markup, out from under the toast it
-    just showed. That leaves a real but sub-poll-interval window for the toast to be visible,
-    which a plain expect(...).to_be_visible() loses more often than not. delay_redirect=True
-    holds the redirect's own network response for a beat so the assertion has a fair, real
-    window to observe the DOM the app actually produced — not a race on how fast Playwright
-    happens to poll.
+    just showed. So the response to that navigation is held for as long as the `with` block
+    runs: what the block checks is on screen until it has been seen, however slow the
+    machine. It is then let go, and the page moves on as it does for anyone.
     """
-    if delay_redirect:
+    held = []
 
-        def _hold(route):
-            time.sleep(0.4)
+    def hold(route):
+        held.append(route)
+
+    page.route("**/core/flows*", hold)
+    try:
+        page.locator("#batch-start-record-btn").click()
+        page.locator("#batch-record-confirm-ok").click()
+        yield
+    finally:
+        for route in held:
             route.continue_()
-
-        page.route("**/core/flows*", _hold)
-    page.locator("#batch-start-record-btn").click()
-    page.locator("#batch-record-confirm-ok").click()
+        page.unroute("**/core/flows*", hold)
 
 
 def _notification_modal(page: Page):
@@ -165,12 +170,11 @@ def test_ac4_step_order_violation_surfaces_error_in_ui(logged_in_page: Page):
         step2_exec_id,
     )
 
-    _record_step_and_confirm(page)
-
-    expect(_notification_modal(page)).to_be_visible()
-    expect(_notification_title(page)).to_have_text("Failed to Complete Step")
-    expect(_notification_message(page)).to_contain_text("prior steps")
-    expect(_notification_message(page)).to_contain_text("are not completed")
+    with _record_step_and_confirm(page):
+        expect(_notification_modal(page)).to_be_visible()
+        expect(_notification_title(page)).to_have_text("Failed to Complete Step")
+        expect(_notification_message(page)).to_contain_text("prior steps")
+        expect(_notification_message(page)).to_contain_text("are not completed")
 
     # No partial mutation: step 2 must still be untouched.
     after = _with_process(page, eid)
@@ -197,11 +201,10 @@ def test_ac5_already_completed_step_rejection_surfaces_error_in_ui(logged_in_pag
     assert first_complete.status in (200, 201), first_complete.text()
 
     # This tab's UI still thinks step 1 is READY and untouched — click through its own flow.
-    _record_step_and_confirm(page)
-
-    expect(_notification_modal(page)).to_be_visible()
-    expect(_notification_title(page)).to_have_text("Failed to Complete Step")
-    expect(_notification_message(page)).to_contain_text("not in a state that can be completed")
+    with _record_step_and_confirm(page):
+        expect(_notification_modal(page)).to_be_visible()
+        expect(_notification_title(page)).to_have_text("Failed to Complete Step")
+        expect(_notification_message(page)).to_contain_text("not in a state that can be completed")
 
 
 def test_ac9_zero_quantity_output_skipped_with_warning_shown_in_ui(logged_in_page: Page):
@@ -220,12 +223,11 @@ def test_ac9_zero_quantity_output_skipped_with_warning_shown_in_ui(logged_in_pag
     expect(qty_input).to_be_visible()
     qty_input.fill("0")
 
-    _record_step_and_confirm(page, delay_redirect=True)
-
-    expect(_notification_modal(page)).to_be_visible()
-    expect(_notification_title(page)).to_have_text("Step completed with warnings")
-    expect(_notification_message(page)).to_contain_text("Out1")
-    expect(_notification_message(page)).to_contain_text("zero or negative quantity")
+    with _record_step_and_confirm(page):
+        expect(_notification_modal(page)).to_be_visible()
+        expect(_notification_title(page)).to_have_text("Step completed with warnings")
+        expect(_notification_message(page)).to_contain_text("Out1")
+        expect(_notification_message(page)).to_contain_text("zero or negative quantity")
 
     # The step still completed (warnings are non-blocking). actual_outputs is the raw
     # submission and legitimately still records the zero-quantity attempt; the "skip" is
@@ -274,17 +276,17 @@ def test_two_same_named_outputs_are_told_apart_and_keep_their_own_part_fill(logg
     sections.nth(1).locator(".execute-output-quantity-input").fill("4")
     sections.nth(1).locator(".execute-output-library-input").fill("120")
 
-    _record_step_and_confirm(page)
-    deadline = time.monotonic() + 15
-    step1 = _execution_step(_with_process(page, eid), 1)
-    while step1["status"] not in ("completed", "COMPLETED") and time.monotonic() < deadline:
-        page.wait_for_timeout(250)
+    with _record_step_and_confirm(page):
+        deadline = time.monotonic() + 15
         step1 = _execution_step(_with_process(page, eid), 1)
-    assert step1["status"] in ("completed", "COMPLETED"), step1
-    recorded = {o.get("output_id"): o for o in step1["actual_outputs"]}
-    assert set(recorded) == {first, second}, step1["actual_outputs"]
-    assert recorded[first]["quantity"] == 9 and recorded[first]["library_remainder_ml"] == "350"
-    assert recorded[second]["quantity"] == 4 and recorded[second]["library_remainder_ml"] == "120"
+        while step1["status"] not in ("completed", "COMPLETED") and time.monotonic() < deadline:
+            page.wait_for_timeout(250)
+            step1 = _execution_step(_with_process(page, eid), 1)
+        assert step1["status"] in ("completed", "COMPLETED"), step1
+        recorded = {o.get("output_id"): o for o in step1["actual_outputs"]}
+        assert set(recorded) == {first, second}, step1["actual_outputs"]
+        assert recorded[first]["quantity"] == 9 and recorded[first]["library_remainder_ml"] == "350"
+        assert recorded[second]["quantity"] == 4 and recorded[second]["library_remainder_ml"] == "120"
 
 
 def test_stock_not_ready_yet_is_only_used_after_use_anyway(logged_in_page: Page):
@@ -334,20 +336,20 @@ def test_stock_not_ready_yet_is_only_used_after_use_anyway(logged_in_page: Page)
     page.locator(".execute-quantity-input").fill("4")
 
     confirm = page.get_by_role("dialog", name="Ready date")
-    _record_step_and_confirm(page)
-    expect(confirm).to_be_visible()
-    expect(confirm).to_contain_text("Resting spirit")
-    confirm.get_by_role("button", name="Cancel").click()
-    expect(confirm).to_be_hidden()
-    assert sent == [] and spirit_left() == [10]
+    with _record_step_and_confirm(page):
+        expect(confirm).to_be_visible()
+        expect(confirm).to_contain_text("Resting spirit")
+        confirm.get_by_role("button", name="Cancel").click()
+        expect(confirm).to_be_hidden()
+        assert sent == [] and spirit_left() == [10]
 
-    _record_step_and_confirm(page)
-    expect(confirm).to_be_visible()
-    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/complete")) as recorded:
-        confirm.get_by_role("button", name="Use anyway").click()
-    assert recorded.value.ok, recorded.value.text()
-    assert len(sent) == 1 and sent[0].post_data_json["allow_consumption_override"] is True
-    assert spirit_left() == [6]
+    with _record_step_and_confirm(page):
+        expect(confirm).to_be_visible()
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/complete")) as recorded:
+            confirm.get_by_role("button", name="Use anyway").click()
+        assert recorded.value.ok, recorded.value.text()
+        assert len(sent) == 1 and sent[0].post_data_json["allow_consumption_override"] is True
+        assert spirit_left() == [6]
 
 
 def test_ac14_evidence_upload_succeeds_and_becomes_downloadable(logged_in_page: Page):
@@ -374,10 +376,9 @@ def test_ac14_evidence_upload_succeeds_and_becomes_downloadable(logged_in_page: 
     file_input.set_input_files(files=[{"name": "proof.png", "mimeType": "image/png", "buffer": PNG_BYTES}])
     expect(page.get_by_text("proof.png")).to_be_visible()
 
-    _record_step_and_confirm(page, delay_redirect=True)
-
-    expect(_notification_modal(page)).to_be_visible()
-    expect(_notification_title(page)).to_have_text("Step Completed")
+    with _record_step_and_confirm(page):
+        expect(_notification_modal(page)).to_be_visible()
+        expect(_notification_title(page)).to_have_text("Step Completed")
 
     evidence = _list_evidence(page, eid)
     assert len(evidence) == 1, evidence
@@ -453,11 +454,10 @@ def test_ac14_evidence_upload_rejects_disallowed_file_type(logged_in_page: Page)
     file_input.set_input_files(files=[{"name": "evil.txt", "mimeType": "text/plain", "buffer": TXT_BYTES}])
     expect(page.get_by_text("evil.txt")).to_be_visible()
 
-    _record_step_and_confirm(page)
-
-    expect(_notification_modal(page)).to_be_visible()
-    expect(_notification_title(page)).to_have_text("Evidence upload failed")
-    expect(_notification_message(page)).to_contain_text("File type not allowed")
+    with _record_step_and_confirm(page):
+        expect(_notification_modal(page)).to_be_visible()
+        expect(_notification_title(page)).to_have_text("Evidence upload failed")
+        expect(_notification_message(page)).to_contain_text("File type not allowed")
 
     assert _list_evidence(page, eid) == []
     after = _with_process(page, eid)
@@ -611,8 +611,9 @@ def test_legacy_same_named_outputs_submit_their_own_date_fields(logged_in_page: 
         sections.nth(index).locator(".execute-output-expiry-duration-value").fill(duration)
         sections.nth(index).locator(".execute-output-ready-date-date").fill(ready)
 
-    with page.expect_response(lambda resp: resp.request.method == "POST" and resp.url.endswith("/complete")) as done:
-        _record_step_and_confirm(page)
+    completed = page.expect_response(lambda resp: resp.request.method == "POST" and resp.url.endswith("/complete"))
+    with completed as done, _record_step_and_confirm(page):
+        pass
     assert done.value.ok, done.value.text()
     outputs = _execution_step(_with_process(page, eid), 1)["actual_outputs"]
     first, second = [out for out in outputs if out["name"] == "Gin"]

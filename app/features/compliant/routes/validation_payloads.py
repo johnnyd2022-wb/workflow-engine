@@ -212,6 +212,10 @@ class ComplianceRecordInput(ReportInput):
 EvidenceText = Annotated[str, Field(max_length=1024, pattern=r"^[^\x00]*$")]
 
 
+class CloseRecordInput(JsonInput):
+    note: str = Field(min_length=1, max_length=2000, pattern=r"^[^\x00]*$")
+
+
 class AttestationInput(JsonInput):
     control_id: CleanName = Field(max_length=120)
     confirmed: bool

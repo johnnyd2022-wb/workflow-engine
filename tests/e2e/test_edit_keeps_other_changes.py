@@ -383,6 +383,40 @@ def test_a_contract_line_retry_saves_the_pair_the_form_shows(page):
     assert (float(line["quantity"]), line["unit"]) == (700, "bottles")
 
 
+def test_a_duty_change_never_picks_up_a_cca_the_form_does_not_show(page):
+    customer = _send(page, "post", "/api/core/contract-customers", name="Harbour Spirits Co.")["customer"]
+    order = _send(
+        page,
+        "post",
+        "/api/core/contract-orders",
+        customer_id=customer["id"],
+        reference="HS-1",
+        due_date=(date.today() + timedelta(days=30)).isoformat(),
+        status="draft",
+        duty_responsibility="producer_licensee",
+        customer_cca_reference="CCA-A",
+        lines=[{"product_name": "Gin", "quantity": "600", "unit": "bottles", "materials_source": "producer"}],
+    )["order"]
+    url = f"/api/core/contract-orders/{order['id']}"
+    page.goto(f"/core/contracts/{order['id']}")
+    form = page.locator(f'form[data-contract-api="{url}"]')
+    _send(page, "patch", url, customer_cca_reference="CCA-B")
+
+    form.get_by_label("Duty responsibility").select_option("customer_underbond")
+    save = form.get_by_role("button", name="Save order")
+    save.click()
+
+    expect(page.locator(".contract-error")).to_contain_text(
+        "Duty responsibility and Customer CCA reference are now Producer as licensee, CCA-B "
+        "(they were Producer as licensee, CCA-A). Your version is Underbond to customer's CCA, CCA-A."
+    )
+    expect(form.get_by_label("Customer CCA reference")).to_have_value("CCA-A")
+    with page.expect_navigation():
+        save.click()
+    saved = page.request.get(url).json()["order"]
+    assert (saved["duty_responsibility"], saved["customer_cca_reference"]) == ("customer_underbond", "CCA-A")
+
+
 # A tab open since before seen-edits.js existed has a shell without it, and in-app links never reload the shell.
 _FROM_OLD_SHELL = """(path) => {
   delete window.BizeEdits;

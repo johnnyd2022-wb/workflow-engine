@@ -698,15 +698,12 @@
       const params = new URLSearchParams(window.location.search);
       if (params.get('login') === '1') {
         window.history.replaceState({}, '', window.location.pathname);
-        if (typeof openModal === 'function') openModal('loginModal');
         // ACCOUNT-CLOSE: straight after closing, say what happened and how to undo it.
-        if (params.get('closed') === '1') {
-          const closedNote = document.getElementById('login-error');
-          if (closedNote) {
-            closedNote.textContent = 'Your account is closed. An administrator can sign in within 30 days to reopen it.';
-            closedNote.style.display = 'block';
-          }
-        }
+        const closed = params.get('closed') === '1';
+        openModal(
+          'loginModal',
+          closed ? 'Your account is closed. An administrator can sign in within 30 days to reopen it.' : ''
+        );
       }
     });
 
@@ -1467,7 +1464,8 @@
       document.getElementById('hero-buttons-authenticated').style.display = 'none';
     }
     
-    function openModal(modalId) {
+    // loginMessage: something the sign-in form says when it opens. The deferred reset below keeps it.
+    function openModal(modalId, loginMessage = '') {
       const modal = document.getElementById(modalId);
       if (modal) {
         // The deferred resets below re-assert DISPLAY STATE only (2FA hidden, errors
@@ -1481,7 +1479,7 @@
           resetLoginModalUI();
           modal.classList.add('active');
           document.body.style.overflow = 'hidden';
-          setTimeout(() => { resetLoginModalState(); }, 50);
+          setTimeout(() => { resetLoginModalState(loginMessage); }, 50);
           startConditionalPasskey();
         } else if (modalId === 'signupModal') {
           // Reset signup modal UI state when opening
@@ -1510,7 +1508,7 @@
     // Re-assert the modal's display mode WITHOUT touching what the user (or their
     // password manager) has typed. Split out of resetLoginModalUI so openModal can
     // re-assert state on a timer without wiping credentials mid-entry.
-    function resetLoginModalState() {
+    function resetLoginModalState(message = '') {
       const emailInput = document.getElementById('login-email');
       const passwordInput = document.getElementById('login-password');
       const emailDiv = emailInput ? emailInput.closest('div') : null;
@@ -1552,10 +1550,10 @@
         modalTitle.textContent = 'Sign In';
       }
       
-      // Clear errors
+      // Clear errors, or show what the form was opened to say
       if (errorDiv) {
-        errorDiv.style.display = 'none';
-        errorDiv.textContent = '';
+        errorDiv.style.display = message ? 'block' : 'none';
+        errorDiv.textContent = message;
       }
     }
 
@@ -1691,8 +1689,8 @@
     window._resetLoginModalUI = _resetLoginModalUI;
     window._resetSignupModalUI = _resetSignupModalUI;
     
-    window.openModal = function(modalId) {
-      return _openModal(modalId);
+    window.openModal = function(modalId, loginMessage) {
+      return _openModal(modalId, loginMessage);
     };
     window.closeModal = function(modalId) {
       if (typeof _closeModal === 'function') {

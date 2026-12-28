@@ -13,20 +13,8 @@
     return div.innerHTML;
   }
 
-  function posNum(x) {
-    var n = x && x.position != null ? Number(x.position) : NaN;
-    return Number.isFinite(n) ? n : null;
-  }
-
   function sortSteps(steps) {
-    return [].concat(steps || []).sort(function (a, b) {
-      var ap = posNum(a);
-      var bp = posNum(b);
-      if (ap != null && bp != null) return ap - bp;
-      if (ap != null && bp == null) return -1;
-      if (ap == null && bp != null) return 1;
-      return (a.step_number || 0) - (b.step_number || 0);
-    });
+    return [].concat(steps || []).sort(window.StepPosition.compare);
   }
 
   function notifySuccess(title, message) {

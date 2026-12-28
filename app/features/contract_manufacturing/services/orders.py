@@ -92,6 +92,8 @@ LINE_LABELS = {
     "materials_source": "Materials supplied by",
     "spec_reference": "Specification reference",
 }
+# Under bond, the goods go to the CCA the order names, so who pays the duty and that CCA are one decision.
+ORDER_PAIRS = [("duty_responsibility", "customer_cca_reference")]
 _WORDS = {
     ("is_active", "True"): "Active",
     ("is_active", "False"): "Inactive",
@@ -373,7 +375,7 @@ class ContractOrderService:
         row = self.order(order_id, lock=True, with_batches=True)
         if row.status in {"completed", "cancelled"}:
             raise OrderError("Closed orders cannot be changed", 409)
-        _refuse_stale("order", ORDER_LABELS, row, data)
+        _refuse_stale("order", ORDER_LABELS, row, data, ORDER_PAIRS)
         if any(line.batches for line in row.lines) and set(data) & {"duty_responsibility", "customer_cca_reference"}:
             raise OrderError("Duty declarations cannot change after a batch is linked", 409)
         if any(line.batches for line in row.lines) and "finished_goods_owner" in data:

@@ -28,20 +28,9 @@
         stepCountText.textContent = `${steps.length} step${steps.length !== 1 ? 's' : ''} in this process`;
       }
       
-      function posNum(x) {
-        const n = x && x.position != null ? Number(x.position) : NaN;
-        return Number.isFinite(n) ? n : null;
-      }
-      // Prefer canonical ordering by position (reorder endpoint maintains it). Fall back to step_number.
-      const sortedSteps = [...steps].sort((a, b) => {
-        const ap = posNum(a);
-        const bp = posNum(b);
-        if (ap != null && bp != null) return ap - bp;
-        if (ap != null && bp == null) return -1;
-        if (ap == null && bp != null) return 1;
-        return (a.step_number || 0) - (b.step_number || 0);
-      });
-      
+      // The reorder endpoint maintains position; step_number only decides between equal ones.
+      const sortedSteps = [...steps].sort(window.StepPosition.compare);
+
       sortedSteps.forEach((step, index) => {
         const stepCard = createStepCard(step, index);
         container.appendChild(stepCard);

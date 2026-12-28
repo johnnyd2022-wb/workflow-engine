@@ -4,7 +4,7 @@
 {% block body_class %}compliant-page{% endblock %}
 {% block head_extras %}<link rel="stylesheet" href="/compliant/static/compliant.css"><link rel="stylesheet" href="/compliant/static/np3.css">{% endblock %}
 {% block content %}
-<main class="max-content workspace-overview workspace-page np3-page np3-check-page" data-np3-check-root data-programme-short="{{ programme_short }}" data-control-id="{{ control_id }}" data-can-manage="{{ '1' if can('compliance.manage') else '0' }}" aria-busy="true">
+<main class="max-content workspace-overview workspace-page np3-page np3-check-page" data-np3-check-root data-programme-short="{{ programme_short }}" data-control-id="{{ control_id }}" data-can-record="{{ '1' if can('compliance.record') else '0' }}" data-can-manage="{{ '1' if can('compliance.manage') else '0' }}" aria-busy="true">
   <header class="workspace-header np3-header">
     <div>
       <p class="np3-card__label">{{ programme_label }} · check</p>
