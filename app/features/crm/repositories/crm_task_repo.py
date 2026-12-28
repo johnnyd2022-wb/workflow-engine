@@ -152,9 +152,12 @@ class CRMTaskRepository:
     def update(self, task: CRMTask, **fields) -> CRMTask:
         if task.tasting:
             raise ValueError("Edit this tasting at /crm/tasks?task_id=" + str(task.id))
+        was = task.status
         for k, v in fields.items():
             setattr(task, k, v)
-        if fields.get("status") == "completed" and not task.completed_at:
+        if task.status != "completed":
+            task.completed_at = None
+        elif was != "completed" or not task.completed_at:  # finished again: not the date it was finished before
             task.completed_at = utc_now()
         task.updated_at = utc_now()
         return task
