@@ -985,6 +985,8 @@ def delete_document(db: Session, org_id, document_id, *, actor: str) -> str:
         documents.remove(org.id, stored_name)
     except documents.DocumentError:
         pass
+    except OSError:  # the document is deleted all the same; only its file is left behind
+        LOGGER.exception("admin_document_file_left", org_id=str(org.id), document_id=str(document_id))
     LOGGER.info(
         "admin_document_deleted", org_id=str(org.id), document_id=str(document_id), title=title[:80], actor=actor
     )

@@ -898,6 +898,18 @@ def test_documents_upload_download_and_delete(site, db, org, tmp_path, monkeypat
     assert ops.list_documents(db, org.id) == [] and not list(tmp_path.rglob("*.pdf"))
     assert browser.get(f"{url}/{document.id}").status_code == 404
 
+    # The document is deleted even when its file can't be removed.
+    assert upload(content, "Old price list.pdf").status_code == 200
+    (document,) = ops.list_documents(db, org.id)
+
+    def refuses(*_args, **_kw):
+        raise PermissionError("read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(tmp_path), "unlink", refuses)
+        assert browser.post(f"{url}/{document.id}/delete").status_code == 200
+    assert ops.list_documents(db, org.id) == [] and len(list(tmp_path.rglob("*.pdf"))) == 1
+
 
 @pytest.mark.parametrize(
     "data,name",

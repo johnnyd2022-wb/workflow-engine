@@ -319,7 +319,9 @@ def get_evidence_for_download(
 
 def delete_evidence(evidence_id: UUID, org_id: UUID) -> tuple[bool, str, int]:
     """
-    Delete an evidence record and its file. Caller must have org access.
+    Delete an evidence record, then its file. Caller must have org access.
+    The file goes only once the record's deletion is saved: it can't be brought back, and the record can. If it can't
+    be removed then, that is logged and it is left behind.
     Idempotent: if the record is already missing, returns success so retries get 200.
     Returns (success, error_message, status_code).
     """
@@ -337,9 +339,7 @@ def delete_evidence(evidence_id: UUID, org_id: UUID) -> tuple[bool, str, int]:
                 span.set_attribute("result", "already_deleted")
             return True, "", 200  # already gone: idempotent success
         parts = record.storage_path.replace("\\", "/").split("/")
-        if len(parts) >= 3:
-            filename = parts[-1]
-            delete_file(str(record.org_id), str(record.execution_id), filename)
+        stored = (str(record.org_id), str(record.execution_id), parts[-1]) if len(parts) >= 3 else None
         try:
             evidence_repo.delete_by_id(evidence_id, org_id)
             db_session.commit()
@@ -349,6 +349,8 @@ def delete_evidence(evidence_id: UUID, org_id: UUID) -> tuple[bool, str, int]:
             if span is not None:
                 span.set_attribute("result", "db_delete_failed")
             return False, "Failed to delete evidence record", 500
+        if stored and not delete_file(*stored):
+            logger.error("Evidence delete_evidence: file left behind for evidence_id=%s", evidence_id)
         logger.info("Evidence delete_evidence: removed evidence_id=%s", evidence_id)
         if span is not None:
             span.set_attribute("result", "ok")
