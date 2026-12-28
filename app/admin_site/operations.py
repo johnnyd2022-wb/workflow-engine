@@ -617,7 +617,7 @@ def reissue_invite(db: Session, org_id, user_id, *, actor: str) -> tuple[User, s
 
 
 def _signin_state(db: Session, user: User) -> tuple[bool, bool]:
-    if db.scalar(text("SELECT current_user")) == db_role.ROLE:
+    if db.scalar(text("SELECT current_user")) in db_role.ROLES:
         password, totp = db.execute(
             text("SELECT * FROM public.admin_signin_state(:org, :person)"),
             {"org": user.org_id, "person": user.id},
@@ -838,7 +838,7 @@ def get_backup_codes(db: Session, org_id, user_id, *, actor: str) -> tuple[User,
             encryption = BackupCodeEncryption()
         except RuntimeError:
             raise AdminOperationError("This site has not been given the backup-code key.") from None
-        restricted = db.scalar(text("SELECT current_user")) == db_role.ROLE
+        restricted = db.scalar(text("SELECT current_user")) in db_role.ROLES
         if restricted:
             rows = db.execute(
                 text("SELECT * FROM public.admin_recovery_codes(:org, :person, :actor)"),

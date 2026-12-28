@@ -4,7 +4,9 @@ The customer app owns the database (``workflow_rw``). The admin site signs in as
 instead, which may use only the tables listed here. Everything else (stock, batches, customers,
 invoices, Xero tokens, creating or altering tables) Postgres refuses, whatever the site's code asks for.
 
-``scripts/run_admin.sh`` applies this list on every deploy, before it replaces the running site.
+There are two such logins, used in turn (``ROLES``). ``scripts/run_admin.sh`` applies this list to the one the
+running site is **not** using, moves the site to it, and only then switches the old one off (``retire_role``). So a
+deploy never changes what the running site may do, and one that fails or is stopped leaves that site working.
 **When the admin site starts using another table, add it here.** Until then the page fails with
 "permission denied", and ``tests/test_admin_db_role.py`` fails first.
 
@@ -24,6 +26,7 @@ from psycopg2 import sql
 from psycopg2.extensions import encrypt_password
 
 ROLE = "workflow_admin"
+ROLES = (ROLE, "workflow_admin_2")
 MIN_PASSWORD_LENGTH = 32
 
 # Table -> what the site may do with every column.
@@ -131,8 +134,53 @@ class RoleError(RuntimeError):
     """The role can't be created, or the site isn't signed in as it. Safe to print."""
 
 
-def apply_role(conn, password: str | None) -> None:
-    """Create the role if it is missing and make its password and permissions exactly these.
+def _begin(cur, name: str) -> str:
+    """Take the lock every change to the logins takes, and refuse to work as one of them. Returns the database."""
+    if name not in ROLES:
+        raise RoleError(f"{name} is not one of the admin site's logins.")
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('admin-site-db-role', 0))")
+    cur.execute("SELECT current_user, current_database()")
+    user, database = cur.fetchone()
+    if user in ROLES:
+        raise RoleError(f"Run this as the database owner, not as {user}.")
+    return database
+
+
+def _take_everything_away(cur, name: str, database: str) -> None:
+    role = sql.Identifier(name)
+    cur.execute(
+        "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = %s::regrole",
+        (name,),
+    )
+    statements = [sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), role) for (other,) in cur.fetchall()]
+    statements += [
+        sql.SQL("REVOKE ALL ON ALL {} IN SCHEMA public FROM {}").format(sql.SQL(objects), role)
+        for objects in ("TABLES", "SEQUENCES", "FUNCTIONS")
+    ]
+    statements += [
+        sql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(role),
+        sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(sql.Identifier(database), role),
+    ]
+    cur.execute(sql.SQL("; ").join(statements))
+
+
+def retire_role(conn, name: str) -> None:
+    """Switch off the login the site has moved away from: no sign-in, no password, no permissions.
+
+    ``conn`` is the database owner's. One transaction, and safe to run again. The role itself stays, for the next
+    deploy to use (``apply_role`` switches it back on); dropping it could fail on a server with other databases.
+    """
+    with conn, conn.cursor() as cur:
+        database = _begin(cur, name)
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (name,))
+        if cur.fetchone() is None:
+            return
+        cur.execute(sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(sql.Identifier(name)))
+        _take_everything_away(cur, name, database)
+
+
+def apply_role(conn, password: str | None, name: str = ROLE) -> None:
+    """Create the login if it is missing and make its password and permissions exactly these.
 
     ``conn`` is a psycopg2 connection to the application database as its owner. One transaction: a
     failure leaves the role as it was, so a site already using it keeps working. Safe to run again.
@@ -140,14 +188,10 @@ def apply_role(conn, password: str | None) -> None:
     """
     if password is not None and len(password) < MIN_PASSWORD_LENGTH:
         raise RoleError(f"The admin site's database password must be at least {MIN_PASSWORD_LENGTH} characters.")
-    role = sql.Identifier(ROLE)
+    role = sql.Identifier(name)
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('admin-site-db-role', 0))")
-        cur.execute("SELECT current_user, current_database()")
-        owner, database = cur.fetchone()
-        if owner == ROLE:
-            raise RoleError(f"Run this as the database owner, not as {ROLE}.")
-        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ROLE,))
+        database = _begin(cur, name)
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (name,))
         if cur.fetchone() is None:
             cur.execute(sql.SQL("CREATE ROLE {}").format(role))
         cur.execute(
@@ -155,21 +199,11 @@ def apply_role(conn, password: str | None) -> None:
         )
         if password is not None:
             # Hashed here, so the password itself never reaches the server or its statement log.
-            hashed = encrypt_password(password, ROLE, scope=conn, algorithm="scram-sha-256")
+            hashed = encrypt_password(password, name, scope=conn, algorithm="scram-sha-256")
             cur.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(role, sql.Literal(hashed)))
         # Start from nothing: a permission taken off the list above goes away on the next deploy.
-        cur.execute(
-            "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = %s::regrole",
-            (ROLE,),
-        )
-        statements = [sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(other), role) for (other,) in cur.fetchall()]
-        statements += [
-            sql.SQL("REVOKE ALL ON ALL {} IN SCHEMA public FROM {}").format(sql.SQL(objects), role)
-            for objects in ("TABLES", "SEQUENCES", "FUNCTIONS")
-        ]
-        statements += [
-            sql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(role),
-            sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(sql.Identifier(database), role),
+        _take_everything_away(cur, name, database)
+        statements = [
             sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), role),
             sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role),
         ]
@@ -190,8 +224,9 @@ def apply_role(conn, password: str | None) -> None:
         _support_functions(cur, role)
 
 
-def require_restricted_role(conn) -> None:
-    """Raise unless this connection is signed in as the admin site's own, limited role with all it needs.
+def require_restricted_role(conn) -> str:
+    """Raise unless this connection is signed in as one of the site's own, limited logins with all it needs.
+    Returns which.
 
     ``scripts/run_admin.sh`` runs this from the new image before it stops the running site, and the site
     runs it again as it starts, so a wrong setting can't quietly run it with the customer app's access.
@@ -204,7 +239,7 @@ def require_restricted_role(conn) -> None:
             "FROM pg_roles r WHERE r.rolname = current_user"
         )
         user, powerful, owns = cur.fetchone()
-        if user != ROLE or powerful or owns:
+        if user not in ROLES or powerful or owns:
             raise RoleError(
                 f"The admin site must sign in to the database as {ROLE}, with no wider rights; it is signed in as "
                 f"{user}. Deploy it with scripts/run_admin.sh, which creates the role."
@@ -232,11 +267,16 @@ def require_restricted_role(conn) -> None:
         )
         missing = [name for (name,) in cur.fetchall()]
         if missing:
-            raise RoleError(f"{ROLE} is missing permissions: {', '.join(missing)}. Run scripts/run_admin.sh.")
+            raise RoleError(f"{user} is missing permissions: {', '.join(missing)}. Run scripts/run_admin.sh.")
+    return user
 
 
 def _support_functions(cur, role) -> None:
-    """Owner-only table reads. Only the restricted role gets the two narrow entry points."""
+    """Owner-only table reads. Only the restricted logins get the two narrow entry points.
+
+    Both logins share these, and the running site may be calling them while a deploy replaces them. Keep the names,
+    arguments and columns the same, or add a new function: changing one in place could break that site.
+    """
     cur.execute("""
         CREATE OR REPLACE FUNCTION public.admin_signin_state(tenant uuid, person uuid)
         RETURNS TABLE(has_password boolean, has_totp boolean)
