@@ -514,7 +514,7 @@
         if (!panel) return;
         var steps = panel.querySelector('[data-home-steps]');
         try {
-            var response = await fetch('/api/core/record-options', { signal: signal });
+            var response = await fetch('/api/core/record-options?view=home', { signal: signal });
             if (!response.ok) throw new Error('Batches unavailable');
             var data = await response.json();
             if (signal.aborted || !root.isConnected) return;

@@ -136,3 +136,14 @@ def test_the_workflow_limit_is_spent_on_runnable_workflows_most_recent_first(acc
     body = client.get("/api/core/record-options").get_json()
     assert [w["name"] for w in body["workflows"]] == ["Z runnable"]
     assert body["workflows_total"] == 2
+
+
+def test_home_only_returns_the_two_longest_waiting_recordable_batches(account):  # noqa: F811
+    client = account["client"]
+    pid, _ = _workflow(client, "Home", ["Steep", "Bottle"])
+    ids = [client.post("/api/core/executions", json={"process_id": pid}).get_json()["id"] for _ in range(3)]
+    _record(client, ids[0], 0)
+    home = client.get("/api/core/record-options?view=home").get_json()
+    assert set(home) == {"batches"}
+    assert {row["execution_id"] for row in home["batches"]} == set(ids[1:])
+    assert all(row["step_name"] == "Steep" for row in home["batches"])

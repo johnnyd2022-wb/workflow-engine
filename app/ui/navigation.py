@@ -296,7 +296,10 @@ def nav_context() -> dict:
     group = "production" if section == "dashboard" else section
     tabs = section_tabs(group, user) if user is not None else []
     conditions = (
-        _conditions() if section in ("compliance", "sales", "settings", "production") and user is not None else {}
+        _conditions()
+        if user is not None
+        and (section in ("compliance", "sales", "settings", "production") or any(tab.when for tab in tabs))
+        else {}
     )
     primary_key = _primary_key(section, tab_key, tabs)
     items = []

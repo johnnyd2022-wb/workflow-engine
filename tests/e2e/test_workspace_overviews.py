@@ -202,10 +202,10 @@ def test_production_overview_reads_health_first_and_offers_each_batch_its_next_s
         page.goto("/core")
         tabs = page.get_by_role("navigation", name="Production sections", exact=True).get_by_role("tab")
         # The section tabs sit under the title, and only the current page is marked.
-        expect(tabs).to_have_count(4)
-        expect(tabs.first).to_have_attribute("aria-selected", "true")
+        expect(tabs).to_have_text(["Overview", "Production", "Planner", "Workflows", "Inventory"])
+        expect(tabs.nth(1)).to_have_attribute("aria-selected", "true")
         weights = tabs.evaluate_all("tabs => tabs.map(tab => Number(getComputedStyle(tab).fontWeight))")
-        assert weights[0] > max(weights[1:]), "only the current page is emphasised"
+        assert weights[1] > max(weights[:1] + weights[2:]), "only the current page is emphasised"
         title = page.get_by_role("heading", name="Production", exact=True, level=1).bounding_box()
         assert title["y"] < tabs.first.bounding_box()["y"]
 

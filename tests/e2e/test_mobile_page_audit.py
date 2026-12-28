@@ -205,7 +205,7 @@ def test_home_uses_org_name_and_phone_settings_lives_in_account_menu(
         settings_tab = page.locator("#sidebar a[href='/core/settings']")
         account_button = page.get_by_role("button", name="Account menu")
         if width < 768:
-            expect(settings_tab).to_be_hidden()
+            expect(settings_tab).to_be_visible()
             page.wait_for_load_state("networkidle")
             account_button.click()
             settings_button = page.locator(".bee-menu__settings")

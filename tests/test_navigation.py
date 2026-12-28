@@ -322,3 +322,23 @@ def test_a_batch_step_screen_goes_back_to_its_workflow(flask_app):  # noqa: F811
             ("Workflow editor", "/core/flows?id=abc"),
             ("Record step", None),
         ]
+
+
+def test_home_and_production_offer_purchases_without_inventory_access(flask_app, monkeypatch):  # noqa: F811
+    from flask import g
+
+    from app.ui import navigation
+
+    permissions = {"production.view", "costs.view"}
+    monkeypatch.setattr(navigation, "has_permission", lambda user, *perms: bool(permissions.intersection(perms)))
+    monkeypatch.setattr(navigation, "_conditions", lambda: {"costing": True})
+    for path in ["/core/dashboard", "/core", "/core/planner"]:
+        with flask_app.test_request_context(path):
+            g.current_user = object()
+            tabs = navigation.nav_context()["section_tabs"]
+            assert [tab["key"] for tab in tabs if not tab["hidden"]] == [
+                "overview",
+                "planner",
+                "workflows",
+                "purchases",
+            ]

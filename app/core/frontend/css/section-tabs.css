@@ -49,7 +49,6 @@
 #page-content .section-tabs[data-more-start][data-more-end] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); }
 #page-content .section-tabs .flow-mode-segmented { display: flex; width: auto; max-width: none; gap: 0; padding: 0; border: 0; border-radius: 0; background: none; overflow: visible; }
 #page-content .section-tabs .flow-mode-segment { flex: 0 0 auto; min-width: 0; min-height: 46px; box-sizing: border-box; margin-bottom: -1px; padding: 10px 16px 11px; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; box-shadow: none; color: var(--ui-text-muted, #64748b); font-size: 15px; font-weight: 500; }
-#page-content .section-tabs .flow-mode-segment:first-child { padding-left: 2px; }
 #page-content .section-tabs .flow-mode-segment + .flow-mode-segment { border-left: 0; }
 #page-content .section-tabs .flow-mode-segment:hover { background: none; color: var(--ui-text, #172033); border-bottom-color: var(--ui-border, #cbd5e1); }
 #page-content .section-tabs .flow-mode-segment--active,

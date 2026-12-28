@@ -249,11 +249,10 @@ The name is always written **biz-e**, lower case, even at the start of a sentenc
 
 Vanilla JS SPA — no React/Vue. HTML templates live alongside their feature blueprints (`app/core/frontend/`, `app/features/*/frontend/`). Shared JS/CSS is in `app/ui/shared/`.
 
-Settled UI decisions: the sidebar tabs are **Home / Production / Compliance / Sales / Hub / Settings**
-(Hub, the cross-business Producer Hub, shows only for entitled orgs with its rollout switch on; it alone
-uses the Hub-scoped glass look in `app/features/hub/frontend/static/hub-glass.css`).
-"Core" and "Compliant" are plan names for pricing, never tab labels. The left rail
-collapses to 80px.
+The Glass navigation uses **Home / Compliance / Sales / Settings** in a bottom dock.
+Home opens on Overview and includes Production and the entitled Producer Hub.
+The compact side rail is optional on larger screens.
+"Core" and "Compliant" are plan names for pricing, never tab labels.
 
 Use `golive-ux` for WB GL-UX rollout work. Its exemplar gate does not block
 small UI bug fixes or copy fixes outside the rollout.
