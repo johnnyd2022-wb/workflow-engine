@@ -993,7 +993,9 @@ class SalesTraceabilityService:
             raise ValueError(f"The batches must add up to {needed.normalize():f}; they add up to {total.normalize():f}")
         # Every batch this puts back on or takes from, before the first one changes (``lock_batches``).
         batches = {a.inventory_item_id for a in existing}.union(item_id for item_id, _qty in parsed)
-        self.inventory.lock_lots(org_id, lambda: sorted(batches))
+        ours = {lot.id for lot in self.inventory.lock_lots(org_id, lambda: sorted(batches))}
+        if any(item_id not in ours for item_id, _qty in parsed):
+            raise ValueError("That batch isn't a finished product in this organisation")
         if existing:
             self._reverse_allocations(existing, returned=returned, keep_returned=True)
         reference = _line_reference(invoice_id, line_key)

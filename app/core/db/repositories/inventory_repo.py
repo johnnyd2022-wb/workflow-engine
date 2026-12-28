@@ -753,6 +753,7 @@ class InventoryRepository:
         Lots are locked by id everywhere, so two requests that need the same ones can't each hold what the other is
         waiting for. Which lots those are can change while this waits, so ``find`` is asked again once they are held.
         If it names others, everything taken here is let go (the savepoint) and it starts over with those as well.
+        One that isn't this business's, or doesn't exist, is left out of the answer.
 
         The transaction must hold no other lot yet, or the order means nothing: lock everything it needs in one call.
         Tests refuse it otherwise (``tests/lock_order.py``).
@@ -781,7 +782,7 @@ class InventoryRepository:
             found = find()
             if wanted.issuperset(found):
                 savepoint.commit()
-                return [lots[lot_id] for lot_id in found]
+                return [lots[lot_id] for lot_id in found if lot_id in lots]
             savepoint.rollback()
             wanted.update(found)
 
