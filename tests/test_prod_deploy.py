@@ -43,7 +43,7 @@ elif command == "python3":
             "XERO_TOKEN_ENCRYPTION_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "VALKEY_PASSWORD"))
 elif command == "curl":
     app = s["containers"].get(app_name, {})
-    rc = int(not app.get("running") or (scenario == "final_health" and app.get("image") != "old"))
+    rc = int(not app.get("running") or (scenario in ("final_health", "restore_lookup") and app.get("image") != "old"))
 elif command == "docker":
     op = a[0]
     if op == "build":
@@ -77,12 +77,15 @@ elif command == "docker":
                 subprocess.run(["git", "commit", "--allow-empty", "-m", "new"], check=True, capture_output=True)
                 subprocess.run(["git", "push", "origin", "main"], check=True, capture_output=True)
     elif op == "ps":
-        rc = int(scenario == "lookup")
-        out = "id" if a[-1].removeprefix("name=^").removesuffix("$") in s["containers"] else ""
+        asked = a[-1].removeprefix("name=^").removesuffix("$")
+        rc = int(scenario == "lookup" or (scenario == "restore_lookup" and "-previous-" in asked))
+        out = "id" if asked in s["containers"] and not rc else ""
     elif op == "inspect" or a[:2] == ["container", "inspect"]:
         container = s["containers"].get(a[-1])
         # lookup: Docker fails just as the deploy looks for the running app.
-        rc = int(container is None or (scenario == "lookup" and a[:2] == ["container", "inspect"] and a[-1] == app_name))
+        # restore_lookup: the new app is unhealthy, and Docker fails just as cleanup looks for the one to put back.
+        unanswered = (scenario == "lookup" and a[-1] == app_name) or (scenario == "restore_lookup" and "-previous-" in a[-1])
+        rc = int(container is None or (unanswered and a[0] == "container"))
         if container is not None and "-f" in a:
             out = str(container["running"]).lower()
     elif op == "exec":
@@ -295,7 +298,8 @@ def test_pre_cutover_failures_leave_old_app_untouched(deploy, scenario):
 
 
 @pytest.mark.parametrize(
-    "scenario", ["final_start", "final_health", "stop", "signal", "rename_signal", "launcher_signal"]
+    "scenario",
+    ["final_start", "final_health", "restore_lookup", "stop", "signal", "rename_signal", "launcher_signal"],
 )
 def test_cutover_failures_restore_old_container_and_fail(deploy, scenario):
     deploy.run(scenario)
