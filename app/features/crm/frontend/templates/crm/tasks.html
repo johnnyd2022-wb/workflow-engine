@@ -293,6 +293,7 @@
           <label class="crm-form-label" for="task-notes">Notes</label>
           <textarea id="task-notes" maxlength="20000" class="crm-form-textarea" x-model="drawerForm.description" placeholder="Optional"></textarea>
         </div>
+        <p class="crm-error-banner" role="alert" x-show="drawerError" x-text="drawerError" x-cloak></p>
       </div>
 
       <div class="crm-task-sheet__footer">

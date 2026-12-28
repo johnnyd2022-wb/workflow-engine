@@ -18,6 +18,7 @@ from app.core.db.models.core_task_config import CoreTaskConfig
 from app.core.db.models.task_board_lane import TaskBoardLane
 from app.core.db.models.user import User
 from app.core.security.permissions import requires_auth
+from app.core.utils.seen_edits import refuse_blind_reopen, refuse_if_changed
 from app.core.utils.time import utc_now
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, query_text, read_service_json
@@ -259,6 +260,51 @@ def _task_snapshot(task: CoreTask) -> dict[str, Any]:
     }
 
 
+TASK_FIELD_LABELS = {
+    "title": "Title",
+    "description": "Notes",
+    "due_date": "Due date",
+    "priority": "Priority",
+    "status": "Status",
+    "assigned_to_user_id": "Assigned to",
+    "contact_id": "Customer",
+    "task_type": "Type",
+}
+_STATUS_WORDS = {"pending": "To do", "in_progress": "In progress", "completed": "Done", "cancelled": "Cancelled"}
+
+
+def refuse_stale_task_edit(
+    session: Session, org_id: UUID, current: dict[str, Any], data: dict[str, Any], seen: Any
+) -> None:
+    """Shared by system and sales tasks. ``current`` is read from the locked row; ``data`` is what is being saved."""
+    refuse_blind_reopen(
+        data, seen, is_open=current["status"] in OPEN_STATUSES, opens=data.get("status") in OPEN_STATUSES
+    )
+
+    def show(field: str, value: Any) -> str | None:
+        if field in {"status", "priority", "task_type"}:
+            return _STATUS_WORDS.get(str(value), str(value).capitalize())
+        if field in {"assigned_to_user_id", "contact_id"}:
+            if not value:
+                return "nobody" if field == "assigned_to_user_id" else "no customer"
+            try:
+                row_id = UUID(str(value))
+            except ValueError:
+                return "someone else"
+            if field == "assigned_to_user_id":
+                return _user_names(session, org_id, {row_id}).get(row_id, "someone else")
+            from app.features.crm.models.xero_contact import XeroContact
+
+            found = session.query(XeroContact.name).filter(XeroContact.org_id == org_id, XeroContact.id == row_id)
+            return found.scalar() or "someone else"
+        if field == "due_date" and value:
+            day = _parse_optional_date(value)
+            return f"{day.day} {day:%b %Y}"
+        return None
+
+    refuse_if_changed("task", TASK_FIELD_LABELS, current, data, seen, show)
+
+
 def _diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {key: {"before": before[key], "after": after[key]} for key in before if before[key] != after[key]}
 
@@ -283,13 +329,21 @@ def create_task(session: Session, org_id: UUID, actor_id: UUID | None, data: dic
 def update_task(
     session: Session, org_id: UUID, actor_id: UUID | None, task_id: UUID, data: dict[str, Any]
 ) -> dict[str, Any] | None:
-    task = session.query(CoreTask).filter(CoreTask.org_id == org_id, CoreTask.id == task_id).first()
+    task = (
+        session.query(CoreTask)
+        .filter(CoreTask.org_id == org_id, CoreTask.id == task_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
     if task is None:
         logger.warning(
             "access_denied", reason="core_task_not_found_or_cross_org", org_id=str(org_id), task_id=str(task_id)
         )
         return None
     before = _task_snapshot(task)
+    data = dict(data)
+    refuse_stale_task_edit(session, org_id, before, data, data.pop("seen", None))
     fields = _validate_task_fields(session, org_id, data, creating=False)
     for key, value in fields.items():
         setattr(task, key, value)

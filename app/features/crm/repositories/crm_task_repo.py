@@ -85,8 +85,11 @@ class CRMTaskRepository:
         self.db.add(task)
         return task
 
-    def get_by_id(self, task_id: UUID, org_id: UUID) -> CRMTask | None:
-        return self.db.query(CRMTask).filter(CRMTask.id == task_id, CRMTask.org_id == org_id).first()
+    def get_by_id(self, task_id: UUID, org_id: UUID, *, lock: bool = False) -> CRMTask | None:
+        query = self.db.query(CRMTask).filter(CRMTask.id == task_id, CRMTask.org_id == org_id)
+        if lock:
+            query = query.with_for_update().populate_existing()
+        return query.first()
 
     def list_for_org(
         self,

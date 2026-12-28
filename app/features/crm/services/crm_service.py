@@ -11,6 +11,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
+from app.core.backend.tasks import TASK_FIELD_LABELS, refuse_stale_task_edit
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
 from app.core.db.models.step import Step
 from app.core.services.product_identity import label_outputs, mapped_products, mapping_products
@@ -810,7 +811,7 @@ class CRMService:
         return _serialise_task(task, db=self.db)
 
     def update_task(self, task_id: UUID, org_id: UUID, data: dict) -> dict | None:
-        task = self.task_repo.get_by_id(task_id, org_id)
+        task = self.task_repo.get_by_id(task_id, org_id, lock=True)
         if not task:
             self._log_access_denied(org_id=org_id, ref_kind="task_id", ref_id=task_id)
             return None
@@ -820,6 +821,14 @@ class CRMService:
         ):
             raise ValueError("A tasting type cannot be attached or removed through ordinary task editing")
         before = _task_event_snapshot(task)
+        data = dict(data)
+        refuse_stale_task_edit(
+            self.db,
+            org_id,
+            {field: getattr(task, field) for field in TASK_FIELD_LABELS},
+            data,
+            data.pop("seen", None),
+        )
         allowed = {
             "title",
             "description",

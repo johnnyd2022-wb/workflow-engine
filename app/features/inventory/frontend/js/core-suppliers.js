@@ -74,6 +74,12 @@
       body.appendChild(label);
       inputs[field.key] = input;
     });
+    var typed = function () {
+      var values = {};
+      FIELDS.forEach(function (field) { values[field.key] = inputs[field.key].value; });
+      return values;
+    };
+    var shown = window.BizeEdits.open(typed());
     var message = el('p', 'core2-suppliers-form__error');
     message.setAttribute('role', 'alert');
     message.hidden = true;
@@ -90,8 +96,9 @@
 
     form.addEventListener('submit', async function (event) {
       event.preventDefault();
-      var payload = {};
-      FIELDS.forEach(function (field) { payload[field.key] = inputs[field.key].value; });
+      // An edit sends only what changed, so it can't put back what somebody else has just corrected.
+      var payload = editing ? window.BizeEdits.changes(shown, typed()) : typed();
+      if (!payload) { closeSheet(); return; }
       save.disabled = true;
       try {
         var result = await window.CoreAPI.request('/suppliers' + (editing ? '/' + encodeURIComponent(supplier.id) : ''), {
@@ -101,7 +108,7 @@
         closeSheet();
         if (onSaved) onSaved(result.supplier, editing);
       } catch (err) {
-        message.textContent = err.message;
+        message.textContent = window.BizeEdits.refused(err, shown) || err.message;
         message.hidden = false;
         save.disabled = false;
       }

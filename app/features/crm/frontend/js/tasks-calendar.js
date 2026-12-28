@@ -68,6 +68,8 @@ function crmTasks() {
     dragOverLaneId: null,
     dragSuppressUntil: 0,
     showDrawer: false,
+    drawerShown: {},
+    drawerError: '',
     editingTask: null,
     drawerForm: {
       task_type: 'general',
@@ -610,11 +612,11 @@ function crmTasks() {
       const prevStatus = task.status;
       task.status = newStatus;
       try {
-        const { task: updated } = await CRMAPI.updateTask(task.id, { status: newStatus });
+        const { task: updated } = await CRMAPI.updateTask(task.id, { status: newStatus, seen: { status: prevStatus } });
         const idx = this.tasks.findIndex((t) => t.id === task.id);
         if (idx !== -1) this.tasks[idx] = updated;
       } catch (e) {
-        task.status = prevStatus;
+        Object.assign(task, { status: prevStatus }, window.BizeEdits.now(e));
         alert(e.message || 'Failed to update task.');
       }
     },
@@ -634,6 +636,7 @@ function crmTasks() {
         contact_id: '',
         assigned_to_user_id: '',
       };
+      this.drawerError = '';
       this.showDrawer = true;
       if (this.drawerForm.task_type === 'tasting') this.changeTaskType();
     },
@@ -652,6 +655,8 @@ function crmTasks() {
         contact_id: task.contact_id || '',
         assigned_to_user_id: task.assigned_to_user_id || '',
       };
+      this.drawerShown = window.BizeEdits.open(this.drawerForm);
+      this.drawerError = '';
       this.showDrawer = true;
     },
 
@@ -660,7 +665,19 @@ function crmTasks() {
     async saveTask() {
       if (!this.drawerForm.title.trim()) return;
       this.savingTask = true;
+      this.drawerError = '';
       try {
+        if (this.editingTask) {
+          // Only what changed: the rest may have moved on since this opened.
+          const changes = window.BizeEdits.changes(this.drawerShown, this.drawerForm);
+          if (changes) {
+            const { task } = await CRMAPI.updateTask(this.editingTask.id, changes);
+            const idx = this.tasks.findIndex((t) => t.id === this.editingTask.id);
+            if (idx !== -1) this.tasks[idx] = task;
+          }
+          this.closeDrawer();
+          return;
+        }
         const data = { ...this.drawerForm };
         const normaliseOptionalId = (value) => {
           const raw = String(value == null ? '' : value).trim().toLowerCase();
@@ -668,23 +685,15 @@ function crmTasks() {
         };
         data.contact_id = normaliseOptionalId(data.contact_id);
         data.assigned_to_user_id = normaliseOptionalId(data.assigned_to_user_id);
-        if (this.editingTask && !data.contact_id) data.contact_id = null;
-        if (!this.editingTask && !data.contact_id) delete data.contact_id;
-        if (this.editingTask && !data.assigned_to_user_id) data.assigned_to_user_id = null;
-        if (!this.editingTask && !data.assigned_to_user_id) delete data.assigned_to_user_id;
+        if (!data.contact_id) delete data.contact_id;
+        if (!data.assigned_to_user_id) delete data.assigned_to_user_id;
         if (!data.due_date) delete data.due_date;
 
-        if (this.editingTask) {
-          const { task } = await CRMAPI.updateTask(this.editingTask.id, data);
-          const idx = this.tasks.findIndex((t) => t.id === this.editingTask.id);
-          if (idx !== -1) this.tasks[idx] = task;
-        } else {
-          const { task } = await CRMAPI.createTask(data);
-          this.tasks.unshift(task);
-        }
+        const { task } = await CRMAPI.createTask(data);
+        this.tasks.unshift(task);
         this.closeDrawer();
       } catch (e) {
-        alert(e.message || 'Failed to save task.');
+        this.drawerError = window.BizeEdits.refused(e, this.drawerShown) || e.message || 'Failed to save task.';
       } finally {
         this.savingTask = false;
       }

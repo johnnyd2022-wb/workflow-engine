@@ -17,7 +17,7 @@
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = response.status === 204 ? {} : await response.json();
-    if (!response.ok) throw new Error(data.error || 'Unable to save. Please try again.');
+    if (!response.ok) throw Object.assign(new Error(data.error || 'Unable to save. Please try again.'), { body: data });
     return data;
   };
   const mapping = (record) => {
@@ -30,22 +30,33 @@
     delete record.product_mapping;
     return record;
   };
+  // What the page showed in each field, whatever has been typed or filled in since.
+  const shownBy = (form) => Object.fromEntries(Array.from(form.elements).filter((field) => field.name).map((field) => {
+    if (!field.options) return [field.name, field.defaultValue];
+    const chosen = Array.from(field.options).find((option) => option.defaultSelected) || field.options[0];
+    return [field.name, chosen ? chosen.value : ''];
+  }));
   // Bound once per form element, so a boosted return (which runs this script again) does not
   // submit twice.
   document.querySelectorAll('form[data-contract-api]').forEach((form) => {
     if (form.dataset.contractBound) return;
     form.dataset.contractBound = 'true';
+    const shown = form.dataset.method === 'PATCH' ? shownBy(form) : null;
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = form.querySelector('button[type="submit"]');
       button.disabled = true;
       try {
-        const body = {};
+        let body = {};
         const line = {};
         new FormData(form).forEach((value, name) => {
           if (name.startsWith('line.')) line[name.slice(5)] = value;
           else body[name] = value;
         });
+        // An edit sends only what changed, so it can't put back what somebody else has just saved.
+        if (shown) body = window.BizeEdits.changes(shown, body);
+        if (!body) { window.location.reload(); return; }
+        if (body.seen && 'is_active' in body.seen) body.seen.is_active = String(body.seen.is_active) === 'true';
         if ('is_active' in body) body.is_active = body.is_active === 'true';
         if (form.hasAttribute('data-create-order')) body.lines = [mapping(line)];
         mapping(body);
@@ -54,7 +65,7 @@
           window.location.assign('/core/contracts/' + encodeURIComponent(saved.order.id));
         } else window.location.reload();
       } catch (error) {
-        showError(error.message);
+        showError((shown && window.BizeEdits.refused(error, shown)) || error.message);
         button.disabled = false;
       }
     });

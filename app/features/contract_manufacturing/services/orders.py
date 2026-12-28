@@ -13,6 +13,7 @@ from app.core.db.models.execution import Execution, ExecutionStatus
 from app.core.db.models.execution_step import ExecutionStep, ExecutionStepStatus
 from app.core.db.models.process import Process
 from app.core.db.models.process_version import ProcessVersion
+from app.core.utils.seen_edits import refuse_if_changed
 from app.core.utils.unit_conversion import is_count_unit
 from app.features.contract_manufacturing.models.orders import (
     DUTY_RESPONSIBILITIES,
@@ -72,6 +73,48 @@ def finished_outputs(snapshot):
         for output in last.get("outputs") or []
         if isinstance(output, dict) and not (output.get("extra_data") or {}).get("sample_only")
     ]
+
+
+# What the staff pages call each field, and the words for values that are stored as codes.
+CUSTOMER_LABELS = {"name": "Name", "crm_contact_id": "CRM contact", "is_active": "Access to new orders"}
+ORDER_LABELS = {
+    "reference": "Order reference",
+    "due_date": "Due date",
+    "status": "Status",
+    "duty_responsibility": "Duty responsibility",
+    "customer_cca_reference": "Customer CCA reference",
+    "finished_goods_owner": "Finished goods belong to",
+}
+LINE_LABELS = {
+    "product_name": "Product",
+    "quantity": "Quantity",
+    "unit": "Unit",
+    "materials_source": "Materials supplied by",
+    "spec_reference": "Specification reference",
+}
+_WORDS = {
+    ("is_active", "True"): "Active",
+    ("is_active", "False"): "Inactive",
+    ("duty_responsibility", "producer_licensee"): "Producer as licensee",
+    ("duty_responsibility", "customer_licensee"): "Customer as licensee",
+    ("duty_responsibility", "customer_underbond"): "Underbond to customer's CCA",
+    ("finished_goods_owner", "producer"): "You, until dispatched",
+    ("finished_goods_owner", "customer"): "The customer",
+}
+
+
+def _refuse_stale(thing, labels, row, data):
+    """Refuse an edit over something saved while the page was open. ``row`` must be locked. Takes ``seen`` out of data."""
+
+    def show(field, value):
+        if field in {"status", "materials_source"}:
+            return str(value).capitalize()
+        if field == "crm_contact_id":
+            return "a different contact" if value else "no CRM contact"
+        return _WORDS.get((field, str(value)))
+
+    seen = data.pop("seen", None)
+    refuse_if_changed(thing, labels, {field: getattr(row, field) for field in labels}, data, seen, show)
 
 
 def object_body(data, allowed):
@@ -169,21 +212,20 @@ class ContractOrderService:
             .all()
         ]
 
-    def customer(self, customer_id):
-        row = (
-            self.db.query(ContractCustomer)
-            .filter(
-                ContractCustomer.org_id == self.org_id, ContractCustomer.id == identifier(customer_id, "customer_id")
-            )
-            .first()
+    def customer(self, customer_id, lock=False):
+        query = self.db.query(ContractCustomer).filter(
+            ContractCustomer.org_id == self.org_id, ContractCustomer.id == identifier(customer_id, "customer_id")
         )
+        row = (query.with_for_update().populate_existing() if lock else query).first()
         if row is None:
             raise OrderError("Customer not found", 404)
         return row
 
     def save_customer(self, data, customer_id=None):
-        object_body(data, {"name", "crm_contact_id", "is_active"})
-        row = self.customer(customer_id) if customer_id else ContractCustomer(org_id=self.org_id)
+        object_body(data, {"name", "crm_contact_id", "is_active"} | ({"seen"} if customer_id else set()))
+        row = self.customer(customer_id, lock=True) if customer_id else ContractCustomer(org_id=self.org_id)
+        if customer_id:
+            _refuse_stale("customer", CUSTOMER_LABELS, row, data)
         if "name" in data or customer_id is None:
             row.name = text_value(data.get("name"), "name", 255)
         if "is_active" in data:
@@ -324,12 +366,14 @@ class ContractOrderService:
                 "duty_responsibility",
                 "customer_cca_reference",
                 "finished_goods_owner",
+                "seen",
             },
         )
         # The checks and the answer walk every line's batches: load the tree once, not per line.
         row = self.order(order_id, lock=True, with_batches=True)
         if row.status in {"completed", "cancelled"}:
             raise OrderError("Closed orders cannot be changed", 409)
+        _refuse_stale("order", ORDER_LABELS, row, data)
         if any(line.batches for line in row.lines) and set(data) & {"duty_responsibility", "customer_cca_reference"}:
             raise OrderError("Duty declarations cannot change after a batch is linked", 409)
         if any(line.batches for line in row.lines) and "finished_goods_owner" in data:
@@ -450,6 +494,8 @@ class ContractOrderService:
         row = self.line(order.id, line_id)
         if order.status in {"completed", "cancelled"} or row.batches:
             raise OrderError("Closed or batch-linked lines cannot be changed", 409)
+        self.db.refresh(row)  # the order's lock covers its lines; read what the last save left
+        _refuse_stale("order line", LINE_LABELS, row, data)
         self._line_fields(row, data)
         self.db.flush()
         self._event(
