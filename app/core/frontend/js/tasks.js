@@ -16,7 +16,7 @@
       calSelectedDate: null, calVisibleMonthLabel: '', calDays: [], calDragPointerId: null, calDragStartX: 0, calDragStartScrollLeft: 0, calDragActive: false, calSuppressClickUntil: 0, calExtendingBefore: false, calExtendingAfter: false,
       showDrawer: false, showLaneModal: false, showLaneManager: false, editingTask: null, saving: false, laneTitle: '',
       draggingTask: null, dragOverLane: '', draggingLaneId: '', dragOverLaneOrder: '', archiveLoading: false,
-      shown: {}, formError: '',
+      shown: null, formError: '',
       form: { title: '', description: '', due_date: '', priority: 'medium', status: 'pending', assigned_to_user_id: '' },
       // Declared here: Alpine writes an undeclared property onto the outermost x-data (<body>'s),
       // which outlives a boosted swap, so the next visit's board thought it had already loaded.
@@ -43,7 +43,9 @@
       buildCalDay(dateObj) { const d = new Date(dateObj); d.setHours(0, 0, 0, 0); const iso = window.localIsoDate(d); return { date: d, iso, dow: d.toLocaleDateString('en', { weekday: 'short' }), dom: d.getDate(), isToday: iso === this.todayIso() }; },
       buildCalDays(start, end) { const days = []; const cursor = new Date(start); const last = new Date(end); cursor.setHours(0, 0, 0, 0); last.setHours(0, 0, 0, 0); while (cursor <= last) { days.push(this.buildCalDay(cursor)); cursor.setDate(cursor.getDate() + 1); } return days; },
       initCalendarWindow(anchorIso) { const anchor = this.parseIsoDate(anchorIso || this.todayIso()); this.calDays = this.buildCalDays(new Date(anchor.getFullYear(), anchor.getMonth(), 1), new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0)); this.$nextTick(() => { this.centerCalendar(); this.updateCalVisibleMonthLabel(); }); },
-      centerCalendar() { const strip = this.$refs.calStrip; if (!strip || !this.calDays.length) return; const first = strip.querySelector(`[data-cal-day="${this.calDays[0].iso}"]`); const last = strip.querySelector(`[data-cal-day="${this.calDays[this.calDays.length - 1].iso}"]`); if (!first || !last) return; strip.scrollLeft = Math.max(0, ((first.offsetLeft + last.offsetLeft + last.offsetWidth) / 2) - (strip.clientWidth / 2)); },
+      // The board can load a moment before its tab is on screen, when there is no width to centre in: wait for one.
+      centerWhenShown(strip) { const seen = new ResizeObserver(() => { if (!strip.clientWidth) return; seen.disconnect(); this.centerCalendar(); this.updateCalVisibleMonthLabel(); }); seen.observe(strip); },
+      centerCalendar() { const strip = this.$refs.calStrip; if (!strip || !this.calDays.length) return; if (!strip.clientWidth) { this.centerWhenShown(strip); return; } const first = strip.querySelector(`[data-cal-day="${this.calDays[0].iso}"]`); const last = strip.querySelector(`[data-cal-day="${this.calDays[this.calDays.length - 1].iso}"]`); if (!first || !last) return; strip.scrollLeft = Math.max(0, ((first.offsetLeft + last.offsetLeft + last.offsetWidth) / 2) - (strip.clientWidth / 2)); },
       closestVisibleCalDateIso() { const strip = this.$refs.calStrip; if (!strip) return this.calDays[0]?.iso || null; const center = strip.scrollLeft + strip.clientWidth / 2; let best = null; let distance = Infinity; strip.querySelectorAll('[data-cal-day]').forEach((node) => { const next = Math.abs((node.offsetLeft + node.offsetWidth / 2) - center); if (next < distance) { distance = next; best = node.getAttribute('data-cal-day'); } }); return best; },
       updateCalVisibleMonthLabel() { const iso = this.closestVisibleCalDateIso(); this.calVisibleMonthLabel = iso ? this.parseIsoDate(iso).toLocaleDateString('en-NZ', { month: 'long', year: 'numeric' }) : ''; },
       onCalScroll() { this.updateCalVisibleMonthLabel(); const strip = this.$refs.calStrip; if (!strip) return; if (strip.scrollLeft < 260) this.extendCalBeforeMonth(); if (strip.scrollWidth - strip.scrollLeft - strip.clientWidth < 260) this.extendCalAfterMonth(); },
@@ -73,12 +75,34 @@
       dueLabel(task) { if (!task.due_date) return 'No due date'; if (this.isOverdue(task)) return `Overdue · ${task.due_date}`; if (task.due_date === this.todayIso()) return 'Due today'; return `Due ${task.due_date}`; },
       async toggleArchive() { if (this.showArchive) { this.showArchive = false; this.tasks = this.activeTasks; return; } this.archiveLoading = true; if (!this.archiveLoaded) await this.loadTasks('archived'); this.showArchive = true; this.tasks = this.archivedTasks; this.archiveLoading = false; },
 
-      openCreate() { this.editingTask = null; this.form = { title: '', description: '', due_date: this.calSelectedDate || '', priority: 'medium', status: 'pending', assigned_to_user_id: '' }; this.formError = ''; this.showDrawer = true; },
+      openCreate() { this.editingTask = null; this.form = { title: '', description: '', due_date: this.calSelectedDate || '', priority: 'medium', status: 'pending', assigned_to_user_id: '' }; this.openDrawer({}); },
       // No href: a Sales task this person may know about but can't open.
-      openTask(task) { if (!task.editable) { if (task.href) window.location.assign(task.href); return; } this.editingTask = task; this.form = { title: task.title, description: task.description || '', due_date: task.due_date || '', priority: task.priority || 'medium', status: task.status || 'pending', assigned_to_user_id: task.assigned_to_user_id || '' }; this.shown = window.BizeEdits.open(this.form); this.formError = ''; this.showDrawer = true; },
-      closeDrawer() { this.showDrawer = false; this.editingTask = null; },
-      async saveTask() { if (!this.form.title.trim()) return; this.saving = true; this.formError = ''; const body = { ...this.form, assigned_to_user_id: this.form.assigned_to_user_id || null, due_date: this.form.due_date || null }; try { if (this.editingTask) { const changes = window.BizeEdits.changes(this.shown, this.form); if (!changes) { this.closeDrawer(); return; } const { task } = await CoreAPI.updateTask(this.editingTask.id, changes); const idx = this.activeTasks.findIndex((row) => row.key === this.editingTask.key); if (idx >= 0) this.activeTasks[idx] = { ...task, key: `core:${task.id}` }; } else { const { task } = await CoreAPI.createTask(body); this.activeTasks.unshift({ ...task, key: `core:${task.id}` }); } this.tasks = this.showArchive ? this.archivedTasks : this.activeTasks; CoreAPI.invalidateSystemFindings(); this.closeDrawer(); } catch (err) { Object.assign(this.editingTask || {}, window.BizeEdits.now(err)); this.formError = window.BizeEdits.refused(err, this.shown) || err.message || 'Could not save task.'; } finally { this.saving = false; } },
-      async deleteTask() { if (!this.editingTask || !window.confirm(`Delete task "${this.editingTask.title}"?`)) return; try { await CoreAPI.deleteTask(this.editingTask.id); this.activeTasks = this.activeTasks.filter((task) => task.key !== this.editingTask.key); this.archivedTasks = this.archivedTasks.filter((task) => task.key !== this.editingTask.key); this.tasks = this.showArchive ? this.archivedTasks : this.activeTasks; CoreAPI.invalidateSystemFindings(); this.closeDrawer(); } catch (err) { this.error = err.message || 'Could not delete task.'; } },
+      openTask(task) { if (!task.editable) { if (task.href) window.location.assign(task.href); return; } this.editingTask = task; this.form = { title: task.title, description: task.description || '', due_date: task.due_date || '', priority: task.priority || 'medium', status: task.status || 'pending', assigned_to_user_id: task.assigned_to_user_id || '' }; this.openDrawer(this.form); },
+      openDrawer(values) { this.shown = window.BizeEdits.open(values); this.formError = ''; this.saving = false; this.showDrawer = true; },
+      closeDrawer() { this.showDrawer = false; this.editingTask = null; this.shown = null; },
+      async saveTask() {
+        if (!this.form.title.trim()) return;
+        this.saving = true;
+        this.formError = '';
+        const task = this.editingTask;
+        const body = { ...this.form, assigned_to_user_id: this.form.assigned_to_user_id || null, due_date: this.form.due_date || null };
+        const out = await window.BizeEdits.save({
+          shown: this.shown, current: () => this.shown, on: this.$root, name: this.form.title, form: task ? this.form : undefined,
+          send: (changes) => (task ? CoreAPI.updateTask(task.id, changes) : CoreAPI.createTask(body)),
+        });
+        if (out.saved) {
+          const row = { ...out.saved.task, key: `core:${out.saved.task.id}` };
+          const idx = this.activeTasks.findIndex((old) => old.key === row.key);
+          if (idx >= 0) this.activeTasks[idx] = row; else if (!task) this.activeTasks.unshift(row);
+          this.tasks = this.showArchive ? this.archivedTasks : this.activeTasks;
+          CoreAPI.invalidateSystemFindings();
+        }
+        if (task) Object.assign(task, out.now);
+        if (out.late) return;
+        this.saving = false;
+        if (out.error) this.formError = out.error; else this.closeDrawer();
+      },
+      async deleteTask() { const gone = this.editingTask; const shown = this.shown; if (!gone || !window.confirm(`Delete task "${gone.title}"?`)) return; try { await CoreAPI.deleteTask(gone.id); this.activeTasks = this.activeTasks.filter((task) => task.key !== gone.key); this.archivedTasks = this.archivedTasks.filter((task) => task.key !== gone.key); this.tasks = this.showArchive ? this.archivedTasks : this.activeTasks; CoreAPI.invalidateSystemFindings(); if (this.shown === shown) this.closeDrawer(); } catch (err) { this.error = err.message || 'Could not delete task.'; } },
       openLaneModal() { this.laneTitle = ''; this.showLaneModal = true; }, openLaneManager() { this.showLaneManager = true; },
       async saveLane() { const title = this.laneTitle.trim(); if (!title) return; try { const { lane } = await CoreAPI.createTaskLane({ title }); this.lanes.push({ ...lane, custom: true, status: 'pending', visible: true }); await this.persistLayout(); this.showLaneModal = false; } catch (err) { this.error = err.message || 'Could not add lane.'; } },
       async removeLane(laneId) { const lane = this.lanes.find((item) => item.id === laneId); if (!lane || !window.confirm(`Delete lane "${lane.title}"? Tasks return to their default lane.`)) return; try { await CoreAPI.deleteTaskLane(laneId); this.lanes = this.lanes.filter((item) => item.id !== laneId); await this.persistLayout(); await this.loadTasks(this.showArchive ? 'archived' : 'active'); } catch (err) { this.error = err.message || 'Could not delete lane.'; } },
@@ -87,7 +111,18 @@
       startLaneDrag(lane, event) { if (this.draggingTask || event.target.closest('button')) { event.preventDefault(); return; } this.draggingLaneId = lane.id; event.dataTransfer.effectAllowed = 'move'; }, endLaneDrag() { this.draggingLaneId = ''; this.dragOverLaneOrder = ''; }, setLaneDragOver(laneId) { if (this.draggingLaneId && this.draggingLaneId !== laneId) this.dragOverLaneOrder = laneId; }, clearLaneDragOver(laneId) { if (this.dragOverLaneOrder === laneId) this.dragOverLaneOrder = ''; },
       async dropLaneBefore(targetId) { const sourceId = this.draggingLaneId; this.endLaneDrag(); if (!sourceId || sourceId === targetId) return; const source = this.lanes.findIndex((lane) => lane.id === sourceId); const target = this.lanes.findIndex((lane) => lane.id === targetId); if (source < 0 || target < 0) return; const [lane] = this.lanes.splice(source, 1); this.lanes.splice(source < target ? target - 1 : target, 0, lane); await this.persistLayout(); },
       startTaskDrag(task) { if (task.editable) { this.draggingTask = task; this.draggingLaneId = ''; } }, endTaskDrag() { this.draggingTask = null; this.dragOverLane = ''; }, setTaskDragOver(laneId) { if (this.draggingTask) this.dragOverLane = laneId; }, clearTaskDragOver(laneId) { if (this.dragOverLane === laneId) this.dragOverLane = ''; },
-      async dropInLane(lane) { const task = this.draggingTask; this.endTaskDrag(); if (!task || !task.editable) return; try { const laneId = lane.custom ? lane.id : null; const { task: placement } = await CoreAPI.assignTaskLane(task.id, laneId); task.board_lane_id = placement.board_lane_id; const status = lane.custom ? 'pending' : lane.status; if (task.status !== status) { const { task: updated } = await CoreAPI.updateTask(task.id, { status, seen: { status: task.status } }); Object.assign(task, updated, { key: `core:${task.id}` }); } CoreAPI.invalidateSystemFindings(); } catch (err) { Object.assign(task, window.BizeEdits.now(err)); this.error = err.message || 'Could not move task.'; } },
+      // The lane and the status are checked and saved together, so a refused move leaves both as they were.
+      async dropInLane(lane) {
+        const task = this.draggingTask;
+        this.endTaskDrag();
+        if (!task || !task.editable) return;
+        const to = { board_lane_id: lane.custom ? lane.id : null, status: lane.custom ? 'pending' : lane.status };
+        try {
+          const { task: updated } = await CoreAPI.updateTask(task.id, { ...to, seen: { board_lane_id: task.board_lane_id || null, status: task.status } });
+          Object.assign(task, updated, { key: `core:${task.id}` });
+          CoreAPI.invalidateSystemFindings();
+        } catch (err) { Object.assign(task, window.BizeEdits.now(err)); this.error = err.message || 'Could not move task.'; }
+      },
       openCrmTask() { if (this.editingTask?.href) window.location.assign(this.editingTask.href); },
     };
   };

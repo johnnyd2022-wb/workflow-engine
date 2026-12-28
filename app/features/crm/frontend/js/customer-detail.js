@@ -106,7 +106,7 @@ function crmCustomerDetail(contactId) {
     showCustomerTaskModal: false,
     creatingCustomerTask: false,
     showTaskEditModal: false,
-    taskEditShown: {},
+    taskEditShown: null,
     taskEditError: '',
     savingTaskEdit: false,
     editingTask: null,
@@ -498,6 +498,7 @@ function crmCustomerDetail(contactId) {
         const idx = this.tasks.findIndex(t => t.id === task.id);
         if (idx !== -1) this.tasks[idx] = updated;
       } catch (e) {
+        Object.assign(task, window.BizeEdits.now(e));
         alert(e.message || 'Failed to update task.');
       }
     },
@@ -568,32 +569,34 @@ function crmCustomerDetail(contactId) {
       };
       this.taskEditShown = window.BizeEdits.open(this.taskEditForm);
       this.taskEditError = '';
+      this.savingTaskEdit = false;
       this.showTaskEditModal = true;
     },
 
     closeTaskEditModal() {
       this.showTaskEditModal = false;
       this.editingTask = null;
+      this.taskEditShown = null;
     },
 
     async saveTaskEdit() {
-      if (!this.editingTask || !this.taskEditForm.title.trim()) return;
+      const editing = this.editingTask;
+      if (!editing || !this.taskEditForm.title.trim()) return;
       this.savingTaskEdit = true;
       this.taskEditError = '';
-      try {
-        // Only what changed: the rest may have moved on since this opened.
-        const payload = window.BizeEdits.changes(this.taskEditShown, this.taskEditForm);
-        if (!payload) { this.closeTaskEditModal(); return; }
-        const { task } = await CRMAPI.updateTask(this.editingTask.id, payload);
-        const idx = this.tasks.findIndex((t) => t.id === task.id);
-        if (idx !== -1) this.tasks[idx] = task;
-        this.closeTaskEditModal();
-      } catch (e) {
-        Object.assign(this.editingTask || {}, window.BizeEdits.now(e));
-        this.taskEditError = window.BizeEdits.refused(e, this.taskEditShown) || e.message || 'Failed to save task.';
-      } finally {
-        this.savingTaskEdit = false;
+      const out = await window.BizeEdits.save({
+        shown: this.taskEditShown, current: () => this.taskEditShown, on: this.$root,
+        name: this.taskEditForm.title, form: this.taskEditForm,
+        send: (changes) => CRMAPI.updateTask(editing.id, changes),
+      });
+      if (out.saved) {
+        const idx = this.tasks.findIndex((t) => t.id === editing.id);
+        if (idx !== -1) this.tasks[idx] = out.saved.task;
       }
+      Object.assign(editing, out.now);
+      if (out.late) return;
+      this.savingTaskEdit = false;
+      if (out.error) this.taskEditError = out.error; else this.closeTaskEditModal();
     },
 
     async deleteTask(task) {
