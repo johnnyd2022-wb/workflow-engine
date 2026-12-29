@@ -108,31 +108,35 @@ def test_an_old_open_customs_record_is_never_out_of_reach(visit, client, db):
     expect(history.last).to_contain_text("by Ana Smith: Moved to NZ")
 
 
-@pytest.mark.parametrize("when", ["opening the page", "asking for older records", "after closing one"])
-def test_an_older_server_never_lists_another_checks_records_here(visit, client, db, monkeypatch, when):
-    """Codex on !1091: during a rollback the server ignores the check asked for, so another's could be closed here."""
-    from flask import jsonify, request
+@pytest.fixture
+def roll_back(client, db, monkeypatch):  # noqa: F811
+    """Switches to the server from before checks loaded one at a time: it ignores what the page asks for."""
+    from flask import jsonify
 
-    from app.features.compliant.models import ComplianceRecord
     from app.features.compliant.service import ComplianceService
 
-    many_customs(client, db, 60, control="record-retention")
-    _customs(client, status="open", title="Offshore backup")
-    other = db.get(ComplianceRecord, UUID(_customs(client, status="open", title="Dispatch")))
-    other.control_id = "movement-evidence"
-    db.commit()
-    new = client.application.view_functions["compliant.compliant_api.list_records"]
-
-    def answer():
-        if "control" not in request.args:
-            return new()
+    def old():
         service = ComplianceService(db)
         records = service.serialised_records(service.records(client.org_id, "customs-alcohol"))
         return jsonify({"records": records[:200], "total_count": len(records)})
 
-    def roll_back():
-        monkeypatch.setitem(client.application.view_functions, "compliant.compliant_api.list_records", answer)
+    return lambda: monkeypatch.setitem(client.application.view_functions, "compliant.compliant_api.list_records", old)
 
+
+def _open_dispatch(client, db):  # noqa: F811
+    from app.features.compliant.models import ComplianceRecord
+
+    other = db.get(ComplianceRecord, UUID(_customs(client, status="open", title="Dispatch")))
+    other.control_id = "movement-evidence"
+    db.commit()
+
+
+@pytest.mark.parametrize("when", ["opening the page", "asking for older records", "after closing one"])
+def test_an_older_server_never_lists_another_checks_records_here(visit, client, db, roll_back, when):  # noqa: F811
+    """Codex on !1091: during a rollback the server ignores the check asked for, so another's could be closed here."""
+    many_customs(client, db, 60, control="record-retention")
+    _customs(client, status="open", title="Offshore backup")
+    _open_dispatch(client, db)
     if when == "opening the page":
         roll_back()
     page = visit(CUSTOMS_PAGE)
@@ -150,6 +154,23 @@ def test_an_older_server_never_lists_another_checks_records_here(visit, client, 
     expect(page.get_by_text("biz-e is being updated")).to_be_visible()
     expect(page.get_by_text("Dispatch")).to_have_count(0)
     expect(offshore).to_have_count(1)
+    if when != "asking for older records":  # that page was loaded whole, so its own counts still stand
+        expect(page.locator(".customs-rec-facts")).not_to_contain_text("Records")
+
+
+def test_the_list_of_checks_does_not_call_an_unknown_count_none(visit, client, db, roll_back):  # noqa: F811
+    """Codex on !1091: with an older server's answer it said 0 records for checks that had some."""
+    _customs(client, title="Backup")
+    _open_dispatch(client, db)
+    roll_back()
+    page = visit("/compliant/nz-alcohol/customs/records")
+    expect(page.get_by_text("biz-e is being updated")).to_be_visible()
+    expect(page.locator("[data-records-summary]")).to_contain_text("checks have current proof")
+    expect(page.locator("[data-records-summary]")).not_to_contain_text("kept")
+    checks = page.locator("[data-records-checks]")
+    expect(checks.locator("[data-control-id='record-retention']")).to_be_visible()
+    for wrong in ("0 records", "Automatic", "Nothing recorded yet", "Latest:"):
+        expect(checks).not_to_contain_text(wrong)
 
 
 def test_a_reported_wine_problem(visit, client):
