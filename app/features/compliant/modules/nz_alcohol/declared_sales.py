@@ -41,6 +41,7 @@ from app.features.compliant.product_profiles import as_uuid
 REDUCED = "sale_reduced"
 CUT = "cut:"
 _ZERO = Decimal("0")
+_UNLICENSED = "no licence that day"
 
 
 def _text(value: Decimal) -> str:
@@ -89,7 +90,7 @@ class _Sold:
     record: str | None
     lot: UUID
     units: Decimal
-    licence: UUID | None  # the one they left; None when any entry's units can cover them
+    licence: UUID | str | None  # the one they left; None when any entry's units can cover them
     last: tuple  # what is covered last, so that what is left is what was recorded since
     left: Decimal = _ZERO
 
@@ -295,6 +296,9 @@ class DeclaredSales:
         for r, licence in self.paid.open_sales(days):
             self._licence[r.record] = self.paid.left_under(licence, r)
             self._since.add(r.record)
+        # Sold on a day no licence covered the place: on no licence's entry, though one lodged as one site can have it.
+        self._uncovered = {r.record for r in self.paid.uncovered_sales(days)}
+        self._since |= self._uncovered
 
     def _sold_now(self, sale: tuple, its: list[_Fact]) -> list[_Sold]:
         lots, records = defaultdict(list), {fact.row.get("record") for fact in its}
@@ -314,7 +318,8 @@ class DeclaredSales:
             record, lot = f"sale:{a.id}", a.inventory_item_id
             if None in lots or lot in lots or record in self._licence.keys() | self._since:
                 last = (1, record not in records, record in self._since)
-                sold.append(_Sold(record, lot, Decimal(a.quantity), self._licence.get(record, licence(lot)), last))
+                its_own = _UNLICENSED if record in self._uncovered and lot not in lots else licence(lot)
+                sold.append(_Sold(record, lot, Decimal(a.quantity), self._licence.get(record, its_own), last))
         return sorted(sold, key=lambda x: x.last)
 
     # --- one against the other -----------------------------------------------------------------------

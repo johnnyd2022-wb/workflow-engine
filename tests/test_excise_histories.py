@@ -3,7 +3,7 @@
 Each history is made from a seed: sales are made, changed, voided and given another date, stock goes to tastings and a shop, several sites are switched
 on and off, licences are registered, and entries are lodged in between. Then everything still open is lodged. For each
 sale, what the entries charged for or named as duty paid, less what they listed as a possible credit, must be what was
-sold in the end. A failure prints the history: ``EXCISE_HISTORIES=500`` tries that many.
+sold in the end. When the licences leave days uncovered, what was sold on those must be warned about instead. A failure prints the history: ``EXCISE_HISTORIES=500`` tries that many.
 """
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
@@ -11,7 +11,7 @@ import copy
 import os
 import random
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
@@ -59,7 +59,8 @@ def in_the_room(sale):
 
 
 class History:
-    def __init__(self, switch, seed):
+    def __init__(self, switch, seed, gaps=False):
+        self.gaps = gaps
         self.switch, self.db, self.org_id = switch, switch.db, switch.org_id
         self.rng, self.told = random.Random(seed), []
         switch.several()
@@ -70,7 +71,7 @@ class History:
         self.db.commit()
         self.lots.append(switch.second_lot(self.bond, "ROOM", self.room))
         switch.several(False)
-        self.sales, self.several, self.licensed = [], False, False
+        self.sales, self.several, self.licensed, self.uncovered = [], False, False, []
         self.tasted = {}
         self.shop, self.in_shop = switch.second_site("Shop"), {}
         if self.rng.random() < 0.5:
@@ -91,6 +92,7 @@ class History:
     def step(self):
         steps = [self.sell, self.sell, self.taste, self.lodge, self.lodge, self.lodge, self.switch_sites]
         steps += [self.resize, self.resize, self.split, self.redate] if self.sales else []
+        steps += [self.fill_a_gap] if self.uncovered else []
         steps += [self.send_home] if self.several and self.licensed else []
         self.rng.choice(steps)()
 
@@ -118,6 +120,8 @@ class History:
     def send_home(self):
         """Bottles go to the shop as a removal, for good. Selling them there is not another one."""
         lot, units, day = self.rng.choice((0, 1)), self.rng.randint(2, 6), self.day()
+        if not DutyPaid(self.db, self.org_id).place(self.lots[lot].site_id, self.lots[lot].location_id, day):
+            return  # only a licence can send it
         sent = dispatch(self.switch, self.lots[lot], self.shop, HOME_CONSUMPTION, str(units), day.isoformat())
         self.tasted[f"site_transfer:{sent.id}"] = units
         arrived, sold = receive(self.switch, sent, day.isoformat()), self.rng.randint(1, units)
@@ -182,16 +186,39 @@ class History:
             self.register()
 
     def register(self):
-        if not self.licensed:
+        if self.gaps and not self.licensed:
+            self.licensed = True
+            for site, kind in ((self.switch.main, "lma"), (self.bond, "oss")):
+                since = self.rng.choice(("2026-01-01", "2026-07-15", "2026-08-01", "2026-09-10"))
+                until = self.rng.choice((None, None, "2026-09-20", "2026-10-15"))
+                self.license(site, kind, since, until)
+                self.uncovered += [(site, kind, "2026-01-01", _day_before(since))] if since > "2026-01-01" else []
+                self.uncovered += [(site, kind, _day_after(until), None)] if until else []
+        elif not self.licensed:
             self.licensed = True
             self.switch.licence("CCA-1", self.switch.main)
             self.switch.cover(self.bond, self.room, self.switch.licence("CCA-2", self.bond, kind="oss"))
             self.tell("register CCA-1 at main and CCA-2 at bond")
 
+    def license(self, site, kind, since, until):
+        self.numbered = getattr(self, "numbered", 0) + 1
+        licence = self.switch.licence(f"CCA-{self.numbered}", site, since=since, until=until, kind=kind)
+        if site is self.bond:
+            self.switch.cover(site, self.room, licence, since, until)
+        self.tell(
+            f"register CCA-{self.numbered} at", "main" if site is self.switch.main else "bond", since, "to", until
+        )
+
+    def fill_a_gap(self):
+        """The licence that was held for the missing days turns up."""
+        self.license(*self.uncovered.pop(self.rng.randrange(len(self.uncovered))))
+
     def open_entries(self, today):
         paid, found = DutyPaid(self.db, self.org_id), []
         for month in MONTHS:
             for start, end, licence, entry in excise.entry_periods(self.db, self.org_id, month, "monthly", paid):
+                if self.several and licence is None:
+                    continue  # days no licence covers: nobody's to lodge
                 if entry is None and end <= today and (start, licence) not in found:
                     found.append((start, licence))
         return found
@@ -264,7 +291,9 @@ class History:
         found += carried.values()
         # And what the summary lists because no entry can show it.
         left = excise.not_on_an_entry(self.db, self.org_id, "monthly", date(2026, 12, 1), paid)
-        found += [(row, "to check" if row["still"] == "to_check" else "late") for row in left]
+        found += [
+            (row, "to check" if row["still"] == "to_check" else "late") for row in left if row["still"] != "no_licence"
+        ]
         records = [row["record"] for row, what in found if what != "credit"]
         assert len(records) == len(set(records)), "\n".join(["a sale waits twice", *self.told])
         return found
@@ -288,25 +317,41 @@ class History:
         return declared, credited, charged
 
     def compare(self, declared, credited, charged):
+        warned = defaultdict(Decimal)
+        for row in DutyPaid(self.db, self.org_id).on_no_entry(date.min, date.max):
+            warned[row["reference"]] += Decimal(row["quantity"])
         wrong, sales = [], [s for s in self.sales if not in_the_room(s) or self.register_counts()]
         for sale in sales:
             name, key = sale["invoice"].invoice_number, sale["invoice"].xero_invoice_id
-            over = declared[key] - sale["units"]
-            if not over <= credited[key] <= declared[key] - min(sale["was"]) or over < 0:
-                wrong.append(f"{name}: sold {sale['units']}, declared {declared[key]}, credit {credited[key]}")
+            over = declared[key] + warned[name] - sale["units"]
+            # A cut is only listed while the licence it was declared under, or one after it, still lodges entries.
+            listed = over if not self.gaps else 0
+            if not listed <= credited[key] <= max(declared[key] + warned[name] - min(sale["was"]), 0) or over < 0:
+                wrong.append(
+                    f"{name}: sold {sale['units']}, declared {declared[key]}, credit {credited[key]}, warned {warned[name]}"
+                )
         for record, units in self.tasted.items():
             if (declared[record], credited[record]) != (units, 0):
                 wrong.append(f"{record}: {units} taken, declared {declared[record]}, credit {credited[record]}")
         wrong += [f"{name}: sold at the shop and declared again" for key, name in self.in_shop.items() if declared[key]]
-        sold = sum(s["units"] for s in sales) + sum(self.tasted.values())
+        sold = sum(s["units"] - warned[s["invoice"].invoice_number] for s in sales) + sum(self.tasted.values())
         if charged < sold:
             wrong.append(f"charged for {charged} of {sold} bottles")
         assert not wrong, "\n".join(["", *wrong, "", *self.told])
 
 
+def _day_before(day):
+    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+
+
+def _day_after(day):
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+
+@pytest.mark.parametrize("gaps", [False, True], ids=["licensed", "gaps"])
 @pytest.mark.parametrize("seed", range(HISTORIES))
-def test_every_sale_is_declared_exactly_once(switch, seed):
-    history = History(switch, seed)
+def test_every_sale_is_declared_exactly_once_or_warned_about(switch, seed, gaps):
+    history = History(switch, seed, gaps)
     for step in range(12):
         history.step()
         history.note_what_counts()

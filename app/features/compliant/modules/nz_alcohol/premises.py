@@ -48,6 +48,14 @@ def _body(data, allowed):
         raise ValueError("Unexpected premises fields")
 
 
+def lock_register(db, org_id):
+    """One change to the register, or one entry being lodged, at a time. An entry lodged meanwhile either has what this
+    adds, or is recorded before it: that is how a later entry knows to carry what it changes (``excise.Places``)."""
+    from app.features.compliant.modules.nz_alcohol import late_removals
+
+    late_removals.lock(db, org_id)
+
+
 def add_licence(db, org_id, data):
     _body(data, {"number", "name", "kind", "legal_entity_reference", "valid_from", "valid_until", "evidence_reference"})
     kind = data.get("kind")
@@ -55,6 +63,7 @@ def add_licence(db, org_id, data):
         raise ValueError("Choose a valid Customs licence type")
     start, end = _dates(data)
     number = _text(data, "number", 100).upper()
+    lock_register(db, org_id)
     if db.query(CustomsLicence.id).filter(CustomsLicence.org_id == org_id, CustomsLicence.number == number).first():
         raise ValueError("That licence is already registered")
     licence = CustomsLicence(
@@ -75,6 +84,7 @@ def add_licence(db, org_id, data):
 def add_coverage(db, org_id, data):
     _body(data, {"licence_id", "site_id", "location_id", "valid_from", "valid_until", "evidence_reference"})
     site_id, licence_id = _id(data.get("site_id")), _id(data.get("licence_id"))
+    lock_register(db, org_id)
     # Serialize all area assignments at this site, including its unnamed main area.
     site = db.query(Site).filter(Site.org_id == org_id, Site.id == site_id).with_for_update().one_or_none()
     if site is None or not site.is_active:

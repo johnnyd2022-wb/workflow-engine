@@ -89,7 +89,8 @@ operations:
             description: >-
               Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no
               entry left to lodge can show, for example because the CCA licence they left has ended. In no total.
-              `licence` is that licence's number and `belongs_to_label` the period each belongs to.
+              `licence` is that licence's number and `belongs_to_label` the period each belongs to. With
+              `still: no_licence`, no CCA licence covered it the day it left (see `draft.on_no_entry`).
             items: {type: object, additionalProperties: true}
           remissions: {type: array, items: {type: object, additionalProperties: true}}
           year:
@@ -311,6 +312,26 @@ operations:
                     credited: {type: string}
                     went_out: {type: [string, "null"]}
                     reason: {type: [string, "null"]}
+              on_no_entry:
+                type: array
+                description: >-
+                  Sales and other removals on no licence's entry, because no CCA licence covered the stock's place that
+                  day although one does at other times. They are in no total: a person has to say which licence answers
+                  for them. `duty` is what each would owe, or null with the `reason` it can't be worked out. An entry
+                  still to lodge lists earlier ones too. With several licences, each licence's entry lists them.
+                items:
+                  type: object
+                  properties:
+                    record: {type: string}
+                    kind: {type: string, enum: [sale, moved_out, contract_dispatch]}
+                    reference: {type: string}
+                    date: {type: string}
+                    product: {type: string}
+                    quantity: {type: string}
+                    unit: {type: string}
+                    site: {type: [string, "null"]}
+                    duty: {type: [string, "null"]}
+                    reason: {type: [string, "null"]}
               not_alcohol:
                 type: array
                 description: >-
@@ -351,6 +372,7 @@ operations:
         - {path: "draft.duty_paid[].credit.reference", origin: xero}
         - {path: "draft.cca_transfers[].reference", origin: xero}
         - {path: "draft.credited_waiting[].reference", origin: xero}
+        - {path: "draft.on_no_entry[].reference", origin: xero}
         - {path: "draft.not_alcohol[].removals[].reference", origin: xero}
       concepts: [compliance.excise_periods, compliance.cca_movements]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_position]

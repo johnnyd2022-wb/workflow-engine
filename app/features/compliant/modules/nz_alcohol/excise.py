@@ -54,6 +54,7 @@ This is a draft to check before lodging, not tax advice.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -65,6 +66,7 @@ from sqlalchemy.orm import Session
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.organisation import Organisation
+from app.core.db.models.site import Site
 from app.core.db.models.stock_location import StockLocation, StockTransfer
 from app.core.utils.unit_conversion import is_count_unit, normalize_unit
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
@@ -229,19 +231,40 @@ def cca_licences(session: Session, org_id: UUID, start: date, end: date) -> list
 
 
 class Places:
-    """premises.licence_for_area, remembered per (site, area, day) for one draft."""
+    """``premises.licence_for_area`` for one draft: the register is read once, however many days are asked about."""
 
     def __init__(self, session: Session, org_id: UUID):
-        self.session, self.org_id, self.seen = session, org_id, {}
+        self.session, self.org_id = session, org_id
 
     def __call__(self, site_id, location_id, on: date):
-        from app.features.compliant.modules.nz_alcohol.premises import licence_for_area
+        for coverage, licence in self._coverage.get((site_id, location_id), []):
+            if self._covers(coverage, licence, on):
+                return licence.id
+        return None
 
-        key = (site_id, location_id, on)
-        if key not in self.seen:
-            licence = licence_for_area(self.session, self.org_id, site_id, location_id, on) if site_id else None
-            self.seen[key] = licence.id if licence is not None else None
-        return self.seen[key]
+    @staticmethod
+    def _covers(coverage, licence, on: date) -> bool:
+        return all(row.valid_from <= on and (row.valid_until or on) >= on for row in (coverage, licence))
+
+    @cached_property
+    def _coverage(self) -> dict[tuple, list[tuple]]:
+        """``{(site, area): [(coverage, licence)]}``, every place a licence has ever covered."""
+        from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
+
+        rows = (
+            self.session.query(CustomsCoverage, CustomsLicence)
+            .join(
+                CustomsLicence,
+                (CustomsLicence.id == CustomsCoverage.licence_id) & (CustomsLicence.org_id == CustomsCoverage.org_id),
+            )
+            .filter(CustomsCoverage.org_id == self.org_id)
+            .order_by(CustomsCoverage.valid_from, CustomsCoverage.id)
+            .all()
+        )
+        found = defaultdict(list)
+        for coverage, licence in rows:
+            found[(coverage.site_id, coverage.location_id)].append((coverage, licence))
+        return dict(found)
 
     @cached_property
     def moves(self) -> dict:
@@ -264,17 +287,33 @@ class Places:
         if removal.kind == "tasting":
             # A tasting's frozen record names the CCA it left.
             return as_uuid(((removal.frozen_basis or {}).get("source_cca") or {}).get("id"))
+        return self(*self.left(removal, moves), removal.occurred_on)
+
+    def left(self, removal: Removal, moves: dict | None = None) -> tuple:
+        """``(site, area)`` a removal left, or came back to."""
         moves = self.moves if moves is None else moves
         received_at = removal.received_at if removal.kind == "returned" else None
         if received_at is not None:
             # A customer return belongs to the licence covering where it was received (GL-P01b).
-            return self(received_at["site_id"], received_at["location_id"], removal.occurred_on)
+            return received_at["site_id"], received_at["location_id"]
         if removal.kind in ("moved_out", "returned") and removal.item.id in moves:
             move = moves[removal.item.id]
             # Out of the licensed area: the place it left. Back in: the place it arrived.
-            place = move.from_location_id if removal.kind == "moved_out" else move.to_location_id
-            return self(removal.item.site_id, place, removal.occurred_on)
-        return self(removal.item.site_id, removal.item.location_id, removal.occurred_on)
+            return removal.item.site_id, move.from_location_id if removal.kind == "moved_out" else move.to_location_id
+        return removal.item.site_id, removal.item.location_id
+
+    def licensed_since(self, removal: Removal, lodged_at: datetime | None) -> bool:
+        """Whether the area it left was only registered for that day after an entry was lodged."""
+        if removal.kind == "tasting" or lodged_at is None:
+            return False
+        return any(
+            coverage.created_at > lodged_at and self._covers(coverage, licence, removal.occurred_on)
+            for coverage, licence in self._coverage.get(self.left(removal), [])
+        )
+
+    def never_licensed(self, removal: Removal) -> bool:
+        """Whether no licence has ever covered the place it left: stock there had its duty paid on the way in."""
+        return self.left(removal) not in self._coverage
 
     @cached_property
     def _first_site(self) -> set:
@@ -285,14 +324,7 @@ class Places:
         return {None, *(site_id for (site_id,) in main)}
 
     @cached_property
-    def _covered(self) -> set:
-        from app.features.compliant.models.customs_premises import CustomsCoverage
-
-        rows = self.session.query(CustomsCoverage.site_id, CustomsCoverage.location_id)
-        return set(rows.filter(CustomsCoverage.org_id == self.org_id).tuples())
-
-    @cached_property
-    def _sent_out(self) -> set:
+    def sent_out(self) -> set:
         """The lots stock became when it was moved out of the licensed area: its duty was due then."""
         moved = self.session.query(StockTransfer.to_item_id)
         moved = moved.filter(StockTransfer.org_id == self.org_id, StockTransfer.direction == "out")
@@ -338,7 +370,7 @@ class Places:
     def registered(self, removal: Removal) -> bool:
         """Whether a licence covered the place it left that day, whatever the area's own flag says. Not stock that was
         moved there as a removal."""
-        if removal.kind == "tasting" or removal.item.id in self._sent_out:
+        if removal.kind == "tasting" or removal.item.id in self.sent_out:
             return False
         return self.of(removal) is not None
 
@@ -352,7 +384,7 @@ class Places:
         site, place = removal.item.site_id, removal.item.location_id
         if removal.received_at is not None:
             site, place = removal.received_at["site_id"], removal.received_at["location_id"]
-        return site in self._first_site or (site, place) in self._covered
+        return site in self._first_site or (site, place) in self._coverage
 
 
 def _for_home_consumption(decision) -> bool:
@@ -1494,6 +1526,15 @@ def settings_for(profile) -> dict:
     return {"frequency": frequency, "tracking_from": tracking_from, "reminders_from": reminders_from}
 
 
+def tracked_from(session: Session, org_id: UUID) -> date:
+    """The day this organisation's entries are kept in biz-e from ("Remind me from"), or the first there could be."""
+    from app.features.compliant.models import ComplianceProfile
+
+    profile = session.query(ComplianceProfile).filter(ComplianceProfile.org_id == org_id).one_or_none()
+    since = settings_for(profile)["reminders_from"]
+    return date.fromisoformat(since) if since else date(1900, 1, 1)
+
+
 def _licence_dict(licence) -> dict:
     return {"id": str(licence.id), "number": licence.number, "name": licence.name, "kind": licence.kind}
 
@@ -1533,27 +1574,30 @@ def _is_nil(entry: dict) -> bool:
 def not_on_an_entry(session: Session, org_id: UUID, frequency: str, today: date, paid) -> list[dict]:
     """Everything still to charge or to check, for the whole business, less what the entries people can open show. So
     nothing is known here and seen nowhere, whichever entries a licence happens to have. An entry shows what belongs
-    to a period before its own (``unsettled``): what no entry still to lodge comes after is left."""
+    to a period before its own (``unsettled``), and what left with no licence by its end: what no entry still to lodge
+    comes after is left."""
     waiting, licences = [], paid.licences or [None]
     for licence_id in licences:
         late = unsettled(session, org_id, date.max, licence_id, paid)
         waiting += [(licence_id, row, "to_charge") for row in late.owed]
         waiting += [(licence_id, row, "to_check") for row in late.to_check]
-    if not waiting:
+    unlicensed = paid.on_no_entry(paid.tracked_from, today + timedelta(days=1))
+    if not waiting and not unlicensed:
         return []
     last: dict[UUID | None, date] = {}
-    oldest = date.fromisoformat(min(row["belongs_to"] for _licence, row, _still in waiting))
+    first = [*(row["belongs_to"] for _licence, row, _still in waiting), *(row["date"] for row in unlicensed)]
+    oldest = date.fromisoformat(min(first))
     window, closing = period_for(today, frequency)[0], closing_periods(session, org_id, frequency, paid)
-    to_lodge = [(start, licence) for start, _end, licence in closing if start <= today]
+    to_lodge = [(start, end, licence) for start, end, licence in closing if start <= today]
     while True:
-        for start, _end, licence_id, entry in entry_periods(session, org_id, window, frequency, paid):
+        for start, end, licence_id, entry in entry_periods(session, org_id, window, frequency, paid):
             # With no licence registered there is only a draft that says to: it shows nothing.
             if entry is None and start <= today and licence_id in paid.licences:
-                to_lodge.append((start, licence_id))
+                to_lodge.append((start, end, licence_id))
         if window <= oldest:
             break
         window = previous_period(window, frequency)[0]
-    for start, licence_id in to_lodge:
+    for start, _end, licence_id in to_lodge:
         last[licence_id] = max(start, last.get(licence_id, start))
     numbers = {licence.id: licence.number for licence in paid.register}
     left = [
@@ -1561,6 +1605,8 @@ def not_on_an_entry(session: Session, org_id: UUID, frequency: str, today: date,
         for licence_id, row, still in waiting
         if licence_id not in last or row["belongs_to"] >= last[licence_id].isoformat()
     ]
+    shown = max((end for _start, end, _licence in to_lodge), default=date.min).isoformat()
+    left += [{**row, "still": "no_licence", "licence": None} for row in unlicensed if row["date"] >= shown]
     return sorted(left, key=lambda row: (row["date"], row["reference"], row["record"] or ""))
 
 
@@ -1786,6 +1832,68 @@ def credited_waiting(session: Session, org_id: UUID, start: date, end: date) -> 
     return out
 
 
+def on_no_entry(session: Session, org_id: UUID, since: date, paid) -> list[dict]:
+    """What left from ``since`` on from a place a CCA licence covers at other times but not that day, so it is on no
+    licence's entry (EXCISE-SALE-BEFORE-LICENCE). Each row has the ``duty`` it would owe, or why that isn't known. Only
+    ever a warning: which licence should answer for it, or whether its duty was paid another way, a person has to say.
+
+    Not listed: stock from a place never licensed, or sent there as a removal, whose duty was paid then; days lodged as
+    one site, whose late sales the next entry carries; and what owes nothing. A business that works as one site again
+    has the rest on its own entries, all but the days lodged by licence."""
+    profiles = ProductProfiles(session, org_id)
+    found = [r for r in uncovered(session, org_id, since, date.max, paid) if not _left_out(session, r, profiles)]
+    if not found:
+        return []
+    sites = {s.id: s.name for s in session.query(Site).filter(Site.org_id == org_id)}
+    rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
+    out = []
+    for removal in found:
+        # Less what an entry declared when the sale had another date.
+        units = paid.sales.left.get(removal.record, removal.quantity)
+        if units <= 0:
+            continue
+        row = _late_row(session, removal if units == removal.quantity else less(removal, units), profiles, rates)
+        out.append(
+            {
+                "record": row["record"],
+                "kind": row["kind"],
+                "reference": row["reference"],
+                "date": row["date"],
+                "product": row["product"],
+                "quantity": row["quantity"],
+                "unit": removal.item.unit,
+                "site": sites.get(removal.item.site_id),
+                "duty": row.get("duty"),
+                "reason": row.get("reason"),
+            }
+        )
+    return sorted(out, key=lambda row: (row["date"], row["reference"], row["product"], row["record"] or ""))
+
+
+def uncovered(session: Session, org_id: UUID, since: date, until: date, paid) -> list[Removal]:
+    """What left in [since, until) from a place a CCA licence covers at other times but not that day. ``on_no_entry``
+    says what isn't here."""
+    if not paid.register or (paid.licences == [None] and not paid.switched):
+        return []
+    # As one site an area's own flag counts too: what an entry has, or will have, by that needs no warning.
+    whole = [(e.period_start, e.period_end) for e in paid.entries if e.licence_id is None]
+    flagged = {r.record for r in _removals(session, org_id, since, until)} if whole or paid.licences == [None] else ()
+    found = [
+        r
+        for r in _removals(session, org_id, since, until, licensed_only=False)
+        if r.kind in ("sale", "moved_out", "contract_dispatch")
+        and paid.place.of(r) is None
+        and not paid.place.never_licensed(r)
+        and not (r.record in flagged and _by_the_flag(paid, whole, r.occurred_on))
+    ]
+    return [r for r in found if r.item.id not in paid.place.sent_out and not paid.place.already_left(r)]
+
+
+def _by_the_flag(paid, whole: list[tuple[date, date]], day: date) -> bool:
+    """Whether a day is on an entry for the whole business: one already lodged, or the next, back at one site."""
+    return any(first <= day <= last for first, last in whole) or (paid.licences == [None] and not paid.by_licence(day))
+
+
 def _no_duty_reason(profile: AlcoholProductProfile | None) -> str | None:
     """Why a product can't be said to owe duty before its batch is known: excise doesn't know it as alcohol, or its
     own strength is under the dutiable minimum and no tariff item was typed for it."""
@@ -1813,7 +1921,7 @@ def draft(
     from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
 
     paid = paid or DutyPaid(session, org_id)
-    several = per_cca(session, org_id)
+    several = by_licence = per_cca(session, org_id)
     day, chosen, ccas = start, None, []
     if several:
         for lic, periods in _licence_periods_within(session, org_id, day, frequency, paid):
@@ -1849,7 +1957,12 @@ def draft(
         "cca": None,
         "ccas": [{**_licence_dict(lic), "lodged": period[2] is not None} for lic, period in ccas],
         "credited_waiting": credited_waiting(session, org_id, start, end),
+        "on_no_entry": [],
     }
+    if by_licence or paid.switched:
+        # A lodged entry names those of its own days; one still to lodge, earlier ones too, so none is forgotten.
+        since = start if lodged is not None else min(start, paid.tracked_from)
+        base["on_no_entry"] = paid.on_no_entry(since, end)
     if several:
         if chosen is None and lodged is None:
             # Nothing to lodge against, and no ground for a nil return either.
@@ -1902,6 +2015,7 @@ def draft(
             "whole_business": several and lodged.licence_id is None,
             # Those still waiting now; the snapshot keeps the ones it was lodged without.
             "credited_waiting": base["credited_waiting"],
+            "on_no_entry": base["on_no_entry"],
         }
 
     elsewhere = late_removals.belonging_to(start, declared_facts(paid, licence_id))
@@ -2224,6 +2338,7 @@ def lodged_periods(session: Session, org_id: UUID, licence_id: UUID | None, paid
                 (r.recorded_at is not None and cutoff is not None and r.recorded_at > cutoff)
                 or r.record in listed
                 or r.record in redated
+                or (licence_id and paid.place.licensed_since(r, cutoff))
             )
         ]
         out.append(LodgedPeriod(entry, found, late))
@@ -2260,8 +2375,10 @@ def _named_rows(entry: ExciseLodgement) -> list[dict]:
 def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -> _Late:
     """What every period this licence has lodged leaves for a later entry. ``DutyPaid.late`` keeps it for one read.
 
-    Owed are removals recorded since; sales given a date in the period since; those an entry was lodged without because their product was marked "Not alcohol"
-    or too weak to be dutiable, once that no longer holds; and those lodged as duty paid that turn out not to be."""
+    Owed are removals recorded since; sales given a date in the period since; those an entry was lodged without because
+    their product was marked "Not alcohol" or too weak to be dutiable, once that no longer holds; those whose place was
+    only put under the licence since, so it was on no entry (``on_no_entry``); and those lodged as duty paid that turn
+    out not to be."""
     from app.features.compliant.modules.nz_alcohol import late_removals
 
     periods, sales = paid.lodged(licence_id), paid.sales
@@ -2459,6 +2576,8 @@ def lodge(
     }
     if current["credited_waiting"]:
         snapshot["credited_waiting"] = current["credited_waiting"]
+    if current["on_no_entry"]:
+        snapshot["on_no_entry"] = current["on_no_entry"]
     if current["not_alcohol"]:
         snapshot["not_alcohol"] = current["not_alcohol"]
     if current["left_out"]:
@@ -2883,6 +3002,12 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         more = (
             f" {unanswered} credited sale{' isn' if unanswered == 1 else 's aren'}'t in it: "
             f"say whether the goods went out first.{more}"
+        )
+    missing = len(current["on_no_entry"])
+    if missing:
+        more = (
+            f" {missing} removal{' is' if missing == 1 else 's are'} on no entry, because no CCA licence covered the "
+            f"stock that day: see what to do before you lodge.{more}"
         )
     return {
         "id": f"excise-lodgement-{current['period_start']}" + (f"-{cca['id']}" if cca else ""),
