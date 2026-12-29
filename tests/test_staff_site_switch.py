@@ -57,3 +57,44 @@ def test_the_role_editor_is_told_whether_it_can_be_given(org, db, request):  # n
     made = _role(admin, site_access_mode="selected", site_ids=[str(shed.id)])
     person, _email = _person(admin, made["value"])
     assert person
+
+
+def _choice(admin, value):
+    return next(r for r in admin.get("/org/users").get_json()["roles"] if r["value"] == value)
+
+
+def test_a_role_that_changed_since_it_was_picked_is_not_given(org, db, switched_on):  # noqa: F811
+    """The same role id, now with another site, then with every site: neither an invitation nor a change goes through."""
+    o, admin = org
+    shed, bond = _sites(db, o.id)
+    made = _role(admin, site_access_mode="selected", site_ids=[str(shed.id)])
+    other = _role(admin, name="Somebody's role now", site_access_mode="selected", site_ids=[str(shed.id)])
+    person, _email = _person(admin, other["value"])
+    person_id = person["id"]
+    picked = _choice(admin, made["value"])["access_mark"]
+    seen = {"permissions": made["permissions"], "site_access_mode": "selected", "site_ids": [str(shed.id)]}
+    for wider in (
+        {"site_access_mode": "selected", "site_ids": [str(shed.id), str(bond.id)]},
+        {"site_access_mode": "all", "site_ids": []},
+    ):
+        body = {"permissions": made["permissions"], **wider, "seen": seen}
+        assert admin.patch(f"/org/roles/{made['id']}", json=body).status_code == 200
+        seen = {"permissions": made["permissions"], **wider}
+        invite = admin.post(
+            "/org/users", json={"email": "late@example.com", "role": made["value"], "role_mark": picked}
+        )
+        change = admin.patch(f"/org/users/{person_id}", json={"role": made["value"], "role_mark": picked})
+        for resp in (invite, change):
+            assert (resp.status_code, resp.get_json()["code"]) == (409, "chosen_role_changed")
+    now = _choice(admin, made["value"])["access_mark"]
+    assert now != picked
+    assert admin.patch(f"/org/users/{person_id}", json={"role": made["value"], "role_mark": now}).status_code == 200
+
+
+def test_renaming_a_role_does_not_spoil_the_choice(org, db, switched_on):  # noqa: F811
+    o, admin = org
+    shed, _bond = _sites(db, o.id)
+    made = _role(admin, site_access_mode="selected", site_ids=[str(shed.id)])
+    before = _choice(admin, made["value"])["access_mark"]
+    assert admin.patch(f"/org/roles/{made['id']}", json={"name": "Renamed"}).status_code == 200
+    assert _choice(admin, made["value"])["access_mark"] == before

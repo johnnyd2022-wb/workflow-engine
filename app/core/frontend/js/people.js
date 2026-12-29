@@ -123,6 +123,15 @@
       expiryField.hidden = !needsExpiry(roleSelect.value);
     }
 
+    // What a role could do when it was picked: the server refuses it if that has changed since (role_edits.py).
+    var pickedMark = null;
+    function roleMark(value) {
+      var r = state.roles.find(function (x) { return x.value === value; });
+      return (r && r.access_mark) || null;
+    }
+    function pickRole() { pickedMark = roleMark(roleSelect.value); syncRoleHint(); }
+    function chosenRoleChanged(err) { return Boolean(err && err.code === 'chosen_role_changed'); }
+
     // --- one person ------------------------------------------------------------------------
     function statusWords(p) {
       var words = STATUS_LABELS[p.status] || p.status;
@@ -292,6 +301,7 @@
 
     async function changeRole(p, sel) {
       var body = { role: sel.value };
+      if (roleMark(sel.value)) body.role_mark = roleMark(sel.value);
       if (needsExpiry(sel.value)) {
         var until = await askExpiry(p, 'Make auditor');
         if (!until) { sel.value = p.role; return; }
@@ -348,6 +358,11 @@
           return true; // the row has been drawn again
         }
         say(err.message, false);
+        if (chosenRoleChanged(err.body)) {
+          // Drawn again with the roles as they are now, so giving this one is a fresh choice.
+          try { await refreshAfterRoleChange(await api('GET', '/org/roles')); return true; }
+          catch (_) { say(err.message + ' Reload the page first.', false); }
+        }
         return false;
       }
     }
@@ -391,13 +406,13 @@
       form.hidden = false;
       inviteResult.hidden = true;
       formError.hidden = true;
-      syncRoleHint();
+      pickRole();
       adding = window.BizeEdits.open({});
       dialog.showModal();
       setTimeout(function () { $(dialog, '#people-email').focus(); }, 0);
     }
 
-    roleSelect.addEventListener('change', syncRoleHint);
+    roleSelect.addEventListener('change', pickRole);
     $(root, '[data-people-add]').addEventListener('click', openAdd);
     $(root, '[data-people-retry]').addEventListener('click', load);
     $(dialog, '[data-people-cancel]').addEventListener('click', function () { dialog.close(); });
@@ -422,6 +437,7 @@
         last_name: (fd.get('last_name') || '').trim(),
         role: fd.get('role')
       };
+      if (pickedMark) body.role_mark = pickedMark;
       if (needsExpiry(body.role)) body.access_expires_at = fd.get('access_expires_at') || '';
       var emailControl = form.elements.email;
       var domain = body.email.split('@')[1] || '';
@@ -447,6 +463,15 @@
           showInvite(out.saved.user.email, out.saved.invite_url);
           say('Invite created for ' + out.saved.user.email + '.', true);
         }
+      } else if (chosenRoleChanged(out.answer)) {
+        var shown = adding;
+        try { await refreshAfterRoleChange(await api('GET', '/org/roles')); }
+        catch (_) { out.error += ' Reload the page first.'; }
+        if (out.late || adding !== shown || !dialog.open) return;
+        if (roleSelect.value) roleSelect.prepend(el('option', { value: '', text: 'Choose a role' }));
+        roleSelect.value = '';
+        pickRole();
+        formProblem(out.error);
       } else if (!out.late) {
         formProblem(out.error);
       }
@@ -541,7 +566,8 @@
       });
       function sync() { choices.hidden = mode.value !== 'selected'; }
       mode.onchange = sync; sync();
-      fs.append(mode, choices, el('p', { className: 'pp-hint', text: (rolesState.site_roles_assignable ? '' : 'A selected-sites role can be prepared now but not given to anyone yet. ') + 'No sites ticked means no access.' }));
+      var effect = el('p', { className: 'pp-hint', 'data-site-effect': '', role: 'status' });
+      fs.append(mode, choices, effect, el('p', { className: 'pp-hint', text: (rolesState.site_roles_assignable ? '' : 'A selected-sites role can be prepared now but not given to anyone yet. ') + 'No sites ticked means no access.' }));
       fs.scopeValue = function () { return { site_access_mode: mode.value, site_ids: mode.value === 'selected' ? ticked(choices) : [] }; };
       return fs;
     }
@@ -550,6 +576,23 @@
       return Object.assign({ permissions: ticked($(roleDialog, '[data-custom-role-perms] .pp-perms')) },
         $(roleDialog, '[data-custom-role-sites] fieldset').scopeValue());
     }
+
+    // A role limited to some sites uses only some of what is ticked. Say which before it is saved.
+    function sayWhatWorks() {
+      var effect = $(roleDialog, '[data-site-effect]');
+      if (!effect) return;
+      var access = accessBoxes();
+      var works = rolesState.permissions.filter(function (p) {
+        return access.permissions.indexOf(p.key) !== -1 && (rolesState.limited_permissions || []).indexOf(p.key) !== -1;
+      });
+      effect.hidden = access.site_access_mode !== 'selected' || !rolesState.limited_permissions;
+      if (effect.hidden) { effect.textContent = ''; return; }
+      effect.textContent = !works.length
+        ? 'Nothing ticked above works for a role limited to some sites. Its people could only open their own account.'
+        : 'Limited to some sites, this role can only: ' + works.map(function (p) { return p.description; }).join('; ') + '.'
+          + (works.length < access.permissions.length ? ' The other ticks are kept but don’t apply until it covers all sites.' : '');
+    }
+    roleForm.addEventListener('change', sayWhatWorks);
 
     function accessKey(access) {
       return JSON.stringify([access.permissions.slice().sort(), access.site_access_mode, access.site_ids.slice().sort()]);
@@ -560,6 +603,7 @@
       $(roleDialog, '[data-custom-role-sites]').replaceChildren(siteScopeFields(role));
       // Compare with the boxes as first drawn: one that can't be ticked is not the person's change.
       shownAccess = accessKey(accessBoxes());
+      sayWhatWorks();
     }
 
     function roleChanges() {
@@ -608,6 +652,7 @@
       } else {
         reseed();
         $(roleDialog, '[data-custom-role-sites]').replaceChildren(siteScopeFields({}));
+        sayWhatWorks();
       }
       roleDialog.showModal();
       setTimeout(function () { roleForm.name.focus(); }, 0);
@@ -655,7 +700,7 @@
       });
       if (out.saved) {
         if (!out.late) roleDialog.close();
-        showSaved(out.saved, role ? name + ' saved.' + (body.permissions ? ' Everyone with it has the new permissions.' : '') : name + ' created.');
+        showSaved(out.saved, role ? name + ' saved.' + (!body.permissions ? '' : body.site_access_mode === 'selected' ? ' Everyone with it is limited to its sites.' : ' Everyone with it has the new permissions.') : name + ' created.');
       } else if (role && (out.now || (out.answer && out.answer.code === 'role_access_changed'))) {
         roleChangedElsewhere(role, opened, out);
       } else if (!out.late) {

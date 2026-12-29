@@ -36,7 +36,13 @@ from app.core.security.people import (
     validate_new_password,
 )
 from app.core.security.permissions import requires_auth, requires_org_scope, requires_role
-from app.core.security.role_edits import check_person_edit, check_role_edit, role_access
+from app.core.security.role_edits import (
+    access_marks,
+    check_chosen_role,
+    check_person_edit,
+    check_role_edit,
+    role_access,
+)
 from app.core.security.staff_site_roles import (
     lock_role_administration,
     replace_site_config,
@@ -44,6 +50,7 @@ from app.core.security.staff_site_roles import (
     role_site_ids,
     validate_site_config,
 )
+from app.core.security.staff_site_scope import SELECTED_PERMISSIONS
 from app.core.utils.emit_event import emit_event
 from app.core.utils.log_action import log_action
 from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
@@ -174,7 +181,9 @@ def list_users():
     try:
         users = UserRepository(db).list_users_for_org(g.current_org_id, active_only=False)
         people = sorted((serialize_person(u) for u in users), key=lambda p: p["display_name"].lower())
-        return jsonify({"users": people, "roles": role_options(_custom_roles(db))}), 200
+        customs = _custom_roles(db)
+        marks = access_marks(db, g.current_org_id, customs)
+        return jsonify({"users": people, "roles": role_options(customs, marks)}), 200
     except Exception:
         logger.exception("Error listing users")
         return jsonify({"error": "Failed to list users"}), 500
@@ -209,6 +218,7 @@ def create_user():
     try:
         lock_role_administration(db, g.current_org_id)
         role, custom = parse_role_choice(data.role, _custom_roles(db))
+        check_chosen_role(db, g.current_org_id, custom, data.role_mark)
         expires = parse_access_expiry(data.access_expires_at, role)
         if password:
             validate_new_password(password)
@@ -248,6 +258,9 @@ def create_user():
             body["invite_url"] = _invite_url(token)
         return jsonify(body), 201
 
+    except InvalidInputError as exc:
+        db.rollback()
+        return exc.response()
     except PeopleError as e:
         db.rollback()
         return jsonify({"error": str(e)}), 400
@@ -305,6 +318,7 @@ def update_user(user_id: str):
         db.refresh(target, with_for_update={"key_share": True})  # biz-e staff change end dates without the role lock
         now = {"role": role_value(target), "access_expires_at": target.access_expires_at}
         check_person_edit(now, data, names, expires=expires)
+        check_chosen_role(db, g.current_org_id, custom, data.get("role_mark"))
 
         org_users = UserRepository(db).list_users_for_org(g.current_org_id)
         check_change(g.current_user, target, org_users, role=role, is_active=is_active)
@@ -470,6 +484,7 @@ def _roles_body(db) -> dict:
             for role in UserRole
         ],
         "permissions": permission_catalogue(),
+        "limited_permissions": sorted(SELECTED_PERMISSIONS),
         "site_roles_assignable": staff_site_roles.SELECTED_SITE_ROLES_ACTIVE,
         "sites": [
             {"id": str(s.id), "name": s.name, "is_active": s.is_active}
