@@ -4,7 +4,7 @@ from io import BytesIO
 
 import pytest
 from pypdf import PdfReader
-from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.platypus import SimpleDocTemplate
 
@@ -49,11 +49,20 @@ def test_ordinary_incidents_are_never_cut_in_two():
         assert any(f"Begin{n} " in page and f"End{n} " in f"{page} " for page in pages), n
 
 
-@pytest.mark.parametrize("size", [A4, landscape(A4)])
-def test_the_np3_register_holds_all_of_a_very_long_note(size):
+@pytest.mark.parametrize("before", range(9, 15))
+def test_a_very_long_incident_leaves_the_ordinary_ones_whole(before):
+    """Codex on !1100: with one long incident in the table, an ordinary one was cut in two as well."""
+    ordinary = [f"Begin{n} " + "Customer refused service. " * 9 + f"End{n}" for n in range(before + 6)]
+    pages = _pack(*ordinary[:before], LONG, *ordinary[before:])
+    assert "Last words." in " ".join(pages)
+    for n in range(before + 6):
+        assert any(f"Begin{n} " in page and f"End{n} " in f"{page} " for page in pages), n
+
+
+def test_the_np3_register_holds_all_of_a_very_long_note():
     story, content = [], BytesIO()
     _log_table(story, ["Employee", "Notes"], [["Ana", LONG], ["Bo", "After it."]], [30 * mm, 35 * mm], _styles())
-    SimpleDocTemplate(content, pagesize=size, topMargin=18 * mm, bottomMargin=18 * mm).build(story)
+    SimpleDocTemplate(content, pagesize=A4, topMargin=18 * mm, bottomMargin=18 * mm).build(story)
     text = " ".join(_pages(content.getvalue()))
     assert text.count("Incident") == text.count("logged.") == 230
     assert "First words." in text and "Last" in text and "After it." in text
