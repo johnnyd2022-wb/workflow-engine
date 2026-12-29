@@ -37,7 +37,9 @@ def _after_flush(session, _flush_context):
                 not obj.is_active
                 or access_expired(obj)
                 or obj.role == UserRole.AUDITOR
-                or not has_permission(obj, "hub.access")
+                # Asked only when the role changed: a new end date can't change what a role allows, and the staff
+                # admin site, which sets those, may not read it (app/admin_site/db_role.py).
+                or (_changed(obj, "role", "custom_role_id") and not has_permission(obj, "hub.access"))
             ):
                 users.add(obj.id)
         elif isinstance(obj, OrgRole) and obj in session.dirty and _changed(obj, "permissions"):
