@@ -220,14 +220,31 @@ test('a saved draft opens on the one of two identical lines that has that many l
   assert.equal(s.problem(), null);
 });
 
-test('a typed quantity whose line has gone from the invoice stays, as an amount that can be removed', async () => {
-  const { s, api } = editing({ ...SAVED, updated_at: 't2' }, { invoice: TWINS });
-  s.form.rows[1].quantity = '2';
-  api.getInvoice = async () => ({ invoice: { ...TWINS, line_items: [TWINS.line_items[0], TWINS.line_items[2]] } });
-  await s.save();
-  assert.deepEqual(s.form.rows.map((r) => [r.line_id, r.quantity]), [['a', '1'], ['f', ''], [undefined, '2']]);
-  assert.deepEqual([s.extraRows[0].counted, s.extraRows[0].product_mapping_id], [true, 'm1']);
-});
+// Codex on !1097: an invoice line can keep its id while what it sells changes. The person typed 2 Gin at $40.
+for (const [what, change, says] of [
+  ['another product', { product_mapping_id: 'm2', description: 'Rum', unit_amount: 60 }, '“Gin” changed on the invoice, so enter how many to credit again.'],
+  ['another price', { unit_amount: 60 }, '“Gin” changed on the invoice, so enter how many to credit again.'],
+  ['other words', { description: 'Gin, sample' }, '“Gin” changed on the invoice, so enter how many to credit again.'],
+  ['no GST', { tax_type: 'NONE' }, '“Gin” changed on the invoice, so enter how many to credit again.'],
+  ['nothing: it was removed', null, '“Gin” is no longer on the invoice, so it was taken out.'],
+]) {
+  test(`a quantity isn’t moved to an invoice line that is now ${what}`, async () => {
+    const { s, sent, api } = editing({ ...freightOnly, updated_at: 't2', reference: 'Theirs' }, { credit: freightOnly, invoice: TWINS });
+    s.form.rows[1].quantity = '2';
+    const [a, b, freight] = TWINS.line_items;
+    api.getInvoice = async () => ({ invoice: { ...TWINS, line_items: [a, ...(change ? [priced({ ...b, ...change })] : []), freight] } });
+    await s.save();
+    assert.equal(s.error, `Someone changed the reference while you had it open. Nothing was saved. ${says} Check the credit note, then save again, or cancel to keep theirs.`);
+    assert.deepEqual(s.form.rows.map((r) => [r.line_id, r.quantity]), [['a', ''], ...(change ? [['b', '']] : []), ['f', '1']]);
+    if (change) s.form.rows[1].quantity = '1'; // entered again, on what the line is now
+    else s.form.rows[0].quantity = '1';
+    await s.save();
+    const now = { product_mapping_id: 'm1', description: 'Gin', unit_amount: 40, tax_type: 'GST15', ...change };
+    assert.deepEqual(sent.at(-1).line_items[0], {
+      product_mapping_id: now.product_mapping_id, description: now.description, quantity: '1', unit_amount: String(now.unit_amount), gst: now.tax_type !== 'NONE',
+    });
+  });
+}
 
 test('what is typed while the draft loads again is kept', async () => {
   const { s, api } = editing({ ...SAVED, updated_at: 't2' });

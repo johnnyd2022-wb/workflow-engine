@@ -226,16 +226,19 @@ function crmCreditNoteSheet() {
     },
 
     // The invoice as it is now, with what was typed. Each quantity stays on the invoice line it was typed against,
-    // never on one that only looks the same.
+    // never on one that only looks the same. A line can keep its id and become another product or price: what was
+    // typed was never meant for that, so it is left out, and `changed` and `gone` name it for the person.
     keepTyped(typed) {
       const rows = creditRows(this.invoice, this.credits);
+      const sold = (row) => JSON.stringify([row.product_mapping_id, Number(row.unit_amount), row.gst, row.description]);
+      const [changed, gone] = [[], []];
       for (const row of typed) {
         const now = !row.extra && rows.find((other) => other.line_id && other.line_id === row.line_id);
-        if (now) Object.assign(now, { key: row.key, quantity: row.quantity });
-        else if (row.extra) rows.push(row);
-        else if (Number(row.quantity)) rows.push(this.amountRow(row));  // its line has gone from the invoice
+        if (row.extra) rows.push(row);
+        else if (now && sold(now) === sold(row)) Object.assign(now, { key: row.key, quantity: row.quantity });
+        else if (Number(row.quantity)) (now ? changed : gone).push(`“${row.description}”`);
       }
-      return rows;
+      return { rows, changed, gone };
     },
 
     // Someone saved this draft while it was being edited. The form takes on what they changed, keeps what was
@@ -254,7 +257,8 @@ function crmCreditNoteSheet() {
       const both = ours.filter((part) => theirs.includes(part));
       if (ours.includes('date')) this.form.date = mine.date;
       if (ours.includes('reference')) this.form.reference = mine.reference || '';
-      if (ours.includes('line_items')) this.form.rows = this.keepTyped(typed);
+      const kept = ours.includes('line_items') ? this.keepTyped(typed) : { rows: this.form.rows, changed: [], gone: [] };
+      this.form.rows = kept.rows;
       const gstMoved = hadGst !== this.gstRegistered;
       const what = theirs.length || !gstMoved
         ? `Someone changed ${theirs.length ? `the ${invoicePartWords(theirs, CREDIT_PARTS)}` : 'this credit note'}`
@@ -262,7 +266,10 @@ function crmCreditNoteSheet() {
       const words = [`${what} while you had it open. Nothing was saved.`];
       if (gstMoved) words.push(`${this.invoiceNumber} ${this.gstRegistered ? 'now has' : 'no longer has'} GST, so this credit note comes to ${this.money(this.total)}.`);
       if (both.includes('line_items')) words.push(`Their lines come to ${this.money(this.credit.total)}.`);
-      words.push(both.length ? `Save again to use your ${invoicePartWords(both, CREDIT_PARTS)}, or cancel to keep theirs.` : 'What you typed is still here. Check the credit note, then save again.');
+      if (kept.changed.length) words.push(`${kept.changed.join(', ')} changed on the invoice, so enter how many to credit again.`);
+      if (kept.gone.length) words.push(`${kept.gone.join(', ')} ${kept.gone.length > 1 ? 'are' : 'is'} no longer on the invoice, so ${kept.gone.length > 1 ? 'they were' : 'it was'} taken out.`);
+      if (kept.changed.length || kept.gone.length) words.push('Check the credit note, then save again, or cancel to keep theirs.');
+      else words.push(both.length ? `Save again to use your ${invoicePartWords(both, CREDIT_PARTS)}, or cancel to keep theirs.` : 'What you typed is still here. Check the credit note, then save again.');
       return words.join(' ');
     },
 
