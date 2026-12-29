@@ -7559,7 +7559,8 @@
             "content": {
               "application/json": {
                 "example": {
-                  "consignments": []
+                  "consignments": [],
+                  "has_more": false
                 },
                 "schema": {
                   "additionalProperties": false,
@@ -7570,10 +7571,15 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "has_more": {
+                      "description": "Whether any are left after these.",
+                      "type": "boolean"
                     }
                   },
                   "required": [
-                    "consignments"
+                    "consignments",
+                    "has_more"
                   ],
                   "type": "object"
                 }

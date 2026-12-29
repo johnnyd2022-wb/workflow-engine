@@ -629,13 +629,15 @@ operations:
       schema:
         type: object
         additionalProperties: false
-        required: [consignments]
+        required: [consignments, has_more]
         properties:
+          has_more: {type: boolean, description: Whether any are left after these.}
           consignments:
             type: array
             items: {type: object, additionalProperties: true}
       example:
         consignments: []
+        has_more: false
   compliant_compliant_wine_get_overview:
     summary: Get overview
   compliant_compliant_wine_lot_trace:

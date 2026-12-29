@@ -190,7 +190,7 @@ def get_older_consignments():
     except InvalidInputError as exc:
         return exc.response()
     try:
-        return jsonify({"consignments": register.older_consignments(db_session, _org(), UUID(before or ""), limit)})
+        return jsonify(register.older_consignments(db_session, _org(), UUID(before or ""), limit))
     except (LookupError, ValueError):
         return InvalidInputError({"before": "Send the id of one of your consignments."}).response()
 

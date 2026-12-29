@@ -220,6 +220,7 @@
   function consignmentList(register) {
     var rows = register.consignments || [];
     var total = register.consignment_total === undefined ? rows.length : register.consignment_total; // an older server
+    var left = total > rows.length; // whether the server has more than these
     var shown = FEW;
     var list = el('ul', { className: 'wine-rows' });
     var count = el('p', { className: 'wine-note', role: 'status' });
@@ -251,13 +252,15 @@
     }
 
     more.addEventListener('click', async function () {
-      if (shown >= total) { shown = FEW; draw(); return; }
+      if (shown >= rows.length && !left) { shown = FEW; draw(); return; }
       more.disabled = true;
       try {
-        while (rows.length < Math.min(shown + STEP, total)) {
-          var older = (await api('/api/compliant/wine/export/consignments?limit=' + STEP + '&before=' + encodeURIComponent(rows[rows.length - 1].id))).consignments;
-          if (!older.length) { total = rows.length; break; }
-          rows = rows.concat(older);
+        // Whether any are left is the server's answer, never a count: somebody may add an earlier shipment meanwhile.
+        while (left && rows.length < shown + STEP) {
+          var older = await api('/api/compliant/wine/export/consignments?limit=' + STEP + '&before=' + encodeURIComponent(rows[rows.length - 1].id));
+          rows = rows.concat(older.consignments);
+          left = older.has_more;
+          total = left ? Math.max(total, rows.length + 1) : rows.length;
         }
         shown += STEP;
         draw();

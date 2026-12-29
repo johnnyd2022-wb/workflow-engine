@@ -460,10 +460,10 @@ def test_every_consignment_can_be_reached_from_the_latest_to_ship(db, wine_org):
     _consignments(db, org.id, lot, count=1)
     while True:
         url = f"/api/compliant/wine/export/consignments?limit=2&before={seen[-1]['id']}"
-        older = client.get(url).get_json()["consignments"]
-        if not older:
+        older = client.get(url).get_json()
+        seen = seen + older["consignments"]
+        if not older["has_more"]:
             break
-        seen = seen + older
     assert len(seen) == len({r["id"] for r in seen}) == 105
     shipped = [r["period_start"] for r in seen]
     assert shipped == sorted(shipped, reverse=True), "by ship date, not by when each was recorded"

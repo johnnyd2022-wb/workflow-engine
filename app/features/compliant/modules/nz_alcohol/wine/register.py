@@ -391,12 +391,13 @@ def _with_lot_names(session: Session, org_id: UUID, rows: list[ComplianceRecord]
     ]
 
 
-def older_consignments(session: Session, org_id: UUID, before: UUID, limit: int) -> list[dict]:
-    """The shipments after ``before`` in that order. Raises ``LookupError`` when it isn't one of them."""
+def older_consignments(session: Session, org_id: UUID, before: UUID, limit: int) -> dict:
+    """The shipments after ``before`` in that order, and whether any are left after those. Raises ``LookupError`` when it isn't one of them."""
     rows = _consignments(session, org_id)
     for index, row in enumerate(rows, start=1):
         if row.id == before:
-            return _with_lot_names(session, org_id, rows[index : index + limit])
+            page = _with_lot_names(session, org_id, rows[index : index + limit])
+            return {"consignments": page, "has_more": index + limit < len(rows)}
     raise LookupError("There is no such consignment")
 
 

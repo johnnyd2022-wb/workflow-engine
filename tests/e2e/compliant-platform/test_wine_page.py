@@ -55,14 +55,33 @@ def test_wine_page_says_so_when_wine_is_off(admin_page: Page):
     expect(admin_page.locator("[data-wine-error]")).to_contain_text("Wine isn’t one of your product types")
 
 
-@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
-def test_the_consignments_on_record_can_all_be_read(admin_page: Page, size):
-    """WINE-CONSIGNMENTS-NOT-SHOWN: a shipment could be recorded, and then not seen anywhere on the page."""
+def _add_shipments(org_id, days_back):
     from datetime import date, timedelta
 
     from app.core.db import SessionLocal
     from app.features.compliant.models import ComplianceRecord
 
+    with SessionLocal() as db:
+        for n in days_back:
+            sample = n in (1, 106)
+            details = {
+                "kind": "trade_sample" if sample else "commercial",
+                "litres": "12.5" if sample else "450",
+                "market": "GB",
+                "consignee": "The First Buyer" if n == 106 else f"Harbour Wines & Spirits {n}",
+            }
+            record = ComplianceRecord(
+                org_id=org_id, framework_slug="wine-export", control_id="customs-export-clearance",
+                record_type="lodgement", status="complete", title=f"Shipment {n}", details=details,
+                evidence_reference=None if sample else f"TSW-{n}", period_start=date(2026, 12, 20) - timedelta(days=n),
+            )  # fmt: skip
+            db.add(record)
+        db.commit()
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_the_consignments_on_record_can_all_be_read(admin_page: Page, size):
+    """WINE-CONSIGNMENTS-NOT-SHOWN: a shipment could be recorded, and then not seen anywhere on the page."""
     page = admin_page
     page.set_viewport_size({"width": size[0], "height": size[1]})
     _switch_on_wine(page)
@@ -73,22 +92,8 @@ def test_the_consignments_on_record_can_all_be_read(admin_page: Page, size):
     expect(shipments).to_contain_text("No consignments recorded yet.")
     expect(shipments.get_by_role("button")).to_be_hidden()
 
-    with SessionLocal() as db:
-        org_id = page.evaluate("fetch('/auth/me').then(r => r.json()).then(d => d.org_id || d.user.org_id)")
-        for n in range(107):
-            sample = n in (1, 106)
-            details = {
-                "kind": "trade_sample" if sample else "commercial", "litres": "12.5" if sample else "450",
-                "market": "GB", "consignee": "The First Buyer" if n == 106 else f"Harbour Wines & Spirits {n}",
-            }  # fmt: skip
-            db.add(
-                ComplianceRecord(
-                    org_id=org_id, framework_slug="wine-export", control_id="customs-export-clearance",
-                    record_type="lodgement", status="complete", title=f"Shipment {n}", details=details,
-                    evidence_reference=None if sample else f"TSW-{n}", period_start=date(2026, 12, 20) - timedelta(days=n),
-                )
-            )  # fmt: skip
-        db.commit()
+    org_id = page.evaluate("fetch('/auth/me').then(r => r.json()).then(d => d.org_id || d.user.org_id)")
+    _add_shipments(org_id, range(107))
     page.reload()
     rows = shipments.get_by_role("listitem")
     expect(rows).to_have_count(5)
@@ -96,11 +101,17 @@ def test_the_consignments_on_record_can_all_be_read(admin_page: Page, size):
     expect(rows.nth(0)).to_contain_text("Shipped 20 Dec 2026 · Customs entry TSW-0")
     expect(rows.nth(1)).to_contain_text("Trade sample")
     expect(shipments).to_contain_text("Showing 5 of 107 consignments.")
+    # Somebody records more meanwhile, shipped between the oldest two: the oldest must still be reached.
+    _add_shipments(org_id, [105] * 50)
     for shown in (55, 105):
         shipments.get_by_role("button", name="Show older consignments").click()
         expect(rows).to_have_count(shown)
-    shipments.get_by_role("button", name="Show all 107 consignments").click()
-    expect(rows).to_have_count(107)
+    more = shipments.get_by_role("button")
+    more.click()
+    expect(rows).to_have_count(155)
+    more.click()
+    expect(rows).to_have_count(157)
+    expect(shipments).to_contain_text("Showing 157 of 157 consignments.")
     expect(rows.last).to_contain_text("The First Buyer")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     shipments.get_by_role("button", name="Show the latest 5").click()
