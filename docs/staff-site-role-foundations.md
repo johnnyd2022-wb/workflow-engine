@@ -13,11 +13,11 @@ so historical authorization is retained; archive status still prevents operation
 Empty selected grants mean no access. An all-site role cannot carry selected grants.
 Role/grant/assignment changes serialize through an organisation `FOR NO KEY UPDATE` lock.
 
-**Selected-role assignment stays closed.** Creating or inviting a person with a selected
+**Selected-role assignment is open on the test site only.** Its deploy scripts set `SELECTED_SITE_ROLES=on`
+(`_switched_on` in `staff_site_roles.py`). Production ignores that setting, so opening it there is a reviewed code
+change, and it is off everywhere else (`tests/test_staff_site_switch.py`). While it is off, creating or inviting a person with a selected
 role, changing a person's role to selected, and changing an occupied role to selected all
-fail on the server. There is no additional admin switch. The code release gate is false.
-A future activation MR needs complete subject/projection guards; flipping the constant
-alone opens only the endpoints listed under "First step built"; every other registry entry remains blocked.
+fail on the server. There is no additional admin switch. Switching it on opens only the endpoints listed under "First step built"; every other registry entry remains blocked.
 
 A privileged/raw selected assignment also fails closed in central middleware. Fresh scalar
 SQL, in one statement, resolves the trusted user/org/custom role/grants and bypasses ORM
@@ -38,8 +38,7 @@ requires an explicit audit entry. Being listed as blocked is not an operational 
 ## First step built: looking at the stock at their own sites
 
 With the gate switched on, a selected-site role can see the stock at its sites, look after its own sign-in (next
-section), and do what each later step below opened. The gate
-is still off, so nobody can be given such a role yet; Johnny decides when.
+section), and do what each later step below opened. Johnny decides when production gets it.
 
 | Endpoint | What it answers |
 | --- | --- |

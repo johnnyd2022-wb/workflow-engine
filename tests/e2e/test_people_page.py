@@ -524,3 +524,123 @@ def test_a_late_role_save_keeps_the_role_of_an_open_invitation(sales_page, cella
     expect(dialog.locator("[data-people-role-select]")).to_have_value("auditor")
     expect(dialog.locator("[name=access_expires_at]")).to_be_visible()
     expect(dialog.locator("[name=access_expires_at]")).to_have_value(UNTIL)
+
+
+@pytest.mark.parametrize("switched_on", [False, True])
+def test_a_role_limited_to_some_sites_can_be_given_only_where_that_is_switched_on(
+    sales_page,  # noqa: F811
+    cellar,
+    db,  # noqa: F811
+    monkeypatch,
+    switched_on,
+):
+    # The page said "not given to anyone yet" whatever the server allowed.
+    monkeypatch.setattr("app.core.security.staff_site_roles.SELECTED_SITE_ROLES_ACTIVE", switched_on)
+    cellar.site_access_mode = "selected"
+    db.commit()
+    hint = _edit_cellar(sales_page).locator(".pp-sites .pp-hint").last
+    expect(hint).to_contain_text("No sites ticked means no access.")
+    if switched_on:
+        expect(hint).not_to_contain_text("not given to anyone")
+    else:
+        expect(hint).to_contain_text("can be prepared now but not given to anyone yet")
+    option = sales_page.locator("select[name='role'] option", has_text="Cellar door")
+    expect(option).to_be_attached()
+    assert option.evaluate("(o) => o.disabled") is not switched_on
+
+
+EVERY_SITE = "All sites"
+
+
+@pytest.fixture()
+def distillery_floor(cellar, give_site, db, monkeypatch):  # noqa: F811
+    """A role limited to the Distillery, on a site where such roles can be given."""
+    monkeypatch.setattr("app.core.security.staff_site_roles.SELECTED_SITE_ROLES_ACTIVE", True)
+    give_site("Distillery")
+    cellar.site_access_mode = "selected"
+    cellar.permissions = ["inventory.view", "sales.view"]
+    db.commit()
+    return cellar
+
+
+def _now_every_site(role, db):  # noqa: F811
+    db.query(OrgRoleSite).filter(OrgRoleSite.role_id == role.id).delete(synchronize_session=False)
+    role.site_access_mode = "all"
+    db.commit()
+
+
+def test_an_invitation_never_gives_a_role_that_was_widened_meanwhile(sales_page, distillery_floor, db, org):  # noqa: F811
+    _open(sales_page)
+    sales_page.locator("[data-people-add]").click()
+    dialog = sales_page.locator("[data-people-dialog]")
+    choice = dialog.locator("[data-people-role-select]")
+    dialog.locator("[name=email]").fill("floor@example.com")
+    choice.select_option(label="Cellar door")
+    _now_every_site(distillery_floor, db)
+
+    dialog.locator("button[type=submit]").click()
+    expect(dialog.locator("[data-people-form-error]")).to_contain_text("what “Cellar door” can do since you picked it")
+    expect(choice).to_have_value("")
+    expect(dialog.locator("[name=email]")).to_have_value("floor@example.com")
+    assert db.query(User).filter(User.org_id == org.id, User.email == "floor@example.com").count() == 0
+
+    choice.select_option(label="Cellar door")  # a fresh choice of the role as it is now
+    dialog.locator("button[type=submit]").click()
+    expect(dialog.locator("[data-people-invite-result]")).to_be_visible()
+    db.query(User).filter(User.org_id == org.id, User.email == "floor@example.com").update({"custom_role_id": None})
+    db.commit()
+
+
+def test_a_person_never_gets_a_role_that_was_widened_meanwhile(sales_page, distillery_floor, db, org):  # noqa: F811
+    person = UserFactory(org_id=org.id, first_name="Ana", last_name="Tipene", role=UserRole.PRODUCTION)
+    db.commit()
+    person_id = person.id
+    _open(sales_page)
+    choice = sales_page.get_by_label("Role for Ana Tipene")
+    _now_every_site(distillery_floor, db)
+
+    choice.select_option(label="Cellar door")
+    message = sales_page.locator("[data-people-message]")
+    expect(message).to_contain_text("what “Cellar door” can do since you picked it")
+    expect(choice).to_have_value("production")
+    db.expire_all()
+    assert db.get(User, person_id).custom_role_id is None
+
+    choice.select_option(label="Cellar door")
+    expect(message).to_contain_text("Ana Tipene is now Cellar door.")
+    db.query(User).filter(User.id == person_id).update({"custom_role_id": None})  # the role goes after the test
+    db.commit()
+
+
+def test_the_editor_says_what_a_limited_role_can_really_do(sales_page, distillery_floor, db):  # noqa: F811
+    dialog = _edit_cellar(sales_page)
+    effect = dialog.locator("[data-site-effect]")
+    expect(effect).to_contain_text("At its sites, this role can only: see stock, transfers and stocktakes.")
+    expect(effect).to_contain_text("The other ticks are kept but don’t apply")
+
+    dialog.get_by_label(STOCK).uncheck()
+    expect(effect).to_contain_text("Its people could only open their own account.")
+    see, record = "See workflows, batches, steps", "Start batches, complete steps"
+    adjust = "Receive, edit, adjust and remove stock"
+    for alone, needed in ((adjust, STOCK), (record, see), (see, record)):  # by itself it only opens their account
+        dialog.get_by_label(alone).check()
+        expect(effect).to_contain_text("Its people could only open their own account.")
+        expect(effect).to_contain_text(f"also needs “{needed}")
+        dialog.get_by_label(alone).uncheck()
+    for tick in (STOCK, adjust, see, record):
+        dialog.get_by_label(tick).check()
+    expect(effect).to_contain_text("add, adjust and move stock, send and receive transfers, and count stock")
+    expect(effect).to_contain_text("start batches and record steps, with evidence")
+    for wrong in ("also needs", "suppliers", "tasks"):
+        expect(effect).not_to_contain_text(wrong)
+    for tick in (STOCK, adjust, see, record):
+        dialog.get_by_label(tick).uncheck()
+    dialog.get_by_label("Site access", exact=True).select_option(label=EVERY_SITE)
+    expect(effect).to_be_hidden()
+    dialog.get_by_label("Site access", exact=True).select_option(label="Selected sites")
+    expect(effect).to_be_visible()
+
+    dialog.get_by_role("button", name="Save role").click()
+    expect(sales_page.locator("[data-people-message]")).to_contain_text("Everyone with it is limited to its sites.")
+    db.expire_all()
+    assert db.get(OrgRole, distillery_floor.id).permissions == ["sales.view"]

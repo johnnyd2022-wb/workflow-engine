@@ -5,6 +5,7 @@ Their own sign-in settings are in test_staff_site_account.py.
 ``SELECTED_SITE_ROLES_ACTIVE`` stays off in the code; these tests turn it on to prove what it would open."""
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
+from itertools import combinations
 from uuid import UUID, uuid4
 
 import pytest
@@ -15,6 +16,7 @@ from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.user import User
 from app.core.security import staff_site_policy, staff_site_roles
 from app.core.security.staff_site_endpoint_registry import ENDPOINT_COVERAGE
+from app.core.security.staff_site_scope import ACCOUNT_PAGE, LIMITED_ACCESS, RECORD_PAGE, STOCK_PAGE
 from app.core.services.lot_holds import place_hold
 from tests.factories import InventoryItemFactory, grant_multi_site
 from tests.test_compliant_routes import flask_app  # noqa: F401
@@ -65,7 +67,7 @@ def _staff(flask_app, admin, *sites, **role):
 
 
 def test_the_release_gate_is_off():
-    """Johnny decides when a person can be limited to some sites. Change this with that decision."""
+    """Off unless the test site's deploy sets it (tests/test_staff_site_switch.py)."""
     from app.core.security.staff_site_roles import SELECTED_SITE_ROLES_ACTIVE
 
     assert SELECTED_SITE_ROLES_ACTIVE is False
@@ -283,3 +285,22 @@ def test_everyone_else_keeps_their_permissions(two_sites, flask_app, switched_on
     staff = _login(flask_app, email)
     assert "inventory.adjust" in staff.get("/auth/me").get_json()["user"]["permissions"]
     assert staff.get("/core/dashboard", headers=PAGE).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "held", [c for n in range(1, 5) for c in combinations(sorted(LIMITED_ACCESS), n)], ids=", ".join
+)
+def test_a_limited_role_opens_what_the_role_editor_says(two_sites, flask_app, switched_on, held):
+    """Codex on !1099: with "adjust stock" but not "see stock", the editor promised counts and transfers."""
+    _o, admin, shed, _bond, _mine, _theirs = two_sites
+    staff, _, _ = _staff(flask_app, admin, shed, base_role="member", permissions=list(held))
+    works = {key for key in held if LIMITED_ACCESS[key]["opens"] and LIMITED_ACCESS[key]["needs"] in (None, *held)}
+    landed = staff.get("/core/dashboard", headers=PAGE, follow_redirects=True).request.path
+    stock, record = "inventory.view" in works, "production.record" in works
+    assert landed == (STOCK_PAGE if stock else RECORD_PAGE if record else ACCOUNT_PAGE)
+    for path in (STOCK_PAGE, "/core/stocktake", "/core/site-transfers"):
+        assert (staff.get(path, headers=PAGE).status_code == 200) is stock, path
+    if record:
+        assert staff.get(RECORD_PAGE, headers=PAGE).status_code == 200
+    if "inventory.adjust" in works:
+        assert staff.get("/core/inventory/add/manual", headers=PAGE).status_code == 200

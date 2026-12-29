@@ -29,6 +29,7 @@ class CreateUserInput(JsonInput):
     last_name: PersonName | None = None
     password: str | None = None
     role: RoleChoice = UserRole.MEMBER.value
+    role_mark: Annotated[str, StringConstraints(max_length=64)] | None = None
     access_expires_at: EndDateText | None = None
 
 
@@ -39,6 +40,7 @@ class SeenPersonInput(JsonInput):
 
 class UpdateUserInput(JsonInput):
     role: RoleChoice = UserRole.MEMBER.value
+    role_mark: Annotated[str, StringConstraints(max_length=64)] | None = None
     is_active: bool | None = None
     access_expires_at: EndDateText | None = None
     seen: SeenPersonInput | None = None

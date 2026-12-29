@@ -8,8 +8,13 @@ is a page from before this check, sending its whole form. Call with ``lock_role_
 A person's end date follows the same rule, together with their role: only somebody who saw the current one changes it.
 """
 
+import hashlib
+import json
 from datetime import UTC, datetime
 
+from sqlalchemy import select
+
+from app.core.db.models.org_role_site import OrgRoleSite
 from app.core.security.access_policy import PERMISSIONS
 from app.core.utils.seen_edits import ChangedElsewhereError, refuse_if_changed
 from app.core.utils.time import nz_date_words
@@ -25,6 +30,36 @@ def role_access(permissions, mode, site_ids) -> dict:
         "site_access_mode": mode,
         "site_ids": sorted({str(site_id).lower() for site_id in site_ids or []}),
     }
+
+
+def access_marks(db, org_id, roles) -> dict:
+    """A short mark of what each role can do, by role id. It says whether that changed without saying what it is."""
+    sites: dict = {}
+    for role_id, site_id in db.execute(
+        select(OrgRoleSite.role_id, OrgRoleSite.site_id).where(OrgRoleSite.org_id == org_id)
+    ):
+        sites.setdefault(role_id, []).append(site_id)
+    return {
+        role.id: hashlib.sha256(
+            json.dumps(
+                role_access(role.permissions, role.site_access_mode, sites.get(role.id)), sort_keys=True
+            ).encode()
+        ).hexdigest()[:32]
+        for role in roles
+    }
+
+
+def check_chosen_role(db, org_id, role, seen_mark: str | None) -> None:
+    """Refuse to give someone a role that can do something else than when it was picked. Call with
+    ``lock_role_administration`` held. A caller that names no mark (a script) isn't checked."""
+    if role is None or seen_mark is None or access_marks(db, org_id, [role])[role.id] == seen_mark:
+        return
+    raise ChangedElsewhereError(
+        f"Somebody changed what “{role.name}” can do since you picked it. Nothing was saved. Look at the role, "
+        "then choose again.",
+        {},
+        "chosen_role_changed",
+    )
 
 
 def check_role_edit(role, now: dict, wanted: dict, data: dict) -> bool:

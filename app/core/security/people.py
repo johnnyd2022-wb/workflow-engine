@@ -39,8 +39,8 @@ class PeopleError(ValueError):
 CUSTOM_PREFIX = "custom:"
 
 
-def role_options(custom_roles: list | None = None) -> list[dict]:
-    """Built-in roles, then the organisation's custom roles (plan 0.4c)."""
+def role_options(custom_roles: list | None = None, marks: dict | None = None) -> list[dict]:
+    """Built-in roles, then the organisation's custom roles (plan 0.4c), with ``access_marks`` for each if given."""
     from app.core.security.staff_site_roles import role_assignable  # it imports PeopleError from here
 
     options = [
@@ -63,6 +63,7 @@ def role_options(custom_roles: list | None = None) -> list[dict]:
                 "needs_expiry": base == UserRole.AUDITOR,
                 "custom": True,
                 "assignable": role_assignable(custom),
+                "access_mark": (marks or {}).get(custom.id),
             }
         )
     return options
