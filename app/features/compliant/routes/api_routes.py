@@ -17,8 +17,8 @@ from app.core.security.permissions import requires_auth, requires_role
 from app.core.services.product_identity import output_labels
 from app.core.utils.log_action import log_action
 from app.core.utils.seen_edits import ChangedElsewhereError
-from app.core.utils.time import nz_date_words
-from app.features.compliant import product_images
+from app.core.utils.time import nz_date_words, nz_midnight
+from app.features.compliant import product_images, product_setup_history
 from app.features.compliant import record_files as record_files_module
 from app.features.compliant.models import ComplianceRecord, ComplianceReport
 from app.features.compliant.modules.nz_alcohol import excise_tariff, not_alcohol, product_setup_edits
@@ -933,7 +933,37 @@ def get_excise_period():
         return InvalidInputError({"period": "Choose a date within a valid excise period."}).response()
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
-    return jsonify({"settings": cfg, "draft": _with_product_images(current)}), 200
+    return jsonify({"settings": cfg, "draft": _as_shown(current)}), 200
+
+
+def _as_shown(draft: dict) -> dict:
+    """An entry as the page shows it. What is added here is never part of the entry, so it is never lodged."""
+    return _with_setup_changes(_with_product_images(draft))
+
+
+def _with_setup_changes(draft: dict) -> dict:
+    """Beside each line of an entry being prepared, what somebody changed in that product's setup since the line's
+    period began. A lodged entry is left as it is: its figures are its own."""
+    if draft["status"] == "lodged" or not draft.get("entry"):
+        return draft
+    lines, left_out = draft["entry"]["lines"], draft.get("not_alcohol") or []
+
+    def began(row) -> str:
+        return (row.get("late") or {}).get("belongs_to") or draft["period_start"]
+
+    first = min([draft["period_start"], *(began(line) for line in lines)])
+    found = product_setup_history.changes(db_session, _org_id(), since=nz_midnight(date.fromisoformat(first)))
+
+    def noted(row):
+        start = nz_midnight(date.fromisoformat(began(row)))
+        rows = found.get(as_uuid(row.get("output_id")), [])
+        return {**row, "setup_changes": [c for c in rows if datetime.fromisoformat(c["at"]) >= start]}
+
+    return {
+        **draft,
+        "entry": {**draft["entry"], "lines": [noted(line) for line in lines]},
+        "not_alcohol": [noted(row) for row in left_out],
+    }
 
 
 def _with_product_images(draft: dict) -> dict:
@@ -1088,7 +1118,7 @@ def lodge_excise_period():
         },
     )
     lodged = excise.draft(db_session, _org_id(), start, cfg["frequency"], licence_id=licence_id)
-    return jsonify({"draft": _with_product_images(lodged)}), 201
+    return jsonify({"draft": _as_shown(lodged)}), 201
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/left-out", methods=["POST"])
@@ -1127,7 +1157,7 @@ def leave_out_late_sale():
         return jsonify({"error": str(exc)}), 400
     log_action("create", "excise_left_out_removal", row_id, details)
     current = excise.draft(db_session, _org_id(), data.period_start, cfg["frequency"], licence_id=data.cca)
-    return jsonify({"draft": _with_product_images(current)}), 201
+    return jsonify({"draft": _as_shown(current)}), 201
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/left-out/<left_out_id>", methods=["DELETE"])
@@ -1262,6 +1292,7 @@ def list_excise_products(saved_profile_id=None):
     outputs = product_images.customs_outputs(db_session, org_id)
     image_urls = product_images.workflow_image_urls(db_session, org_id, (o["process_id"] for o in outputs))
     marks = not_alcohol.marks(db_session, org_id)
+    history = product_setup_history.changes(db_session, org_id)
     rows = []
     for p, output, choices in product_images.customs_product_rows(outputs, profiles):
         linked = output["process_id"] if output else None
@@ -1289,6 +1320,12 @@ def list_excise_products(saved_profile_id=None):
                 "configured": p is not None,
                 # Who marked it "Not alcohol" and when, or null (WB EXCISE-NOT-ALCOHOL).
                 "not_alcohol": marks.get(output_id),
+                # Who changed the setup, when, and from what to what, newest first (WB EXCISE-SETUP-NO-HISTORY).
+                "history": sorted(
+                    history.get(output_id, []) + (history.get(p.id, []) if p else []),
+                    key=lambda change: change["at"],
+                    reverse=True,
+                ),
                 "pack_volume_ml": f"{Decimal(str(p.pack_volume_ml)).normalize():f}"
                 if p is not None and p.pack_volume_ml
                 else None,
@@ -1437,6 +1474,7 @@ def save_excise_product():
         return exc.response()
 
     created = profile is None
+    before = product_setup_history.values(profile)
     if created:
         profile = AlcoholProductProfile(
             org_id=org_id,
@@ -1453,6 +1491,7 @@ def save_excise_product():
         profile.output_id = selection["output_id"]
     profile.is_active = True
     try:
+        product_setup_history.record_change(db_session, profile, before)
         db_session.commit()
     except IntegrityError as exc:
         db_session.rollback()

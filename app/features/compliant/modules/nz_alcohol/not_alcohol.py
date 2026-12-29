@@ -19,11 +19,15 @@ from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.domain.library_stock import library_output_id
 from app.core.utils.time import utc_now
+from app.features.compliant import product_setup_history
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.not_alcohol_product import NotAlcoholProduct
 from app.features.compliant.modules.nz_alcohol.excise import ABV_PROMPT_LABEL, period_label
 from app.features.compliant.product_profiles import as_uuid, says_alcohol
+
+_MARKED = {"not_alcohol": {"before": False, "after": True}}
+_UNMARKED = {"not_alcohol": {"before": True, "after": False}}
 
 
 class MarkRefusedError(ValueError):
@@ -103,20 +107,25 @@ def mark(session: Session, org_id: UUID, output_id: UUID, user_id, *, confirmed:
             f"This product was declared on a lodged entry ({names}). That entry won't change. "
             "If it was declared by mistake, ask Customs whether it needs correcting."
         )
-    session.execute(
+    marked = session.execute(
         insert(NotAlcoholProduct)
         .values(org_id=org_id, output_id=output_id, marked_by=user_id, marked_at=utc_now())
         .on_conflict_do_nothing(constraint="uq_not_alcohol_product_output")
     )
+    if marked.rowcount:
+        product_setup_history.record(session, org_id, output_id, _MARKED, user_id)
 
 
 def unmark(session: Session, org_id: UUID, output_id: UUID) -> bool:
     """Take the mark off; True when there was one. Doesn't commit."""
-    return bool(
+    removed = bool(
         session.query(NotAlcoholProduct)
         .filter(NotAlcoholProduct.org_id == org_id, NotAlcoholProduct.output_id == output_id)
         .delete(synchronize_session=False)
     )
+    if removed:
+        product_setup_history.record(session, org_id, output_id, _UNMARKED)
+    return removed
 
 
 def marks(session: Session, org_id: UUID) -> dict[UUID, dict]:
