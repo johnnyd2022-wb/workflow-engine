@@ -90,6 +90,7 @@ ENDPOINT_COVERAGE = {
     ("compliant.compliant_licensing.end_licence", "POST"): "blocked",
     ("compliant.compliant_licensing.end_manager", "POST"): "blocked",
     ("compliant.compliant_licensing.get_licensing", "GET"): "blocked",
+    ("compliant.compliant_licensing.get_older_log", "GET"): "blocked",
     ("compliant.compliant_licensing.licence_fee_paid", "POST"): "blocked",
     ("compliant.compliant_licensing.licence_renewed", "POST"): "blocked",
     ("compliant.compliant_licensing.licensing_pack", "GET"): "blocked",
