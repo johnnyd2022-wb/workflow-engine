@@ -2,6 +2,7 @@
 (WB ROLE-EDIT-SAVES-WHOLE-FORM)."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -155,6 +156,90 @@ def test_a_person_given_another_role_meanwhile_is_not_changed_unseen(admins, rol
     assert refused.status_code == 409
     assert refused.get_json()["now"] == {"role": "member"} and role["name"] in refused.get_json()["error"]
     assert second.patch(url, json={"role": "sales", "seen": {"role": "member"}}).status_code == 200
+
+
+def _days(number):
+    return (datetime.now(UTC) + timedelta(days=number)).date().isoformat()
+
+
+def _shown(admin, person):
+    """What the People page shows of this person now, and sends back as ``seen``."""
+    row = next(p for p in admin.get("/org/users").get_json()["users"] if p["id"] == person["id"])
+    return {field: row[field] for field in ("role", "access_expires_at")}
+
+
+def _audit(admin, person, day, shown=None):
+    body = {"role": "auditor", "access_expires_at": day}
+    return admin.patch(f"/org/users/{person['id']}", json={**body, "seen": shown} if shown else body)
+
+
+def test_a_second_admin_cannot_push_out_the_first_end_date_unseen(admins):
+    """AUDITOR-EXPIRY-CONCURRENT-ASSIGNMENT: both see a Staff member, and both make them an auditor."""
+    first, second = admins
+    person, _ = _person(first, "member")
+    both_saw = _shown(first, person)
+    assert _audit(first, person, _days(2), both_saw).status_code == 200
+    given = _shown(first, person)
+
+    refused = _audit(second, person, _days(30), both_saw)
+    assert refused.status_code == 409
+    body = refused.get_json()
+    assert body["now"]["role"] == "auditor"
+    assert datetime.fromisoformat(body["now"]["access_expires_at"]) == datetime.fromisoformat(
+        given["access_expires_at"]
+    )
+    assert "Their role and end date are now Auditor, until" in body["error"]
+    assert "(they were Staff, no end date)" in body["error"]
+    assert _shown(first, person) == given
+    # Having seen it, they may choose another; and choosing the same one is no conflict.
+    assert _audit(second, person, _days(30), {**given, **body["now"]}).status_code == 200
+    assert _audit(first, person, _days(30), given).status_code == 200
+
+
+def test_a_date_changed_meanwhile_is_not_overwritten_though_the_role_is_the_same(admins):
+    first, second = admins
+    person, _ = _person(first, "member")
+    assert _audit(first, person, _days(30), _shown(first, person)).status_code == 200
+    long = _shown(first, person)
+    assert _audit(first, person, _days(2), long).status_code == 200
+    assert _audit(second, person, _days(40), long).status_code == 409
+
+
+def test_a_page_from_before_this_check_cannot_change_an_end_date(admins):
+    first, second = admins
+    person, _ = _person(first, "member")
+    # Nothing to overwrite, so an open page still works during the deploy.
+    assert _audit(first, person, _days(2), {"role": "member"}).status_code == 200
+    given = _shown(first, person)
+    for old_page in (None, {"role": "auditor"}):
+        refused = _audit(second, person, _days(30), old_page)
+        assert refused.status_code == 409
+        assert refused.get_json()["code"] == "reload_needed" and "already ends on" in refused.get_json()["error"]
+    assert _audit(second, person, _days(30), {"role": "member"}).status_code == 409  # the old page of the two admins
+    assert _shown(first, person) == given
+    # The rest of what an old page does is untouched.
+    assert (
+        second.patch(f"/org/users/{person['id']}", json={"role": "sales", "seen": {"role": "auditor"}}).status_code
+        == 200
+    )
+    assert _shown(first, person)["access_expires_at"] == given["access_expires_at"]
+
+
+def test_two_admins_making_an_auditor_at_the_same_moment(admins, db):
+    person, _ = _person(admins[0], "member")
+    saw = _shown(admins[0], person)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(lambda job: _audit(job[0], person, job[1], saw), zip(admins, (_days(2), _days(30)))))
+    codes = [a.status_code for a in answers]
+    assert sorted(codes) == [200, 409]
+    kept = answers[codes.index(200)].get_json()["user"]["access_expires_at"]
+    assert datetime.fromisoformat(_shown(admins[0], person)["access_expires_at"]) == datetime.fromisoformat(kept)
+
+
+@pytest.mark.parametrize("junk", ["soon", "2026-13-01T00:00:00Z", 5, {}])
+def test_an_end_date_that_was_never_shown_is_refused(admins, junk):
+    person, _ = _person(admins[0], "member")
+    assert _audit(admins[0], person, _days(2), {"role": "member", "access_expires_at": junk}).status_code == 400
 
 
 def test_another_organisations_role_is_not_described(admins, role, db, flask_app):  # noqa: F811
