@@ -441,6 +441,6 @@ def test_the_words_for_a_limited_role_cover_each_thing_it_can_do():
     from app.core.security.staff_site_scope import LIMITED_ACCESS, SELECTED_PERMISSIONS
 
     assert set(LIMITED_ACCESS) == SELECTED_PERMISSIONS
-    said = " ".join(filter(None, LIMITED_ACCESS.values())).lower()
+    said = " ".join(filter(None, (each["opens"] for each in LIMITED_ACCESS.values())))
     for word, page in {"supplier": "core.suppliers_page", "trac": "core.sourcemap", "task": "core.tasks_page"}.items():
         assert ENDPOINT_COVERAGE[(page, "GET")] == "blocked" and word not in said

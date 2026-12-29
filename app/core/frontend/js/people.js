@@ -585,12 +585,20 @@
       var limited = rolesState.limited_permissions;
       effect.hidden = access.site_access_mode !== 'selected' || !limited;
       if (effect.hidden) { effect.textContent = ''; return; }
-      var works = access.permissions.map(function (key) { return limited[key]; }).filter(Boolean);
-      var kept = access.permissions.some(function (key) { return !(key in limited); });
-      effect.textContent = !works.length
-        ? 'Nothing ticked above works for a role limited to some sites. Its people could only open their own account.'
-        : 'Limited to some sites, this role can only: ' + works.join('; ') + '.'
-          + (kept ? ' The other ticks are kept but don’t apply until it covers all sites.' : '');
+      function held(key) { return access.permissions.indexOf(key) !== -1; }
+      function named(key) {
+        return '“' + rolesState.permissions.find(function (p) { return p.key === key; }).description + '”';
+      }
+      var usable = access.permissions.filter(function (key) { return limited[key]; });
+      var works = usable.filter(function (key) { return limited[key].opens && (!limited[key].needs || held(limited[key].needs)); });
+      var said = [works.length
+        ? 'At its sites, this role can only: ' + works.map(function (key) { return limited[key].opens; }).join('; ') + '.'
+        : 'Nothing ticked above works for a role limited to some sites. Its people could only open their own account.'];
+      usable.forEach(function (key) {
+        if (limited[key].needs && !held(limited[key].needs)) said.push(named(key) + ' also needs ' + named(limited[key].needs) + '.');
+      });
+      if (works.length && usable.length < access.permissions.length) said.push('The other ticks are kept but don’t apply until it covers all sites.');
+      effect.textContent = said.join(' ');
     }
     roleForm.addEventListener('change', sayWhatWorks);
 

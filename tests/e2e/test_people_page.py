@@ -615,21 +615,26 @@ def test_a_person_never_gets_a_role_that_was_widened_meanwhile(sales_page, disti
 def test_the_editor_says_what_a_limited_role_can_really_do(sales_page, distillery_floor, db):  # noqa: F811
     dialog = _edit_cellar(sales_page)
     effect = dialog.locator("[data-site-effect]")
-    expect(effect).to_contain_text("this role can only: See stock, transfers and stocktakes at their sites.")
+    expect(effect).to_contain_text("At its sites, this role can only: see stock, transfers and stocktakes.")
     expect(effect).to_contain_text("The other ticks are kept but don’t apply")
 
     dialog.get_by_label(STOCK).uncheck()
     expect(effect).to_contain_text("Its people could only open their own account.")
-    dialog.get_by_label("See workflows, batches, steps and production history").check()
-    expect(effect).to_contain_text("Its people could only open their own account.")  # it opens no page by itself
-    dialog.get_by_label("Start batches, complete steps, attach evidence, manage production tasks").check()
-    dialog.get_by_label("Receive, edit, adjust and remove stock; manage suppliers").check()
-    expect(effect).to_contain_text("Start batches and record steps, with evidence, at their sites")
-    expect(effect).to_contain_text("Add, adjust and move stock, send and receive transfers, and count stock")
-    expect(effect).not_to_contain_text("suppliers")  # neither page opens for them
-    expect(effect).not_to_contain_text("tasks")
-    for made in ("See workflows, batches", "Start batches, complete", "Receive, edit, adjust"):
-        dialog.get_by_label(made).uncheck()
+    see, record = "See workflows, batches, steps", "Start batches, complete steps"
+    adjust = "Receive, edit, adjust and remove stock"
+    for alone, needed in ((adjust, STOCK), (record, see), (see, record)):  # by itself it only opens their account
+        dialog.get_by_label(alone).check()
+        expect(effect).to_contain_text("Its people could only open their own account.")
+        expect(effect).to_contain_text(f"also needs “{needed}")
+        dialog.get_by_label(alone).uncheck()
+    for tick in (STOCK, adjust, see, record):
+        dialog.get_by_label(tick).check()
+    expect(effect).to_contain_text("add, adjust and move stock, send and receive transfers, and count stock")
+    expect(effect).to_contain_text("start batches and record steps, with evidence")
+    for wrong in ("also needs", "suppliers", "tasks"):
+        expect(effect).not_to_contain_text(wrong)
+    for tick in (STOCK, adjust, see, record):
+        dialog.get_by_label(tick).uncheck()
     dialog.get_by_label("Site access", exact=True).select_option(label=EVERY_SITE)
     expect(effect).to_be_hidden()
     dialog.get_by_label("Site access", exact=True).select_option(label="Selected sites")
