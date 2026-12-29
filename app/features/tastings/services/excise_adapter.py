@@ -93,6 +93,7 @@ def add_frozen_lines(result, removals):
             "line": len(entry["lines"]) + 1,
             "excise_item": fact["tariff_item"],
             "description": fact["product"],
+            "output_id": fact.get("source_output_id"),
             "units": line["units"],
             "unit": line["unit"],
             "supplementary_litres": str(Decimal(fact["litres"]).quantize(Decimal(".001"))),

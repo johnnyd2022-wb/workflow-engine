@@ -296,9 +296,11 @@ def test_a_caller_holding_the_batch_still_counts_from_what_is_there_now(db, shop
 def test_reading_the_batch_again_keeps_an_earlier_unsaved_change(db, shop, change):  # noqa: F811
     first = shop.lots[0].id
     with SessionLocal() as session:
+        repo = InventoryRepository(session)
+        repo.lock_lots(shop.org_id, lambda: sorted(lot.id for lot in shop.lots))  # all of them before any change
         held = session.get(InventoryItem, first)
         held.supplier = "Changed first, not yet written"
-        change(InventoryRepository(session), shop, first, "1")
+        change(repo, shop, first, "1")
         assert held.supplier == "Changed first, not yet written"
         session.commit()
     db.expire_all()

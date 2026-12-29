@@ -223,7 +223,7 @@
       ul.append(el('li', {}, [
         el('span', { text: p.product + ' · ' + p.abv_percent + '% ABV · ' + U.amount(p.quantity, p.unit) }),
         el('a', { href: SETTINGS + '?output=' + encodeURIComponent(p.output_id), text: 'Change', 'aria-label': 'Change ' + p.product + ' in Settings' }),
-      ]));
+      ].concat(setupNotes(p))));
     });
     box.append(ul);
     return box;
@@ -237,7 +237,9 @@
     return el('p', { className: 'customs-note', 'data-excise-not-alcohol': '' }, [
       document.createTextNode('Left out as not alcohol: ' + named + '. '),
       el('a', { href: SETTINGS + '?output=' + encodeURIComponent(rows[0].output_id), text: 'Change in Settings' }),
-    ]);
+    ].concat(rows.reduce(function (all, p) {
+      return all.concat(setupNotes(p).map(function (note) { note.prepend(p.product + ': '); return note; }));
+    }, [])));
   }
 
   // Credited sales that took no stock are in no entry yet, though their goods left or may have
@@ -335,6 +337,19 @@
     return el('div', { className: 'customs-table-wrap customs-table-wrap--saved' }, [table]);
   }
 
+  // The latest change to a line's product setup since the period began, and a link to the rest: why its duty may
+  // have moved.
+  function setupNotes(row) {
+    var changes = (U.setupChange && row.setup_changes) || [];
+    var notes = changes.slice(0, 1).map(function (change) {
+      return el('span', { className: 'customs-late-tag', 'data-setup-change': '', text: 'Setup changed ' + U.setupChange(change) });
+    });
+    if (changes.length > 1) {
+      notes.push(el('a', { className: 'customs-late-tag', href: SETTINGS + '?output=' + encodeURIComponent(row.output_id), text: U.plural(changes.length - 1, 'earlier change') + ' in Settings' }));
+    }
+    return notes;
+  }
+
   function entryTablePiece(d) {
     var e = d.entry;
     if (!e && (d.lines || []).length) return savedLinesPiece(d);
@@ -371,6 +386,7 @@
       cols.forEach(function (c) {
         var cell = el('td', { className: c[1], text: String(c[2](l)), 'data-label': c[0] });
         if (c[1] === 'desc' && l.late) cell.append(el('span', { className: 'customs-late-tag', text: 'Late: ' + U.displayReference(l.late.reference) + ', ' + fmtDate(l.late.date) }));
+        if (c[1] === 'desc') cell.append.apply(cell, setupNotes(l));
         row.append(cell);
       });
       body.append(row);

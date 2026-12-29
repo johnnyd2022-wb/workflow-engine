@@ -590,6 +590,10 @@
                   "format": "uuid",
                   "type": "string"
                 },
+                "no_product": {
+                  "description": "true: the line takes no stock, even if its invoice item has a product. Not with product_mapping_id.",
+                  "type": "boolean"
+                },
                 "product_mapping_id": {
                   "description": "The product whose stock the line takes; omit for a free-text line.",
                   "format": "uuid",
@@ -622,6 +626,21 @@
               "string",
               "null"
             ]
+          },
+          "seen": {
+            "additionalProperties": false,
+            "description": "Edit only: the invoice as the page showed it. If either has changed since, nothing is saved (409, `changed_elsewhere`).",
+            "properties": {
+              "gst_registered": {
+                "description": "For a draft, whose GST follows the invoice settings.",
+                "type": "boolean"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
           }
         },
         "type": "object"
@@ -16655,6 +16674,7 @@
         }
       },
       "put": {
+        "description": "Save what changed of the switch, the roles and contact sharing, with `seen`: all three as the page showed them. If they have changed since, nothing is saved (409). Switching assistants off always works: when the rest of the request is out of date only that is saved, and `notice` says so.",
         "operationId": "mcp_update_settings",
         "parameters": [],
         "responses": {
@@ -21488,11 +21508,20 @@
           "200": {
             "description": "The request succeeded. The response body is not described yet."
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -27720,6 +27749,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -27727,6 +27760,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -27994,6 +28028,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28001,6 +28039,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -28256,6 +28295,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "stock_to_put_back": {
+                      "description": "Held Xero sales whose stock the next sync still has to put back.",
+                      "type": "integer"
                     }
                   },
                   "required": [
@@ -28263,6 +28306,7 @@
                     "amounts",
                     "counted_twice",
                     "credit_notes",
+                    "stock_to_put_back",
                     "changed",
                     "earlier"
                   ],
@@ -28523,6 +28567,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28530,6 +28578,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -28799,6 +28848,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28806,6 +28859,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -29961,6 +30015,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -29968,6 +30026,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
