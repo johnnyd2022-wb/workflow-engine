@@ -5681,7 +5681,7 @@
                       "additionalProperties": true,
                       "properties": {
                         "adjustments": {
-                          "description": "Removals that belong to a period already lodged and were recorded after it. Each is owed on this entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked `late`). For a sale that entry declared and that is larger now, only the extra units, with `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why. In an entry lodged before late sales were added to totals, one with no `duty` was only listed.",
+                          "description": "Removals that belong to a period already lodged and were recorded, or given their date, after it. Each is owed on this entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked `late`). For a sale that entry declared and that is larger now, only the extra units, with `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why. In an entry lodged before late sales were added to totals, one with no `duty` was only listed.",
                           "items": {
                             "additionalProperties": true,
                             "type": "object"
@@ -5822,6 +5822,14 @@
                         "status": {
                           "type": "string"
                         },
+                        "to_check": {
+                          "description": "Sales an entry lodged before 24 December 2026 may have already, under an invoice number that has changed since. Those entries name a sale by its number alone, so it can't be told. Each comes with its `duty` and the entry to look on (`belongs_to_label`), and is in no total.",
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "total_duty": {
                           "type": "string"
                         },
@@ -5905,6 +5913,10 @@
             {
               "origin": "xero",
               "path": "draft.adjustments[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.to_check[].reference"
             },
             {
               "origin": "xero",
@@ -6531,6 +6543,14 @@
                     "frequency": {
                       "type": "string"
                     },
+                    "on_no_entry": {
+                      "description": "Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no entry left to lodge can show, for example because the CCA licence they left has ended. In no total. `licence` is that licence's number and `belongs_to_label` the period each belongs to.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "overdue_periods": {
                       "type": "integer"
                     },
@@ -6726,7 +6746,12 @@
           "feature": "compliant",
           "kind": "calculation",
           "mcp": true,
-          "outside_text": [],
+          "outside_text": [
+            {
+              "origin": "xero",
+              "path": "on_no_entry[].reference"
+            }
+          ],
           "permission": "compliance.view",
           "related_operations": [
             "compliant_compliant_api_list_excise_periods",

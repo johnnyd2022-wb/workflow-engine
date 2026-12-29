@@ -318,16 +318,13 @@ def returns_between(
 
 def unlodged_removals(session: Session, org_id: UUID, since: date, licence_id: UUID | None, paid) -> list[Removal]:
     """Every removal from ``since`` in a period this licence hasn't lodged, less what other entries dealt with."""
-    from app.features.compliant.modules.nz_alcohol import late_removals
-
     lodged = [(e.period_start, e.period_end) for e in paid.entries if e.licence_id == licence_id]
     removals = [
         r
         for r in removals_between(session, org_id, since, date.max, licence_id)
         if r.kind != "returned" and not any(start <= r.occurred_on <= end for start, end in lodged)
     ]
-    facts = late_removals.declared_facts(session, org_id, licence_id) + paid.dealt_with(licence_id)
-    return paid.late(licence_id).reconcile(late_removals.less_already_declared(removals, facts))
+    return paid.undeclared(licence_id, removals)
 
 
 def _cca_removals(
@@ -1371,15 +1368,74 @@ def _in_force(licence, start: date, end: date) -> bool:
     return licence.valid_from < end and (licence.valid_until is None or licence.valid_until >= start)
 
 
+@dataclass
+class _Unsettled:
+    """What earlier periods leave for one entry."""
+
+    owed: list[dict]
+    credits: list[dict]
+    left_out: list[dict]
+    duty_paid: list[dict]
+    to_check: list[dict]
+
+
+def unsettled(session: Session, org_id: UUID, start: date, licence_id: UUID | None, paid) -> _Unsettled:
+    """What is still to charge or to check on the entry from ``start``: the one place that says so. A draft shows it,
+    and what no draft can show is listed by ``not_on_an_entry``."""
+    late = _late_adjustments(session, org_id, start, licence_id, paid)
+    to_check = [row for row in paid.to_check(licence_id) if row["belongs_to"] < start.isoformat()]
+    return _Unsettled(*late, to_check)
+
+
+def _is_nil(entry: dict) -> bool:
+    """Whether there is nothing to charge or to check on a draft."""
+    return not any(entry[part] for part in ("lines", "adjustments", "problems", "to_check"))
+
+
+def not_on_an_entry(session: Session, org_id: UUID, frequency: str, today: date, paid) -> list[dict]:
+    """Everything still to charge or to check, for the whole business, less what the entries people can open show. So
+    nothing is known here and seen nowhere, whichever entries a licence happens to have. An entry shows what belongs
+    to a period before its own (``unsettled``): what no entry still to lodge comes after is left."""
+    waiting, licences = [], paid.licences or [None]
+    for licence_id in licences:
+        late = unsettled(session, org_id, date.max, licence_id, paid)
+        waiting += [(licence_id, row, "to_charge") for row in late.owed]
+        waiting += [(licence_id, row, "to_check") for row in late.to_check]
+    if not waiting:
+        return []
+    last: dict[UUID | None, date] = {}
+    oldest = date.fromisoformat(min(row["belongs_to"] for _licence, row, _still in waiting))
+    window, closing = period_for(today, frequency)[0], closing_periods(session, org_id, frequency, paid)
+    to_lodge = [(start, licence) for start, _end, licence in closing if start <= today]
+    while True:
+        for start, _end, licence_id, entry in entry_periods(session, org_id, window, frequency, paid):
+            # With no licence registered there is only a draft that says to: it shows nothing.
+            if entry is None and start <= today and licence_id in paid.licences:
+                to_lodge.append((start, licence_id))
+        if window <= oldest:
+            break
+        window = previous_period(window, frequency)[0]
+    for start, licence_id in to_lodge:
+        last[licence_id] = max(start, last.get(licence_id, start))
+    numbers = {licence.id: licence.number for licence in _all_licences(session, org_id)}
+    left = [
+        {**row, "still": still, "licence": numbers.get(licence_id)}
+        for licence_id, row, still in waiting
+        if licence_id not in last or row["belongs_to"] >= last[licence_id].isoformat()
+    ]
+    return sorted(left, key=lambda row: (row["date"], row["reference"], row["record"] or ""))
+
+
 def _closing_period(session: Session, org_id: UUID, licence, frequency: str, paid) -> tuple[date, date] | None:
-    """Where an ended licence declares sales recorded after its last entry was lodged: the period straight after that
-    entry, whether that is an ordinary unfiled entry or an extra one after expiry. None when nothing is owed."""
+    """Where an ended licence settles sales recorded after its last entry was lodged: the period straight after that
+    entry, whether that is an ordinary unfiled entry or an extra one after expiry. None when nothing is owed: what is
+    only to check needs no entry of its own (``not_on_an_entry``)."""
     lodged = _lodged_for(paid, licence.id)
     if licence.valid_until is None or not lodged:
         return None
     start = max(entry.period_end for entry in lodged) + timedelta(days=1)
     # This can be an ordinary unfiled entry. Keep it reachable just like an extra closing entry.
-    if not _late_adjustments(session, org_id, start, licence.id, paid)[0]:
+    if not unsettled(session, org_id, start, licence.id, paid).owed:
         return None
     return entry_period(start, frequency, lodged)[:2]
 
@@ -1583,6 +1639,7 @@ def draft(
                 "not_alcohol": [],
                 "adjustments": [],
                 "left_out": [],
+                "to_check": [],
                 "declared_elsewhere": [],
                 "duty_paid": [],
                 "problems": [
@@ -1608,6 +1665,7 @@ def draft(
             "not_alcohol": [],
             "declared_elsewhere": [],
             "duty_paid": [],
+            "to_check": [],
             **lodged.snapshot,
             # What each credit's bottles owe now: an answer can change after lodging, the entry can't.
             "returns": paid.describe(lodged.snapshot.get("returns", [])),
@@ -1622,16 +1680,14 @@ def draft(
 
     elsewhere = late_removals.belonging_to(start, late_removals.declared_facts(session, org_id, licence_id))
     removals = removals_between(session, org_id, start, end, licence_id)
-    removals = late_removals.less_already_declared(
-        removals, elsewhere + late_removals.belonging_to(start, paid.dealt_with(licence_id))
-    )
+    removals = paid.undeclared(licence_id, removals, start)
     period = {"belongs_to": base["period_start"], "belongs_to_label": base["label"]}
-    removals = paid.late(licence_id).reconcile(removals)
     removals, duty_paid = paid.split(removals, ProductProfiles(session, org_id), period)
     current = compute_lines(session, org_id, removals, start)
     # Rates are taken at the period's start; a lodged snapshot above keeps the rates it was filed with.
     base["rates_guide"] = excise_tariff.guide_status(start)
-    adjustments, credits, late_left_out, late_paid = _late_adjustments(session, org_id, start, licence_id, paid)
+    late = unsettled(session, org_id, start, licence_id, paid)
+    adjustments, credits, late_left_out, late_paid = late.owed, late.credits, late.left_out, late.duty_paid
     current["returns"] = paid.describe(current["returns"] + credits)
     current["not_alcohol"] = _join_left_out(current["not_alcohol"], late_left_out)
     late_removals.add_to_totals(current, adjustments)
@@ -1651,6 +1707,7 @@ def draft(
         "status": "draft",
         "adjustments": adjustments,
         "left_out": late_removals.left_out_of_draft(session, org_id, start, licence_id),
+        "to_check": late.to_check,
         "declared_elsewhere": elsewhere,
         "duty_paid": duty_paid + late_paid,
     }
@@ -1776,16 +1833,8 @@ class _Late:
     owed: list[tuple[dict, Removal]] = field(default_factory=list)
     credits: list[dict] = field(default_factory=list)  # possible credits no lodged entry has listed
     left_out: list[tuple[Removal, dict, dict]] = field(default_factory=list)  # as ``_list_left_out`` takes them
-    cuts: list[dict] = field(default_factory=list)  # what is left of each cut sale's credits (``DutyPaid``)
-
-    open_units: dict[str, Decimal] = field(default_factory=dict)
-
-    def reconcile(self, removals):
-        return [
-            replace(r, quantity=self.open_units[r.record]) if r.record in self.open_units else r
-            for r in removals
-            if r.record not in self.open_units or self.open_units[r.record] > 0
-        ]
+    # Sales an old entry may have under another number (``OldRows``): listed, and in no total.
+    to_check: list[dict] = field(default_factory=list)
 
 
 def _late_adjustments(
@@ -1815,75 +1864,151 @@ def _late_adjustments(
     return out, credits, _list_left_out(left_out, profiles), duty_paid
 
 
-def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -> _Late:
-    """What every period this licence has lodged leaves for a later entry. ``DutyPaid.late`` keeps it for one read.
+def redated_since(
+    session: Session, org_id: UUID, entry: ExciseLodgement, removals: list[Removal], old_rows
+) -> set[str]:
+    """The sales whose invoice was given a date in this period after the entry was lodged (EXCISE-REDATED-SALE-LOST).
+    Their stock was taken before, so when that was recorded doesn't say they are late: the entry not naming them does.
 
-    Owed are removals recorded since; those an entry was lodged without because their product was marked "Not alcohol"
-    or too weak to be dutiable, once that no longer holds; and those lodged as duty paid that turn out not to be."""
-    from app.features.compliant.modules.nz_alcohol import late_removals
-    from app.features.compliant.modules.nz_alcohol.declared_sales import DeclaredSales
+    Only an invoice changed since counts, so what an entry never listed for another reason isn't raised years later.
+    On an entry from before rows kept the sale's own record, ``old_rows`` says which invoices they are. Stock sold from
+    a place it was moved out to is left alone: its duty was due when it moved."""
+    from app.features.crm.models.xero_invoice import XeroInvoice
 
-    entries_lodged = sorted((e for e in paid.entries if e.licence_id == licence_id), key=lambda e: e.period_start)
-    if not entries_lodged:
-        return _Late()
-    snapshots = [entry.snapshot or {} for entry in entries_lodged]
-    adjustments = [adj for snapshot in snapshots for adj in snapshot.get("adjustments", [])]
-    # Declared: in the totals of the entry that carried it, or left out because its duty was paid another way. One
-    # an older entry only listed, with no duty in its totals, is still owed.
-    carried = [adj for adj in adjustments if late_removals.in_total(adj)]
-    carried += late_removals.left_out_facts(session, org_id, licence_id)
-    listed_only = {
-        late_removals.alike(adj): period_label(entry.period_start, entry.period_end + timedelta(days=1))
-        for entry in entries_lodged
-        for adj in (entry.snapshot or {}).get("adjustments", [])
-        if not late_removals.in_total(adj)
+    if entry.created_at is None:
+        return set()
+    before = {
+        r.record: r
+        for r in removals
+        if r.kind == "sale" and r.invoice_id and r.recorded_at is not None and r.recorded_at <= entry.created_at
     }
-    # Or lodged as owing none, because its duty was paid before.
-    carried += paid.dealt_with(licence_id)
-    declared = DeclaredSales(
-        session,
-        org_id,
-        entries_lodged,
-        carried,
-        paid.not_credits_now(licence_id),
-        paid.listings(licence_id),
-    )
-    open_sales = [
-        r
-        for day in sorted(declared.open_dates)
-        for r in removals_between(session, org_id, day, day + timedelta(days=1), licence_id)
-        if r.kind == "sale"
-    ]
-    out, credits, matched = [], [], set()
-    removal_of: dict[int, Removal] = {}
-    covered: set[str] = set()
-    # What came back is listed once, on the first entry lodged after it was recorded.
-    listed_back = {ret.get("record") for snapshot in snapshots for ret in snapshot.get("returns", [])}
-    profiles = ProductProfiles(session, org_id)
-    rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
-    listed = {
+    if not before:
+        return set()
+    snapshot = entry.snapshot or {}
+    rows = [row for part in ("lines", "not_alcohol") for line in snapshot.get(part, []) for row in line["removals"]]
+    for part in ("adjustments", "duty_paid", "declared_elsewhere", "left_out", "cca_transfers"):
+        rows += snapshot.get(part, [])
+    named = {row["record"] for row in rows if row.get("record")}
+    missing = {k: r for k, r in before.items() if k not in named and not old_rows.on_entry(entry.id, r.invoice_id)}
+    if not missing:
+        return set()
+    changed = {
+        invoice_id
+        for (invoice_id,) in session.query(XeroInvoice.xero_invoice_id).filter(
+            XeroInvoice.org_id == org_id,
+            XeroInvoice.xero_invoice_id.in_({r.invoice_id for r in missing.values()}),
+            XeroInvoice.updated_at > entry.created_at,
+        )
+    }
+    moved_out = {
+        lot
+        for (lot,) in session.query(StockTransfer.to_item_id).filter(
+            StockTransfer.org_id == org_id,
+            StockTransfer.direction == "out",
+            StockTransfer.to_item_id.in_({r.item.id for r in missing.values()}),
+        )
+    }
+    return {k for k, r in missing.items() if r.invoice_id in changed and r.item.id not in moved_out}
+
+
+@dataclass
+class LodgedPeriod:
+    """The days of one lodged entry: what left (or came back) in them, and which of it was recorded since."""
+
+    entry: ExciseLodgement
+    removals: list[Removal]
+    late: list[Removal]
+
+    @property
+    def belongs(self) -> dict:
+        start, end = self.entry.period_start, self.entry.period_end
+        return {"belongs_to": start.isoformat(), "belongs_to_label": period_label(start, end + timedelta(days=1))}
+
+
+def _listed_not_dutiable(snapshots: list[dict]) -> dict[str, str]:
+    """``{record: why}`` for removals entries were lodged without: not alcohol, or too weak to be dutiable."""
+    return {
         r["record"]: product.get("reason", "not_alcohol")
         for snapshot in snapshots
         for product in snapshot.get("not_alcohol", [])
         for r in product["removals"]
         if r["record"]
     }
-    late_left_out: list[tuple[Removal, dict, dict]] = []
-    for lodgement in entries_lodged:
-        cutoff = lodgement.created_at
-        in_period = removals_between(
-            session, org_id, lodgement.period_start, lodgement.period_end + timedelta(days=1), licence_id
-        )
+
+
+def lodged_periods(session: Session, org_id: UUID, licence_id: UUID | None, paid) -> list[LodgedPeriod]:
+    """Oldest first. Late are removals recorded since; sales given a date in the period since; and those the entry was
+    lodged without because they weren't dutiable, which are left out again if they still aren't."""
+    lodged = sorted((e for e in paid.entries if e.licence_id == licence_id), key=lambda e: e.period_start)
+    listed = _listed_not_dutiable([entry.snapshot or {} for entry in lodged])
+    out = []
+    for entry in lodged:
+        cutoff = entry.created_at
+        found = removals_between(session, org_id, entry.period_start, entry.period_end + timedelta(days=1), licence_id)
+        redated = redated_since(session, org_id, entry, found, paid.old_rows)
         late = [
             r
-            for r in in_period
+            for r in found
             if r.kind not in ("returned", "cca_transfer")
-            and ((r.recorded_at is not None and cutoff is not None and r.recorded_at > cutoff) or r.record in listed)
+            and (
+                (r.recorded_at is not None and cutoff is not None and r.recorded_at > cutoff)
+                or r.record in listed
+                or r.record in redated
+            )
         ]
-        period = {
-            "belongs_to": lodgement.period_start.isoformat(),
-            "belongs_to_label": period_label(lodgement.period_start, lodgement.period_end + timedelta(days=1)),
+        out.append(LodgedPeriod(entry, found, late))
+    return out
+
+
+def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -> _Late:
+    """What every period this licence has lodged leaves for a later entry. ``DutyPaid.late`` keeps it for one read.
+
+    Owed are removals recorded since; sales given a date in the period since; those an entry was lodged without because their product was marked "Not alcohol"
+    or too weak to be dutiable, once that no longer holds; and those lodged as duty paid that turn out not to be."""
+    from app.features.compliant.modules.nz_alcohol import late_removals
+
+    periods, sales = paid.lodged(licence_id), paid.sales
+    if not periods:
+        return _Late()
+    entries_lodged = [period.entry for period in periods]
+    snapshots = [entry.snapshot or {} for entry in entries_lodged]
+    listed_only = {
+        late_removals.alike(adj): period_label(entry.period_start, entry.period_end + timedelta(days=1))
+        for entry in entries_lodged
+        for adj in (entry.snapshot or {}).get("adjustments", [])
+        if not late_removals.in_total(adj)
+    }
+    out, credits = [], []
+    removal_of: dict[int, Removal] = {}
+    covered: set[str] = set()
+    # What came back is listed once, on the first entry lodged after it was recorded.
+    listed_back = {ret.get("record") for snapshot in snapshots for ret in snapshot.get("returns", [])}
+    profiles = ProductProfiles(session, org_id)
+    rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
+    listed = _listed_not_dutiable(snapshots)
+    late_left_out: list[tuple[Removal, dict, dict]] = []
+    to_check: list[dict] = []
+
+    def in_doubt(removal: Removal, moved: bool = False) -> ExciseLodgement | None:
+        """An old entry that may have this sale already, unless one has it for sure."""
+        if removal.kind != "sale":
+            return None
+        if (removal.invoice_id, removal.item.source_output_id) in sales.on_an_entry:
+            # The rest of a sale can still be the row that has its number.
+            return paid.old_rows.could_be(removal, moved) if paid.old_rows.still_asked(removal.invoice_id) else None
+        return paid.old_rows.could_be(removal, moved)
+
+    def check(removal: Removal, entry: ExciseLodgement) -> dict:
+        label = period_label(entry.period_start, entry.period_end + timedelta(days=1))
+        return {
+            **_late_row(session, removal, profiles, rates),
+            "belongs_to": entry.period_start.isoformat(),
+            "belongs_to_label": label,
         }
+
+    for lodged in periods:
+        in_period, late, period = lodged.removals, list(lodged.late), lodged.belongs
+        cutoff = lodged.entry.created_at
         back = [
             r
             for r in in_period
@@ -1896,33 +2021,48 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         if back:
             credits += [
                 {**row, **period}
-                for row in _period_lines(session, back, lodgement.period_start, profiles, rates)["returns"]
+                for row in _period_lines(session, back, lodged.entry.period_start, profiles, rates)["returns"]
             ]
         for r in in_period:
             rest = paid.owed_after_all(r)
             if rest is not None:
                 covered.add(r.record)
                 late = [x for x in late if x is not r] + ([replace(r, quantity=rest)] if rest > 0 else [])
-        removals, already, fewer, counted = declared.settle(lodgement, in_period, late, open_sales)
+        removals = [r for r in late if r.record not in sales.left]
+        removals += [replace(r, quantity=sales.left[r.record]) for r in in_period if sales.left.get(r.record)]
         # After settling, so a sale declared before its product was marked is still set against what was declared:
         # only its extra units are left out, and fewer can still be a credit if alcohol was declared.
         left_out = [(r, why) for r in removals if (why := _left_out(session, r, profiles))]
         late_left_out += [(r, why, period) for r, why in left_out if r.record not in listed]
         skipped = {id(r) for r, _why in left_out}
         removals = [r for r in removals if id(r) not in skipped]
-        credits += [c for c in fewer if Decimal(c["lal"]) > 0 or not profiles.is_not_alcohol(c["output_id"])]
-        matched |= counted
         for removal in removals:
+            if (entry := in_doubt(removal)) is not None:
+                to_check.append(check(removal, entry))
+                continue
             row = {
                 **period,
                 **_late_row(session, removal, profiles, rates),
                 # A sale declared already, and now larger: this is only the extra.
-                **({"already_declared": already[removal.record]} if removal.record in already else {}),
+                **({"already_declared": sales.already[removal.record]} if removal.record in sales.already else {}),
             }
             out.append(row)
             removal_of[id(row)] = removal
-    # A sale's carried units are in its declared total already.
-    carried = [c for c in carried if id(c) not in matched and c.get("record") not in covered]
+    credits += [
+        c for c in sales.credits[licence_id] if Decimal(c["lal"]) > 0 or not profiles.is_not_alcohol(c["output_id"])
+    ]
+    if paid.old_rows.entries:
+        # Dated in another month since: its own entry would charge for what an old one may have.
+        seen = {row["record"] for row in to_check} | {r.record for r in removal_of.values()}
+        since = min(e.period_start for e in entries_lodged)
+        for r in removals_between(session, org_id, since, date.max, licence_id):
+            if r.record in seen or (entry := in_doubt(r, moved=True)) is None:
+                continue
+            units = sales.left.get(r.record, r.quantity)
+            if units and not _left_out(session, r, profiles):
+                to_check.append(check(replace(r, quantity=units), entry))
+    # A sale's carried units were handed out with the rest of it.
+    carried = [c for c in paid.accounted(licence_id) if id(c) not in sales.counted and c.get("record") not in covered]
     # An entry can name a carried removal's lot but not its product: the lot's own product, by id, then.
     lots = {as_uuid(c.get("item_id")) for c in carried if c.get("item_id") and not c.get("output_id")} if out else set()
     if lots:
@@ -1945,8 +2085,7 @@ def settle_late(session: Session, org_id: UUID, licence_id: UUID | None, paid) -
         owed=[(row, removal_of[id(row)]) for row in _still_owed(out, carried)],
         credits=credits,
         left_out=late_left_out,
-        cuts=declared.cuts,
-        open_units=declared.open_units,
+        to_check=to_check,
     )
 
 
@@ -1994,6 +2133,8 @@ def lodge(
         # Who left it out and whether it was put back since stay with the decision, not in the locked figures.
         apart = ("left_out_by", "put_back_at")
         snapshot["left_out"] = [{k: v for k, v in row.items() if k not in apart} for row in current["left_out"]]
+    if current["to_check"]:
+        snapshot["to_check"] = current["to_check"]
     if current["declared_elsewhere"]:
         snapshot["declared_elsewhere"] = current["declared_elsewhere"]
     if current["duty_paid"]:
@@ -2007,7 +2148,7 @@ def lodge(
         period_end=date.fromisoformat(current["period_end"]),
         lodged_on=lodged_on,
         entry_reference=(entry_reference or "").strip()[:100] or None,
-        nil_return=not current["lines"] and not current["adjustments"],
+        nil_return=_is_nil(current),
         snapshot=snapshot,
         lodged_by_user_id=user_id,
     )
@@ -2165,11 +2306,9 @@ def _finished_estimates(
 
     profiles = ProductProfiles(session, org_id)
     rates = session.query(ExciseRate).filter(ExciseRate.org_id == org_id).all()
-    declared = late_removals.declared_facts(session, org_id, None) + paid.dealt_with(None)
     for start, end, _ in pending:
         # Rates, levy and rounding still apply independently to each entry.
-        removals = late_removals.less_already_declared(buckets[start], late_removals.belonging_to(start, declared))
-        removals, _duty_paid = paid.split(paid.late(None).reconcile(removals), profiles)
+        removals, _duty_paid = paid.split(paid.undeclared(None, buckets[start], start), profiles)
         result = _period_lines(session, removals, start, profiles, rates)
         # _late_adjustments excludes amounts carried in ANY lodged snapshot.
         # The current draft contains the same pending set, with a later cutoff.
@@ -2278,6 +2417,7 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
         },
         "unlodged_periods": unlodged,
         "overdue_periods": overdue,
+        "on_no_entry": not_on_an_entry(session, org_id, frequency, today, paid),
         "year": {
             "from": year_ago.isoformat(),
             "duty": _money(year_duty),
@@ -2349,8 +2489,22 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         draft(session, org_id, start, frequency, today=today, licence_id=licence, paid=paid)
         for start, _end, licence in sorted(closing) + periods
     ]
+    nowhere = not_on_an_entry(session, org_id, frequency, today, paid)
+    count = f"{len(nowhere)} sale{' is' if len(nowhere) == 1 else 's are'} on no excise entry"
+    also = f" {count}: the Customs page says what to do." if nowhere else ""
     if not waiting:
-        return None
+        if not nowhere:
+            return None
+        return {
+            "id": "excise-on-no-entry",
+            "title": count,
+            "description": "Duty may still be owed on "
+            f"{'it' if len(nowhere) == 1 else 'them'}. The Customs page says what to do.",
+            "due_date": today.isoformat(),
+            "href": "/compliant/nz-alcohol/customs",
+            "action_label": "See what to check",
+            "overdue": False,
+        }
     current = waiting[0]
     due = date.fromisoformat(current["due"])
     cca = current.get("cca")
@@ -2360,13 +2514,13 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         return {
             "id": f"excise-lodgement-{current['period_start']}",
             "title": f"Excise for {current['label']}: register your CCA licences",
-            "description": "With several sites each CCA licence lodges its own entry. Register the licences first.",
+            "description": f"With several sites each CCA licence lodges its own entry. Register the licences first.{also}",
             "due_date": due.isoformat(),
             "href": "/compliant/nz-alcohol/premises",
             "action_label": "Register CCA licences",
             "overdue": today > due,
         }
-    nil = not current["lines"] and not current["adjustments"] and not current["problems"]
+    nil = _is_nil(current)
     entry = current.get("entry") or {}
     if nil:
         what = "nil return"
@@ -2380,6 +2534,9 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         if len(waiting) > 1
         else ""
     )
+    more += also
+    if doubtful := len(current["to_check"]):
+        more = f" Check {doubtful} sale{'' if doubtful == 1 else 's'} an earlier entry may already have.{more}"
     unanswered = sum(w["went_out"] is None for w in current["credited_waiting"])
     unmatched = len(current["credited_waiting"]) - unanswered
     if unmatched:
