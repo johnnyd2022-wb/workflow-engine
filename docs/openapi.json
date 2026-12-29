@@ -278,6 +278,21 @@
               "string",
               "null"
             ]
+          },
+          "seen": {
+            "additionalProperties": false,
+            "description": "Edit only: the credit note as the page showed it. If either has changed since, nothing is saved (409, `changed_elsewhere`).",
+            "properties": {
+              "gst_registered": {
+                "description": "Whether its invoice was issued under a GST registration.",
+                "type": "boolean"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
           }
         },
         "type": "object"

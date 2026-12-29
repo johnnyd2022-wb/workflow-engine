@@ -140,13 +140,13 @@ function invoiceStockNote(summary, productsOff = []) {
 var INVOICE_PARTS = { contact_id: 'customer', invoice_date: 'invoice date', due_date: 'due date', reference: 'reference', line_items: 'lines' };
 
 // The parts that differ between two payloads.
-function invoicePartsChanged(before, after) {
-  return Object.keys(INVOICE_PARTS).filter((part) => JSON.stringify(before[part]) !== JSON.stringify(after[part]));
+function invoicePartsChanged(before, after, names = INVOICE_PARTS) {
+  return Object.keys(names).filter((part) => JSON.stringify(before[part]) !== JSON.stringify(after[part]));
 }
 
-function invoicePartWords(parts) {
-  const names = parts.map((part) => INVOICE_PARTS[part]);
-  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+function invoicePartWords(parts, names = INVOICE_PARTS) {
+  const words = parts.map((part) => names[part]);
+  return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0];
 }
 
 function crmInvoiceSheet() {

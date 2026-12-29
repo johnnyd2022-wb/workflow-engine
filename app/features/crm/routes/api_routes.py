@@ -952,7 +952,8 @@ def _credit_note_call(action, status: int = 200):
         body = action(BizeCreditNoteService(session))
     except InvoiceError as exc:
         session.rollback()
-        return jsonify({"error": exc.message}), exc.status
+        code = getattr(exc, "code", None)
+        return jsonify({"error": exc.message, **({"code": code} if code else {})}), exc.status
     except Exception:
         session.rollback()
         raise
