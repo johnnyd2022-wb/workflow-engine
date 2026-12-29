@@ -163,6 +163,79 @@ def _customs(client, **more):
     return done.get_json()["record"]["id"]
 
 
+def many_customs(client, db, count, control="movement-evidence", start=0):
+    """``count`` finished records, each a minute newer than the one before. ``start`` counts minutes from an hour on."""
+    first = datetime.now(UTC) + timedelta(hours=1, minutes=start)
+    rows = [
+        ComplianceRecord(
+            org_id=client.org_id, framework_slug="customs-alcohol", control_id=control, record_type="attestation",
+            title=f"{control} {n}", status="complete", created_at=first + timedelta(minutes=n),
+        )
+        for n in range(count)
+    ]  # fmt: skip
+    db.add_all(rows)
+    db.commit()
+    return [str(row.id) for row in rows]
+
+
+def _records(client, **asked):
+    answer = client.get(RECORDS, query_string={"framework": "customs-alcohol", **asked})
+    assert answer.status_code == 200, answer.get_json()
+    return answer.get_json()
+
+
+def test_a_busy_check_never_hides_another_checks_records(client, db):
+    """CUSTOMS-HISTORY-200: only the newest 200 across all of Customs were sent, so this one had no history."""
+    old = _customs(client, status="open")
+    many_customs(client, db, 200)
+    mine = _records(client, control="record-retention")
+    assert [r["id"] for r in mine["records"]] == [old] and mine["records"][0]["closable"]
+    assert mine["total_count"] == 1
+
+    everything = _records(client)
+    assert len(everything["records"]) == 200 and everything["total_count"] == 201
+    assert [r["id"] for r in everything["outstanding"]] == [old]
+    assert {c["control_id"]: c["count"] for c in everything["checks"]} == {
+        "movement-evidence": 200, "record-retention": 1,
+    }  # fmt: skip
+    rest = _records(client, before=everything["records"][-1]["id"])
+    assert [r["id"] for r in rest["records"]] == [old] and rest["has_more"] is False
+    assert rest["outstanding"] == []
+
+
+def test_every_record_is_reached_once_even_when_one_is_added_meanwhile(client, db):
+    ids = many_customs(client, db, 7)
+    page = _records(client, limit=3)
+    seen = [r["id"] for r in page["records"]]
+    many_customs(client, db, 2, start=60)
+    while page["has_more"]:
+        page = _records(client, limit=3, before=seen[-1])
+        seen += [r["id"] for r in page["records"]]
+    assert seen == ids[::-1]
+
+
+def test_a_closed_record_far_back_is_not_outstanding(client, db):
+    old = _customs(client, status="open")
+    assert _close(client, old).status_code == 201
+    many_customs(client, db, 3)
+    page = _records(client, limit=2)
+    assert page["outstanding"] == [] and page["total_count"] == 4
+    assert _records(client, limit=2, before=page["records"][-1]["id"])["records"][-1]["closed"]["note"]
+
+
+@pytest.mark.parametrize("asked", [{"before": "x"}, {"before": str(uuid4())}, {"limit": 0}, {"limit": 201}])
+def test_a_page_that_cannot_be_given_is_refused(client, asked):
+    _customs(client)
+    assert client.get(RECORDS, query_string=asked).status_code == 400
+
+
+def test_the_audit_pack_holds_every_record(client, db):
+    many_customs(client, db, 230)
+    made = client.post("/api/compliant/reports/customs-alcohol", json={})
+    assert made.status_code in (200, 201), made.get_json()
+    assert len(made.get_json()["report"]["payload"]["records"]) == 230
+
+
 def _customs_state(client):
     frameworks = client.get("/api/compliant/overview").get_json()["frameworks"]
     controls = next(f for f in frameworks if f["slug"] == "customs-alcohol")["controls"]

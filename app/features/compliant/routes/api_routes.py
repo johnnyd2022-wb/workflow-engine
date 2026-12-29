@@ -684,14 +684,18 @@ def create_alcohol_product():
 def list_records():
     try:
         framework_slug = query_text("framework", max_length=80) or None
+        control_id = query_text("control", max_length=160) or None
+        before = query_text("before", max_length=36) or None
+        limit = query_int("limit", default=200, minimum=1, maximum=200)
     except InvalidInputError as exc:
         return exc.response()
     if framework_slug and framework_by_slug(framework_slug) is None:
         return jsonify({"error": "Unknown framework"}), 400
-    records = _service().records(_org_id(), framework_slug)
-    # A closure is shown on the record it closed, so it isn't counted as another one.
-    total = sum(1 for record in records if not is_closing(record))
-    return jsonify({"records": _service().serialised_records(records, 200), "total_count": total}), 200
+    try:
+        page = _service().records_page(_org_id(), framework_slug, control_id, UUID(before) if before else None, limit)
+    except (LookupError, ValueError):
+        return InvalidInputError({"before": "Send the id of a record in this list."}).response()
+    return jsonify(page), 200
 
 
 @api_bp.route("/api/compliant/records/<record_id>/close", methods=["POST"])
