@@ -104,6 +104,7 @@ def test_a_draft_is_edited_and_deleted_and_an_approved_one_voided(page, shop):
     sheet = _open(page)
     page.locator("[data-new-credit]").click()
     sheet.get_by_role("button", name="+ Add another amount").click()
+    expect(sheet.locator('[data-field="desc"]').last).to_be_focused()  # or it takes the cursor from the next field
     sheet.get_by_label("What amount 1 is for").fill("Wrong price")
     sheet.get_by_label("Amount 1", exact=True).fill("5")
     sheet.locator("[data-credit-save]").click()
@@ -146,6 +147,7 @@ def test_the_amount_shown_is_the_amount_credited_when_gst_registration_changed_s
     sheet = _open(page)
     page.locator("[data-new-credit]").click()
     sheet.get_by_role("button", name="+ Add another amount").click()  # an added amount has GST unless told not to
+    expect(sheet.locator('[data-field="desc"]').last).to_be_focused()  # or it takes the cursor from the next field
     sheet.get_by_label("What amount 1 is for").fill("Wrong price")
     sheet.get_by_label("Amount 1", exact=True).fill("10")
     expect(sheet.locator("[data-credit-totals] .iv-totals__grand")).to_contain_text(f"${amount:.2f}")
@@ -282,6 +284,7 @@ def test_a_quantity_that_no_longer_fits_can_be_taken_out(page, shop):
     expect(quantity).to_be_enabled()
     quantity.fill("")
     sheet.get_by_role("button", name=re.compile("Add another amount")).click()
+    expect(sheet.locator('[data-field="desc"]').last).to_be_focused()  # or it takes the cursor from the next field
     sheet.locator('[data-field="desc"]').fill("Late")
     sheet.locator('[data-field="price"]').fill("5")
     sheet.locator("[data-credit-save]").click()
