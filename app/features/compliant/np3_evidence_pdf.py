@@ -26,6 +26,7 @@ from app.features.compliant.modules.nz_alcohol.np3_audit import (
     training_category_key,
     training_category_label,
 )
+from app.features.compliant.pdf_rows import table_of_text
 
 _LEGACY_COMPETENCY = {"observed-competent": "Competent", "refresher-needed": "Refresher needed"}
 
@@ -210,7 +211,7 @@ def _log_table(
 ) -> None:
     data = [[_table_cell(header, styles, header=True) for header in headers]]
     data.extend([_table_cell(value, styles) for value in record] for record in records)
-    table = Table(data, colWidths=widths, repeatRows=1)
+    table = table_of_text(data, widths, A4[1] - 36 * mm - 20)  # less the margins and padding
     table.setStyle(
         TableStyle(
             [

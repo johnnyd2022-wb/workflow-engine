@@ -159,11 +159,23 @@ window.CoreAPI = window.CoreAPI || {
         });
     },
     
+    // Saving the same step again after an error may repeat one that did reach the server. The repeat is sent just as the
+    // first was, place in the order included, so the server answers with the step it already added (idempotency.py).
+    _unansweredStep: null,
     async addStep(processId, stepData) {
-        return this.request(`/processes/${processId}/steps`, {
+        const { step_number, position, ...typed } = stepData;
+        const what = JSON.stringify([processId, typed]);
+        if (this._unansweredStep?.what !== what) {
+            this._unansweredStep = { what, body: stepData, key: this._newIdempotencyKey() };
+        }
+        const sent = this._unansweredStep;
+        const saved = await this.request(`/processes/${processId}/steps`, {
             method: 'POST',
-            body: stepData,
+            body: sent.body,
+            headers: { 'Idempotency-Key': sent.key },
         });
+        if (this._unansweredStep === sent) this._unansweredStep = null;
+        return saved;
     },
     
     async updateStep(processId, stepId, stepData, expectedUpdatedAt) {
