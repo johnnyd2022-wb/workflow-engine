@@ -119,6 +119,33 @@ def test_the_consignments_on_record_can_all_be_read(admin_page: Page, size):
     expect(rows).to_have_count(5)
 
 
+def test_an_older_servers_records_are_not_listed_as_shipments(admin_page: Page):
+    """Codex on !1096: with an answer from before the list, a ticked check showed as 0 L to nobody."""
+    page = admin_page
+    _switch_on_wine(page)
+    plan = {"mode": "registered", "plan_reference": "WSMP 9", "wine_exporter": True}
+    assert page.request.put("/api/compliant/wine/plan", data=plan, headers=csrf_headers(page)).ok
+    ticked = {"framework": "wine-export", "control": "customs-export-clearance", "title": "Checked Customs paperwork"}
+    assert page.request.post("/api/compliant/wine/records", data=ticked, headers=csrf_headers(page)).ok
+
+    def older(route):
+        answer = route.fetch().json()
+        record = {"id": "1", "title": "Checked Customs paperwork", "period_start": "2026-12-20", "details": {}}
+        answer["export"]["consignments"] = [record]
+        del answer["export"]["consignment_total"]
+        route.fulfill(json=answer)
+
+    page.route("**/api/compliant/wine", older)
+    page.goto("/compliant/nz-alcohol/wine")
+    expect(page.locator("[data-wine-root]")).to_have_attribute("aria-busy", "false")
+    expect(page.locator("[data-levy]")).to_contain_text("0 L exported")
+    expect(page.locator("[data-wine-error]")).to_be_hidden()
+    expect(page.get_by_role("region", name="Consignments")).to_have_count(0)
+    page.unroute("**/api/compliant/wine")
+    page.reload()
+    expect(page.get_by_role("region", name="Consignments")).to_contain_text("No consignments recorded yet.")
+
+
 def test_checklist_record_and_problem_report_from_the_page(admin_page: Page):
     page = admin_page
     errors: list[str] = []

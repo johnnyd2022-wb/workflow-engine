@@ -209,7 +209,8 @@
     });
     var before = card.querySelector('[data-consignments]');
     if (before) before.remove();
-    card.append(consignmentList(register));
+    // A server from before this list sends records that aren't shipments too, and no total: show nothing, as it did.
+    if (register.consignment_total !== undefined) card.append(consignmentList(register));
   }
 
   var KIND_TEXT = { commercial: 'Commercial', small_trade: 'Small trade', trade_sample: 'Trade sample' };
@@ -218,8 +219,8 @@
 
   // Latest to ship first, more each time. The page starts with the first 100, and asks for the ones after those.
   function consignmentList(register) {
-    var rows = register.consignments || [];
-    var total = register.consignment_total === undefined ? rows.length : register.consignment_total; // an older server
+    var rows = register.consignments;
+    var total = register.consignment_total;
     var left = total > rows.length; // whether the server has more than these
     var shown = FEW;
     var list = el('ul', { className: 'wine-rows' });
