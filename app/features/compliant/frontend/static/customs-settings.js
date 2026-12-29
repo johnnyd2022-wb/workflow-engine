@@ -40,6 +40,17 @@
       return el('label', { className: 'customs-field' }, [el('span', { className: 'customs-field__label', text: label }), suffix ? el('span', { className: 'customs-field__with' }, [input, el('span', { className: 'customs-field__suffix', text: suffix })]) : input]);
     }
 
+    // Who changed the setup, when, and from what to what: an auditor asks why a product's duty moved.
+    function addHistory(f, p) {
+      var history = p.history || []; // absent from an answer sent before the deploy that added it
+      if (!history.length || !U.setupChange) return;
+      f.append(el('details', { className: 'customs-inline-details customs-product__history', 'data-setup-history': '' }, [
+        el('summary', { text: 'Setup history · ' + U.plural(history.length, 'change') }),
+        el('ul', {}, history.map(function (change) { return el('li', { text: U.setupChange(change) }); })),
+        el('p', { className: 'excise-hint', text: 'Changes made before biz-e kept this history aren\'t listed. A lodged entry keeps the setup it was lodged with.' }),
+      ]));
+    }
+
     async function loadProducts(savedProfileId) {
       if (categories === null) {
         var cat = await api('GET', '/api/compliant/nz-alcohol/excise/categories');
@@ -95,6 +106,7 @@
           });
           var when = new Date(p.not_alcohol.marked_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
           f.append(who, el('p', { className: 'customs-product__note', text: 'Left out of excise. Marked by ' + (p.not_alcohol.marked_by || 'someone who has left') + ' on ' + when + '.' }), el('div', { className: 'customs-product__actions' }, [undo]));
+          addHistory(f, p);
           wrap.append(f);
           return;
         }
@@ -115,18 +127,36 @@
           });
           actions.append(mark);
         }
-        f.append(who, fields, actions);
+        var said = el('p', { className: 'customs-product__said', role: 'alert', hidden: '' });
+        f.append(who, fields, actions, said);
+        addHistory(f, p);
+        // A save sends only what was changed here, so it can't undo what somebody else saved meanwhile.
+        function setup() {
+          return { excise_category: type.value, pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value };
+        }
+        var shown = window.BizeEdits.open(setup());
+        function say(words) { said.textContent = words; said.hidden = false; }
         f.addEventListener('submit', async function (e) {
-          e.preventDefault(); fail(''); save.disabled = true;
-          try {
-            var selection = madeBy ? p.workflows[madeBy.value] : p;
-            var saved = await api('PUT', '/api/compliant/nz-alcohol/excise/products', {
-              profile_id: p.profile_id, process_id: selection ? selection.process_id : null,
-              output_id: selection ? selection.output_id : null, excise_category: type.value,
-              pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value,
-            });
-            await loadProducts(saved.saved_profile_id);
-          } catch (err) { fail(err.message); save.disabled = false; }
+          e.preventDefault(); fail(''); said.hidden = true;
+          var selection = madeBy ? p.workflows[madeBy.value] : p;
+          var linking = Boolean(madeBy && selection);
+          save.disabled = true;
+          var out = await window.BizeEdits.save({
+            shown: shown, on: f, name: p.name, leave: 'reload the page',
+            // Only linking it to its workflow output is a change too.
+            form: linking && !window.BizeEdits.changes(shown, setup()) ? undefined : setup(),
+            send: function (body) {
+              return api('PUT', '/api/compliant/nz-alcohol/excise/products', Object.assign({
+                profile_id: p.profile_id, process_id: selection ? selection.process_id : null,
+                output_id: selection ? selection.output_id : null,
+              }, body));
+            },
+          });
+          if (out.late) return;
+          save.disabled = false;
+          if (out.unchanged) return say('You haven\'t changed anything for this product.');
+          if (out.error) return say(out.error);
+          loadProducts(out.saved.saved_profile_id).catch(function (err) { fail(err.message); });
         });
         wrap.append(f);
       });

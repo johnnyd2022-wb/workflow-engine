@@ -104,28 +104,50 @@ orchestration; it is not a live production deployment or a real container rehear
 
 ## The admin site's database login
 
-The staff admin site doesn't share the customer app's database login. It signs in as `workflow_admin`,
-which may use only the tables listed in `app/admin_site/db_role.py`; Postgres refuses everything else.
-`scripts/run_admin.sh` does this before it touches the running site:
+The staff admin site doesn't share the customer app's database login. It has two of its own,
+`workflow_admin` and `workflow_admin_2`, which may use only the tables listed in
+`app/admin_site/db_role.py`; Postgres refuses everything else. The site uses one at a time and they take
+turns, so a deploy never changes the login of the site that is running. `scripts/run_admin.sh`:
 
 1. reads the site's own password from KeePassXC (`ADMIN_DB_PASSWORD_TEST` or `ADMIN_DB_PASSWORD_PROD`),
    and stops if there is none. Create it once with `python3 scripts/test_secrets.py init` or
    `python3 scripts/prod_secrets.py init`;
-2. as the database owner, creates the role if it is missing and resets its password and permissions to
-   the list (`workflow admin-db-role apply`);
-3. signs in with the new image as the role and checks every permission (`workflow admin-db-role check`).
+2. as the database owner, sets up the login the running site is **not** using: password and exactly the
+   permissions on the list (`workflow admin-db-role apply`);
+3. signs in with the new image and checks every permission (`workflow admin-db-role check`), then starts the
+   new site beside the old one to see that it answers;
+4. swaps them. If the new site doesn't answer, or the script is stopped, it starts the old one again;
+5. renames the old site to `-discarded`, switches its login off (no sign-in, no password, no permissions:
+   `workflow admin-db-role retire`) and removes it. Only then does it report success.
 
-If a step fails, the old site is not stopped or replaced. The site checks again as it starts, and in test and
-production it won't serve pages on any other login. An app deploy doesn't change the role, so when a
-migration recreates a table on the list, deploy the admin site afterwards. Passwords go to the
-containers by name, and Postgres is sent only a hash.
+The site checks its login again as it starts, and in test and production it won't serve pages on any
+other. An app deploy doesn't change these logins, so when a migration recreates a table on the list, deploy
+the admin site afterwards. Passwords go to the containers by name, and Postgres is sent only a hash.
 
 To change the password, **rename** the KeePassXC entry (keep the old one), run `init` again and deploy the
-admin site. Step 2 changes the password in the database before step 3 checks it. If step 3 then fails, the
-old site is still running but can't open new database connections, so staff may be locked out of it. Fix
-what the message names and deploy again. If that takes time, rename the old entry back and run
-`scripts/run_admin.sh` again: step 2 puts the old password back and the running site recovers, even if
-step 3 still fails. Delete the old entry once the new site is up.
+admin site. The running site keeps its old password until it is replaced. Delete the old entry once the new
+site is up.
+
+### If a deploy of the admin site goes wrong
+
+**Run `scripts/run_admin.sh` again.** That is the fix in every case below; it is safe to repeat.
+
+- *It said the site was not replaced.* Staff still have the old site. Fix what the message names first.
+- *It was killed outright, or the machine restarted.* Staff may have no site until you run it again. It starts
+  by putting the old site back, or by finishing the swap if the new one works.
+- *It said the old login could not be switched off.* The new site is up, but the old login may still have
+  wider permissions than it should, so don't leave it.
+
+If the script can't run at all and staff have no site, put the old one back by hand (production names; on
+test they start `workflow-engine-admin-test`). It works only while `workflow-engine-admin-previous` exists. Never
+start a `-discarded` one: its login is off, so staff couldn't use it.
+
+```bash
+docker ps -a --filter name=workflow-engine-admin      # is there a -previous container?
+docker rm -f workflow-engine-admin                    # the new one that doesn't work, if there is one
+docker rename workflow-engine-admin-previous workflow-engine-admin
+docker start workflow-engine-admin
+```
 
 ## Shared rate-limit store (Valkey)
 

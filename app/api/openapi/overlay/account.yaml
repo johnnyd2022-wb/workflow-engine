@@ -115,5 +115,10 @@ operations:
     summary: Revoke grant
   mcp_update_settings:
     summary: Update settings
-    # 409: switching assistants on with more than one worker and no shared rate-limit store (design review S4).
+    # 409: more access with more than one worker and no shared rate-limit store (design review S4), or the settings
+    # changed since the page opened (code assistant_access_changed, or reload_needed without `seen`).
+    description: >-
+      Save what changed of the switch, the roles and contact sharing, with `seen`: all three as the page showed them.
+      If they have changed since, nothing is saved (409). Switching assistants off always works: when the rest of the
+      request is out of date only that is saved, and `notice` says so.
     errors: [400, 409]

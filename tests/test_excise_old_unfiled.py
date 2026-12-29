@@ -2,11 +2,13 @@
 (WB EXCISE-OLD-UNFILED-NOT-COUNTED)."""
 
 import random
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 
+from app.core.db.models.organisation import Organisation
 from app.features.compliant.modules.nz_alcohol import excise
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
 from tests.test_excise import world  # noqa: F401 -- shared fixture
@@ -74,6 +76,47 @@ def test_the_last_12_months_duty_is_not_changed_by_an_older_entry(world):  # noq
     assert after["year"] == before and _counts(after) == (13, 13)
 
 
+@pytest.mark.parametrize(
+    ("joined", "remind_from", "to_lodge"),
+    [
+        (date(2026, 9, 4), None, 10),  # only the last year's, as before
+        (date(2024, 1, 15), None, 32),  # in biz-e since then: January 2024 to August 2026
+        (date(2026, 9, 4), "2024-01-01", 32),  # it asked to be reminded from then
+    ],
+)
+def test_months_from_before_the_business_was_in_biz_e_are_not_to_lodge(world, joined, remind_from, to_lodge):  # noqa: F811
+    """Whistlebird's history was brought in, so its profile is dated January 2023, but it joined biz-e in September 2026
+    and lodged the months before that elsewhere. The page told it 35 more entries were overdue."""
+    began = datetime(2023, 1, 17, tzinfo=UTC)
+    world["db"].query(Organisation).filter_by(id=world["org"].id).update(
+        {"created_at": datetime(joined.year, joined.month, joined.day, tzinfo=UTC)}
+    )
+    for month in (9, 10):
+        _lodge(world, date(2026, month, 1), "monthly", date(2026, 11, 5))
+    settings = {"excise_frequency": "monthly", "excise_tracking_from": remind_from}
+    profile = SimpleNamespace(settings=settings, created_at=began)
+    where = excise.position(world["db"], world["org"].id, profile, today=date(2026, 11, 5))
+    assert _counts(where) == (to_lodge, to_lodge)
+
+
+def test_a_month_in_the_last_year_counts_though_the_business_joined_after_it(world):  # noqa: F811
+    """As on main: 10 bottles left in July, it joined biz-e in September, and nobody has lodged July."""
+    began, today = datetime(2023, 1, 17, tzinfo=UTC), date(2026, 11, 5)
+    world["sell"](world["lot"]("VAT1", 100), "10", date(2026, 7, 10), "INV-1")
+    world["db"].query(Organisation).filter_by(id=world["org"].id).update(
+        {"created_at": datetime(2026, 9, 4, tzinfo=UTC)}
+    )
+    day = date(2025, 10, 1)
+    while day < date(2026, 11, 1):
+        if day.month != 7:
+            _lodge(world, day, "monthly", today)
+        day = excise._months_after(day, 1)
+    profile = SimpleNamespace(settings={"excise_frequency": "monthly"}, created_at=began)
+    where = excise.position(world["db"], world["org"].id, profile, today=today)
+    assert _counts(where) == (1, 1)
+    assert Decimal(str(where["year"]["estimated_duty"])) > 0
+
+
 def test_each_licence_counts_its_own_old_entry(two_ccas):  # noqa: F811
     today = date(2027, 8, 25)  # July 2026 to June 2027 began over a year ago
     assert _counts(_position(two_ccas, "twelve_monthly", today, "2026-07-01")) == (2, 2)
@@ -97,6 +140,38 @@ def test_months_before_any_licence_are_not_to_lodge(two_ccas, today, to_lodge): 
     where = _position(two_ccas, "monthly", today, "2025-07-01")
     assert where["unlodged_periods"] == to_lodge
     assert _counts(where) == _waiting(two_ccas, today, "2025-07-01")
+
+
+def test_the_reminder_to_register_outlives_the_last_licence(two_ccas):  # noqa: F811
+    """Codex on !1061: both licences ended on 31 July. August can't be lodged by either, so it isn't counted, but
+    somebody still has to renew them."""
+    for key in ("lma", "oss"):
+        two_ccas[key].valid_until = date(2026, 7, 31)
+    two_ccas["db"].commit()
+    today, profile = date(2026, 9, 25), _profile("monthly", "2026-08-01")
+    alert = excise.reminder(two_ccas["db"], two_ccas["org"].id, profile, today=today)
+    assert (alert["href"], alert["due_date"], alert["overdue"]) == (
+        "/compliant/nz-alcohol/premises",
+        "2026-09-21",
+        True,
+    )
+    assert "register your CCA licences" in alert["title"]
+    assert _counts(_position(two_ccas, "monthly", today, "2026-08-01")) == (0, 0)
+
+
+def test_a_business_that_joined_later_is_still_told_its_licences_have_expired(two_ccas):  # noqa: F811
+    """No "Remind me from", a profile dated years back, and licences that ended before it joined biz-e."""
+    for key in ("lma", "oss"):
+        two_ccas[key].valid_until = date(2026, 7, 31)
+    joined = {"created_at": datetime(2026, 8, 20, tzinfo=UTC)}
+    two_ccas["db"].query(Organisation).filter_by(id=two_ccas["org"].id).update(joined)
+    for key in ("lma", "oss"):
+        for month in range(1, 8):
+            _lodge(two_ccas, date(2026, month, 1), "monthly", date(2026, 9, 25), licence_id=two_ccas[key].id)
+    began = datetime(2023, 1, 17, tzinfo=UTC)
+    profile = SimpleNamespace(settings={"excise_frequency": "monthly"}, created_at=began)
+    alert = excise.reminder(two_ccas["db"], two_ccas["org"].id, profile, today=date(2026, 9, 25))
+    assert "register your CCA licences" in alert["title"] and alert["overdue"]
 
 
 @pytest.mark.parametrize("seed", range(4))

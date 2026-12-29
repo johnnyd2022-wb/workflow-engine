@@ -5,6 +5,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
 from sqlalchemy import Numeric, and_, case, exists, func, or_, text, true
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
@@ -511,6 +512,21 @@ class InventoryRepository:
             _ = item.updated_at
             return item
 
+    def sellable_lots(self, org_id: UUID, source_output_ids):
+        """The ids of the lots a sale of these workflow outputs could take from now, as a query."""
+        from app.core.services.lot_holds import held_lot_ids_subquery
+
+        return self.db.query(InventoryItem.id).filter(
+            InventoryItem.org_id == org_id,
+            InventoryItem.source_output_id.in_(source_output_ids),
+            InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
+            producer_goods_predicate(),
+            physical_stock_predicate(),
+            InventoryItem.quantity > 0,
+            # GL-P02: a lot on quality hold is never matched to a sale; the next lot is.
+            InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
+        )
+
     def consume_final_product_fifo(
         self,
         org_id: UUID,
@@ -522,6 +538,7 @@ class InventoryRepository:
         correlation_id: UUID | None = None,
         site_id: UUID | None = None,
         label: str | None = None,
+        within: set[UUID] | None = None,
     ) -> list[dict]:
         """Consume `quantity` units of the FINAL_PRODUCT lots made from workflow output
         `source_output_id` (`steps.outputs[].id`, wb NAMEID-FIFO), draining
@@ -539,6 +556,9 @@ class InventoryRepository:
         each make a "Gin 700ml", and either can be renamed. A lot with no output id (stock
         entered before outputs were linked) is never drawn here. `label` is display text for
         error messages only.
+
+        `within` is the lots the caller locked before it changed any stock, when it takes for several
+        sale lines: one that turned up since isn't used, because locking it now could deadlock.
         """
         if not isinstance(source_output_id, UUID):
             raise ValueError("Say which product (workflow output) to take stock from")
@@ -547,7 +567,6 @@ class InventoryRepository:
         if needed is None or not needed.is_finite() or needed <= 0:
             raise ValueError("quantity must be a positive finite number")
         from app.core.db.site_operations import resolve_site
-        from app.core.services.lot_holds import held_lot_ids_subquery
 
         selected_site = resolve_site(self.db, org_id, site_id)
 
@@ -563,31 +582,16 @@ class InventoryRepository:
             # 20261226001, must not stop every sale from matching. The rest follow, oldest first.
             batch_number = InventoryItem.extra_data["batch_number"].astext
             batch_number_sort = case((batch_number.op("~")(r"^-?[0-9]+$"), batch_number.cast(Numeric)))
-            # Read again under the lock, as get_inventory_item_by_id_for_update explains.
-            self.db.flush()
-            items = (
-                self.db.query(InventoryItem)
-                .filter(
-                    InventoryItem.org_id == org_id,
-                    InventoryItem.source_output_id == source_output_id,
-                    InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
-                    producer_goods_predicate(),
-                    physical_stock_predicate(),
-                    InventoryItem.quantity > 0,
-                    # GL-P02: a lot on quality hold is never matched to a sale; the next lot is.
-                    InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
-                )
-                .order_by(
-                    batch_number_sort.asc().nulls_last(),
-                    InventoryItem.purchase_date.asc().nulls_last(),
-                    InventoryItem.created_at.asc(),
-                )
-                .with_for_update()
-                .populate_existing()
+            matching = self.sellable_lots(org_id, [source_output_id]).order_by(
+                batch_number_sort.asc().nulls_last(),
+                InventoryItem.purchase_date.asc().nulls_last(),
+                InventoryItem.created_at.asc(),
             )
+            if within is not None:
+                matching = matching.filter(InventoryItem.id.in_(within))
             if selected_site is not None:
-                items = items.filter(InventoryItem.site_id == selected_site)
-            items = items.all()
+                matching = matching.filter(InventoryItem.site_id == selected_site)
+            items = self.lock_lots(org_id, lambda: [lot_id for (lot_id,) in matching])
             # Plan 1.2: counted goods move in whole units and a unit is never split between
             # batches. A lot left holding a fraction (old data) gives up only its whole units;
             # the fraction waits for a stocktake correction.
@@ -742,6 +746,101 @@ class InventoryRepository:
             self.db.commit()
         return {"inventory_item_id": str(item.id), "quantity_consumed": str(amount), "unit": item.unit}
 
+    def lock_lots(self, org_id: UUID, find, *, wait: bool = True) -> list[InventoryItem] | None:
+        """Lock the lots whose ids ``find()`` returns and read them again, in the order it returns them. A sale may
+        have changed one since it was loaded.
+
+        Lots are locked by id everywhere, so two requests that need the same ones can't each hold what the other is
+        waiting for. Which lots those are can change while this waits, so ``find`` is asked again once they are held.
+        If it names others, everything taken here is let go (the savepoint) and it starts over with those as well.
+        One that isn't this business's, or doesn't exist, is left out of the answer.
+
+        The transaction must hold no other lot yet, or the order means nothing: lock everything it needs in one call.
+        Tests refuse it otherwise (``tests/lock_order.py``).
+
+        ``wait=False`` returns None when somebody else holds one: for a caller that has already written stock events,
+        which hold a lock that whoever has the lot may be waiting for.
+        """
+        self.db.flush()
+        wanted = set(find())
+        while True:
+            savepoint = self.db.begin_nested()
+            try:
+                lots = {
+                    lot.id: lot
+                    for lot in self.db.query(InventoryItem)
+                    .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(wanted))
+                    .order_by(InventoryItem.id)
+                    .with_for_update(nowait=not wait)
+                    .populate_existing()
+                }
+            except OperationalError as exc:
+                if wait or getattr(exc.orig, "pgcode", None) != "55P03":  # lock_not_available
+                    raise
+                savepoint.rollback()
+                return None
+            found = find()
+            if wanted.issuperset(found):
+                savepoint.commit()
+                return [lots[lot_id] for lot_id in found if lot_id in lots]
+            savepoint.rollback()
+            wanted.update(found)
+
+    def same_batch_at(self, item, location_id, *, stocktake_return=False, stocktake_writeoff=False) -> list[UUID]:
+        """The lot at a place that stock moved there from ``item`` is added to, if there is one."""
+        from app.core.db.models.stock_location import StockTransfer
+
+        if not item.supplier_batch_number:
+            return []
+        org_id = item.org_id
+        # One batch can be short in two places, or in two deliveries. What is gone from each is held
+        # together: it isn't stock, so only its product, batch and production run have to match, and
+        # each move record names the lot it was missing from.
+        linked_destination = (
+            true()
+            if stocktake_writeoff
+            else InventoryItem.id.in_(linked_stock_lots(self.db, org_id, item.id))
+            if stocktake_return
+            else self.db.query(StockTransfer.id)
+            .filter(
+                StockTransfer.org_id == org_id,
+                or_(
+                    and_(StockTransfer.from_item_id == item.id, StockTransfer.to_item_id == InventoryItem.id),
+                    and_(StockTransfer.to_item_id == item.id, StockTransfer.from_item_id == InventoryItem.id),
+                ),
+            )
+            .exists()
+        )
+        found = (
+            # nosemgrep: name-as-identifier-filter -- name is one of 15 equal lot-identity columns and a recorded StockTransfer must link the two rows
+            self.db.query(InventoryItem.id)
+            .filter(
+                InventoryItem.org_id == org_id,
+                InventoryItem.name == item.name,
+                InventoryItem.supplier_batch_number == item.supplier_batch_number,
+                InventoryItem.site_id == item.site_id,
+                InventoryItem.unit == item.unit,
+                InventoryItem.inventory_type == item.inventory_type,
+                InventoryItem.supplier == item.supplier,
+                or_(stocktake_writeoff, InventoryItem.purchase_date == item.purchase_date),
+                or_(stocktake_writeoff, InventoryItem.expiry_date == item.expiry_date),
+                InventoryItem.source_execution_id == item.source_execution_id,
+                InventoryItem.source_execution_step_id == item.source_execution_step_id,
+                InventoryItem.source_output_id == item.source_output_id,
+                InventoryItem.source_step_name == item.source_step_name,
+                InventoryItem.transfer_receipt_id.is_(None),
+                producer_stock_predicate(),
+                linked_destination,
+                InventoryItem.location_id.is_(None)
+                if location_id is None
+                else InventoryItem.location_id == location_id,
+                InventoryItem.id != item.id,
+            )
+            .order_by(InventoryItem.id)
+            .first()
+        )
+        return [found.id] if found else []
+
     def move_lot(
         self,
         org_id: UUID,
@@ -753,6 +852,7 @@ class InventoryRepository:
         user_id: UUID | None = None,
         commit: bool = True,
         *,
+        may_move=None,
         stocktake_return: bool = False,
         stocktake_writeoff: bool = False,
     ):
@@ -763,6 +863,9 @@ class InventoryRepository:
         recorded as direction "out" (an excise removal), crossing back in as "in".
         ``stocktake_writeoff`` is a stocktake's own record of stock that is gone, into its
         write-off place: nothing travels, so the dispatch and receipt rules don't apply to it.
+        ``may_move(lot)`` is the caller's own check on the lot (None if there isn't one). It is asked once the lots
+        are locked and before anything changes. A caller must not lock the lot to check it first: this then takes
+        the locks out of order, and two moves can each wait for the other.
         Returns ``(new_item, transfer)``.
         """
         from app.core.db.models.organisation import Organisation
@@ -777,7 +880,25 @@ class InventoryRepository:
         amount = _parse_quantity(quantity)
         if amount is None or not amount.is_finite() or amount <= 0:
             raise ValueError("quantity must be more than 0")
-        item = self.get_inventory_item_by_id_for_update(item_id, org_id)
+
+        def lots_to_move() -> list[UUID]:
+            """The lot, then the one of its batch already at the destination."""
+            source = (
+                self.db.query(InventoryItem)
+                .filter(InventoryItem.id == item_id, InventoryItem.org_id == org_id)
+                .populate_existing()
+                .one_or_none()
+            )
+            if source is None:
+                return []
+            there = self.same_batch_at(
+                source, to_location_id, stocktake_return=stocktake_return, stocktake_writeoff=stocktake_writeoff
+            )
+            return [source.id, *there]
+
+        item, existing = [*self.lock_lots(org_id, lots_to_move), None, None][:2]
+        if may_move is not None:
+            may_move(item)
         if item is None:
             raise ValueError("Stock not found")
         if item.transfer_receipt_id and not stocktake_writeoff:
@@ -831,55 +952,6 @@ class InventoryRepository:
 
         quantity_before = str(current)
         # Same batch already at the destination (e.g. moving stock back): add to it.
-        existing = None
-        # One batch can be short in two places, or in two deliveries. What is gone from each is held
-        # together: it isn't stock, so only its product, batch and production run have to match, and
-        # each move record names the lot it was missing from.
-        if item.supplier_batch_number:
-            linked_destination = (
-                true()
-                if stocktake_writeoff
-                else InventoryItem.id.in_(linked_stock_lots(self.db, org_id, item.id))
-                if stocktake_return
-                else self.db.query(StockTransfer.id)
-                .filter(
-                    StockTransfer.org_id == org_id,
-                    or_(
-                        and_(StockTransfer.from_item_id == item.id, StockTransfer.to_item_id == InventoryItem.id),
-                        and_(StockTransfer.to_item_id == item.id, StockTransfer.from_item_id == InventoryItem.id),
-                    ),
-                )
-                .exists()
-            )
-            existing = (
-                # nosemgrep: name-as-identifier-filter -- name is one of 15 equal lot-identity columns and a recorded StockTransfer must link the two rows
-                self.db.query(InventoryItem)
-                .filter(
-                    InventoryItem.org_id == org_id,
-                    InventoryItem.name == item.name,
-                    InventoryItem.supplier_batch_number == item.supplier_batch_number,
-                    InventoryItem.site_id == item.site_id,
-                    InventoryItem.unit == item.unit,
-                    InventoryItem.inventory_type == item.inventory_type,
-                    InventoryItem.supplier == item.supplier,
-                    or_(stocktake_writeoff, InventoryItem.purchase_date == item.purchase_date),
-                    or_(stocktake_writeoff, InventoryItem.expiry_date == item.expiry_date),
-                    InventoryItem.source_execution_id == item.source_execution_id,
-                    InventoryItem.source_execution_step_id == item.source_execution_step_id,
-                    InventoryItem.source_output_id == item.source_output_id,
-                    InventoryItem.source_step_name == item.source_step_name,
-                    InventoryItem.transfer_receipt_id.is_(None),
-                    producer_stock_predicate(),
-                    linked_destination,
-                    InventoryItem.location_id.is_(None)
-                    if to_location_id is None
-                    else InventoryItem.location_id == to_location_id,
-                    InventoryItem.id != item.id,
-                )
-                .with_for_update()
-                .order_by(InventoryItem.id)
-                .first()
-            )
         if existing is not None:
 
             def identity_extra(lot):
@@ -960,6 +1032,7 @@ class InventoryRepository:
             created_by_user_id=user_id,
         )
         self.db.add(transfer)
+        self.db.flush()  # gives the transfer the id its event names
         EventWriter(self.db, org_id).emit(
             event_type="inventory_item.quantity_adjusted",
             entity_type="inventory_item",
@@ -971,6 +1044,7 @@ class InventoryRepository:
                 "delta": str(-amount),
                 "reason": "stock_transfer",
                 "reference": f"moved to {new_item.id}",
+                "transfer_id": str(transfer.id),
             },
             diff={"quantity": {"before": quantity_before, "after": str(item.quantity)}},
         )

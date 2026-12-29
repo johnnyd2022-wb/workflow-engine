@@ -100,6 +100,11 @@ html[data-spa-theme="dark"] #page-content .st-shell .st-chip-button[aria-pressed
 .st-resolve { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px dashed var(--ui-border); }
 .st-part { display: grid; grid-template-columns: 1.6fr .6fr 1.2fr .9fr 1.4fr auto; gap: 8px; align-items: end; }
 #page-content .st-shell .st-part select, #page-content .st-shell .st-part input { width: 100%; min-width: 0; min-height: 40px; height: 40px; padding: 6px 10px; font-size: 14px; border-radius: 8px; box-sizing: border-box; }
+.st-ask { padding: 12px 14px; border: 1px solid rgba(217, 119, 6, .5); border-radius: 8px; background: rgba(217, 119, 6, .08); color: var(--ui-text); font-size: 14px; }
+.st-ask[hidden], .st-resolve > .st-row[hidden] { display: none; }
+#page-content .st-shell .st-ask p { margin: 0; color: var(--ui-text); font-size: 14px; }
+.st-ask ul { margin: 6px 0 10px; padding-left: 1.1em; overflow-wrap: anywhere; }
+#page-content .st-shell .st-ask .st-ask__question { margin-bottom: 10px; font-weight: 600; }
 .st-done-list { margin: 0; padding-left: 1.1em; font-size: 13px; color: var(--ui-text-muted); }
 .st-link-btn { align-self: flex-start; padding: 6px 0; border: 0; background: none; color: var(--ui-accent-strong, #115e59); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 html[data-spa-theme="dark"] .st-link-btn { color: var(--ui-accent); }

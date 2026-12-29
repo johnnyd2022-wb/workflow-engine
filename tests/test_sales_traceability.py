@@ -443,7 +443,7 @@ def test_invoice_sync_returns_fifo_reconciliation_summary(db, sales_org, monkeyp
     monkeypatch.setattr(
         SalesTraceabilityService,
         "reconcile_org",
-        lambda _self, _org_id, *, sync_job_id=None, source=None: {
+        lambda _self, _org_id, *, sync_job_id=None, source=None, commit=False: {
             "allocated": 2,
             "unmapped": 1,
             "insufficient_stock": 3,

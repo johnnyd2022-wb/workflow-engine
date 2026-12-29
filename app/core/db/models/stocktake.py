@@ -4,12 +4,14 @@ import uuid
 
 from sqlalchemy import (
     TIMESTAMP,
+    BigInteger,
     Boolean,
     Column,
     Date,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -57,6 +59,12 @@ class StocktakeLine(TenantScoped, Base):
     unit = Column(String(50), nullable=False)
     status = Column(String(20), nullable=False, default="open", server_default="open")
     investigate_until = Column(Date, nullable=True)
+    # The business's last stock event (EntityEvent.seq) when this was counted: a correction after it changed what
+    # was counted. NULL: not counted, or counted before this was kept.
+    counted_after_seq = Column(BigInteger, nullable=True)
+    # The lot's counts, in any stocktake, numbered in order. It says which is the latest, and an answer names the one
+    # it is for. 0: not counted, or counted before counts were numbered.
+    count_number = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class StocktakeResolution(TenantScoped, Base):
@@ -74,6 +82,8 @@ class StocktakeResolution(TenantScoped, Base):
     # What it wrote, as "move:<stock transfer id>" or "wastage:<id>", so a reconciliation can tell
     # this correction from stock that really left. NULL: written before these were kept.
     stock_records = Column(ARRAY(Text), nullable=True)
+    # Wastage recorded after the count that the person said was a separate loss. NULL: they weren't asked.
+    different_wastage_ids = Column(ARRAY(UUID(as_uuid=True)), nullable=True)
     # The line was counted again after this, so its expected quantity already has this correction in it.
     before_recount = Column(Boolean, nullable=False, default=False, server_default="false")
     created_by_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

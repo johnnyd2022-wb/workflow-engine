@@ -77,11 +77,32 @@ def delivery_site(session, scope: StaffSiteScope, payload) -> UUID:
     return chosen_site(session, scope, payload.site_id)
 
 
-def own_lot(session, scope: StaffSiteScope, item_id: UUID) -> InventoryItem | None:
-    """The lot, locked, when it is at one of the person's sites. None for any other, as if it didn't exist."""
+class NotTheirLotError(Exception):
+    """A lot at another site, or none at all: the person is told the same for both."""
+
+
+def only_own_lots(session, scope: StaffSiteScope):
+    """A check for something that locks the lots itself: ``NotTheirLotError`` unless the one it is given is at one of the
+    person's sites. Their sites are held steady from now, before any stock is locked."""
     now = current_scope(session, scope)
+
+    def check(item: InventoryItem | None) -> None:
+        if item is None or not now.permits(item.site_id):
+            raise NotTheirLotError
+        resolve_site(session, scope.org_id, item.site_id)  # an archived site takes no more records
+
+    return check
+
+
+def own_lot(session, scope: StaffSiteScope, item_id: UUID) -> InventoryItem | None:
+    """The lot, locked, when it is at one of the person's sites. None for any other, as if it didn't exist.
+
+    Only for a change to this lot alone. Something that changes others as well has to lock them all together:
+    use ``only_own_lots``."""
+    theirs = only_own_lots(session, scope)
     item = InventoryRepository(session).get_inventory_item_by_id_for_update(item_id, scope.org_id)
-    if item is None or not now.permits(item.site_id):
+    try:
+        theirs(item)
+    except NotTheirLotError:
         return None
-    resolve_site(session, scope.org_id, item.site_id)  # an archived site takes no more records
     return item

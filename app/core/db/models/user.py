@@ -5,7 +5,7 @@ import uuid
 
 from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 
 from app.core.db.models.models import Base
 from app.core.db.models.tenant_mixin import TenantScoped
@@ -31,7 +31,8 @@ class User(TenantScoped, Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     email = Column(String(255), nullable=False, unique=True, index=True)
-    password_hash = Column(String(255), nullable=False)
+    # Loaded for the customer app and withheld from the admin site by app/core/db/signin_secrets.py, as is totp_secret.
+    password_hash = deferred(Column(String(255), nullable=False))
     phone_number = Column(String(15), nullable=True)  # 6-15 digits
     # Optional profile names (used for UI personalization like avatar initials).
     first_name = Column(String(255), nullable=True)
@@ -39,7 +40,7 @@ class User(TenantScoped, Base):
     role = Column(Enum(UserRole, name="user_role"), default=UserRole.MEMBER, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
-    totp_secret = Column(String, nullable=True)
+    totp_secret = deferred(Column(String, nullable=True))
     two_factor_enabled = Column(Boolean, default=False, nullable=False)
     # Conservative default (24h); long sessions only with explicit user choice in settings.
     session_timeout_minutes = Column(Integer, default=24 * 60, nullable=False)
