@@ -543,6 +543,26 @@ def test_linking_a_setup_keeps_what_was_typed_in_either_row(browser, app_url, un
     page.context.close()
 
 
+@pytest.mark.parametrize("setup_name", ["A setup", "Z setup"])
+def test_linking_a_setup_shows_its_output_wherever_each_row_was(browser, app_url, unlinked_setup, setup_name):
+    """Codex on !1088: which row came first decided whether the draft was lost, or kept under the old name."""
+    from app.core.db import SessionLocal
+    from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+
+    with SessionLocal() as session:
+        session.get(AlcoholProductProfile, unlinked_setup["setup"]).inventory_name = setup_name
+        session.commit()
+    page = _open(browser, app_url, unlinked_setup, path=PAGE + "/settings", ready=".customs-product")
+    page.locator(".customs-product", has_text=setup_name).locator("[name=pack_volume_ml]").fill("750")
+    _colleague_links_it(unlinked_setup)
+    _save_the_gin(page)
+    expect(page.locator(".customs-product")).to_have_count(2)
+    rum = page.locator(".customs-product", has_text="From Harbour Rum")
+    expect(rum).to_contain_text("was linked to its workflow output while you were typing")
+    expect(rum.locator("[name=pack_volume_ml]")).to_have_value("750")
+    page.context.close()
+
+
 @pytest.mark.parametrize("viewport", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
 def test_linking_a_setup_says_what_was_typed_in_both_rows(browser, app_url, unlinked_setup, viewport):
     size = {"width": viewport[0], "height": viewport[1]}
