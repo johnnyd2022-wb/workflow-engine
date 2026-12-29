@@ -534,15 +534,15 @@
             });
             panel.hidden = !steps.childElementCount;
             var first = data.batches[0];
-            if (first) {
+            if (first && priority) {
                 priority.href = first.href;
                 setText(priority, '[data-next-step]', first.step_name);
                 setText(priority, '[data-next-batch]', [first.workflow, first.label, 'Step ' + first.step_number + ' of ' + first.step_total].filter(Boolean).join(' · '));
             }
-            priority.hidden = !first;
+            if (priority) priority.hidden = !first;
         } catch (error) {
             if (signal.aborted || !root.isConnected) return;
-            priority.hidden = true;
+            if (priority) priority.hidden = true;
             steps.textContent = 'We couldn’t load your next steps.';
             panel.hidden = false;
         }

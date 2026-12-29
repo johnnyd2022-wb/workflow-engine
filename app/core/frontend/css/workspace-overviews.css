@@ -277,7 +277,7 @@ html[data-spa-theme="dark"] #page-content .compliance-overview .compliant-framew
 #page-content .sales-analytics__chart { margin-top: 18px; min-width: 0; }
 #page-content .sales-analytics__chart canvas { display: block; max-width: 100%; }
 /* Two ranked tables need room for their figures: side by side only when each gets a wide column. */
-#page-content .sales-analytics .workspace-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); }
+#page-content .sales-analytics .workspace-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); }
 #page-content .sales-analytics .workspace-columns > .workspace-card { align-self: stretch; }
 #page-content .sales-analytics__body { margin-top: 18px; min-width: 0; overflow-x: auto; }
 #page-content .sales-analytics__product-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; margin-bottom: 18px; }

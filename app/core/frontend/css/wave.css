@@ -279,5 +279,23 @@ body .app-layout .batch-record-confirm__sheet {
 .home-running a:hover b { color: var(--wave-active); background: var(--wave-pill); }
 #page-content .section-tabs { border-bottom: 0; }
 #page-content .section-tabs .flow-mode-segment--active { font-weight: 700; }
-#page-content .section-tabs .flow-mode-segmented { justify-content: center; }
+#page-content .section-tabs .flow-mode-segmented { justify-content: safe center; }
 .home-dateline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+
+/* Keep the same accent inside workspaces that redefine their dark theme. */
+html #page-content.page-content:has([data-nav-section="production"], [data-nav-section="dashboard"]),
+html #page-content.page-content:has([data-nav-section="production"], [data-nav-section="dashboard"]) :is(.workspace-overview, .workspace-links, .section-head, .section-tabs) {
+  --ui-accent: var(--wave-pill);
+  --ui-accent-strong: var(--wave-pill);
+  --ui-accent-soft: var(--wave-stroke);
+}
+html #page-content.page-content:has([data-nav-section="production"], [data-nav-section="dashboard"]) .workspace-button.workspace-button--primary {
+  background: var(--wave-pill);
+  color: var(--wave-active);
+  border-color: transparent;
+}
+#page-content .production-overview .core2-text-link { color: var(--wave-pill); }
+#page-content .production-overview .core2-text-link:is(:hover,:focus-visible) {
+  background: var(--wave-stroke);
+  border-color: var(--wave-pill);
+}

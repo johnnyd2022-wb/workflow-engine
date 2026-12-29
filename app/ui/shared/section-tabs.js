@@ -13,7 +13,7 @@
   function reveal(nav) {
     var active = nav.querySelector('.flow-mode-segment--active');
     if (active) {
-      var left = active.offsetLeft - nav.offsetLeft;
+      var left = active.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft;
       var right = left + active.offsetWidth;
       // Keep a little of the next tab showing, so there is visibly more to scroll to.
       if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth + 24;
@@ -36,6 +36,7 @@
   if (!window.__sectionTabsListenersBound) {
     document.addEventListener('DOMContentLoaded', function () { window.__sectionTabsInit(); });
     document.body.addEventListener('htmx:afterSwap', function () { window.__sectionTabsInit(); });
+    if (document.fonts) document.fonts.ready.then(function () { window.__sectionTabsInit(); });
     window.addEventListener('resize', function () { window.__sectionTabsInit(); });
     window.__sectionTabsListenersBound = true;
   }
