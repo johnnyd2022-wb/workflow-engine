@@ -239,7 +239,7 @@ def leave_out(
         licence_id=licence_id,
         belongs_to=belongs_to,
         # What is left of the question, so an answer for some of a sale's units says nothing about the others.
-        removal={**found, **paid.question(found)},
+        removal={**found, **paid.question(found, there=owed is False)},
         reason=reason,
         left_out_by=user_id,
         **({"put_back_by": user_id, "put_back_at": utc_now()} if owed else {}),

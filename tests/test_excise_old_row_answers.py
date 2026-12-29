@@ -104,6 +104,51 @@ def test_a_sale_found_on_an_old_entry_can_grow_back_to_what_that_has(doubtful):
     assert doubtful.says(AUG) == (2, [])
 
 
+def _two_more(books):
+    """2 more on the same invoice, from another batch."""
+    other = books.world["lot"]("VAT45", 100)
+    books.db.add(
+        SalesFifoAllocation(
+            org_id=books.org_id,
+            xero_invoice_id=books.sale.xero_invoice_id,
+            xero_line_key="l1",
+            inventory_item_id=other.id,
+            product_name=other.name,
+            quantity=2,
+            unit=other.unit,
+        )
+    )
+    books.db.commit()
+
+
+@in_july
+@pytest.mark.parametrize("first", ["6", "2"])
+@pytest.mark.parametrize("there", ["6", "2"])
+def test_a_later_yes_keeps_what_was_said_to_be_owed(doubtful, first, there):
+    """Codex on !1084: both batches answered before lodging, one "No, charge for it" and one "Yes, it's there"."""
+    _two_more(doubtful)
+    for units in (first, {"6": "2", "2": "6"}[first]):
+        (row,) = [row for row in doubtful.draft(AUG)["to_check"] if row["quantity"] == units]
+        _answer(doubtful.db, doubtful.org_id, AUG, row, owed=units != there)
+    assert doubtful.says(AUG) == (8 - int(there), [])
+    assert charged(doubtful.lodge(AUG)) == 8 - int(there)
+    assert doubtful.says(SEP) == (0, [])
+
+
+@in_july
+@pytest.mark.parametrize("first", ["6", "2"])
+@pytest.mark.parametrize("paid", ["6", "2"])
+def test_leaving_one_batch_out_keeps_the_other_owed(doubtful, first, paid):
+    """Codex on !1084: both are owed, then the duty on one is paid separately."""
+    _two_more(doubtful)
+    for units in (first, {"6": "2", "2": "6"}[first]):
+        (row,) = [row for row in doubtful.draft(AUG)["to_check"] if row["quantity"] == units]
+        _answer(doubtful.db, doubtful.org_id, AUG, row, owed=True)
+    (row,) = [row for row in doubtful.draft(AUG)["adjustments"] if row["quantity"] == paid]
+    _answer(doubtful.db, doubtful.org_id, AUG, row, owed=None)
+    assert doubtful.says(AUG) == (8 - int(paid), [])
+
+
 @in_july
 @pytest.mark.parametrize("first", ["6", "2"])
 @pytest.mark.parametrize("six_is_there", [True, False])
@@ -111,18 +156,7 @@ def test_an_answer_is_only_for_the_units_it_was_asked_about(doubtful, first, six
     """Codex on !1084: 2 more are then sold from another batch. Whichever is answered first, the other stays in
     question, is charged for only if its own answer says so, and is never charged for again."""
     db, org_id = doubtful.db, doubtful.org_id
-    db.add(
-        SalesFifoAllocation(
-            org_id=org_id,
-            xero_invoice_id=doubtful.sale.xero_invoice_id,
-            xero_line_key="l1",
-            inventory_item_id=(other := doubtful.world["lot"]("VAT45", 100)).id,
-            product_name=other.name,
-            quantity=2,
-            unit=other.unit,
-        )
-    )
-    db.commit()
+    _two_more(doubtful)
     owed = {"6": not six_is_there, "2": True}
     rows = {row["quantity"]: row for row in doubtful.draft(AUG)["to_check"]}
     assert set(rows) == {"6", "2"}
@@ -217,7 +251,8 @@ def ended(switch):
     return switch
 
 
-def _left(books, today=TODAY):
+def _left(books, today=None):
+    today = today or TODAY
     paid = DutyPaid(books.db, books.org_id)
     return excise.not_on_an_entry(books.db, books.org_id, "monthly", today, paid)
 

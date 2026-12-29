@@ -336,9 +336,10 @@ class DutyPaid:
             return {}
         return {r.record: r.quantity for ledger in self.ledgers for _row, r in self.late(ledger).to_check}
 
-    def question(self, row: dict) -> dict:
+    def question(self, row: dict, there: bool) -> dict:
         """What to keep with an answer about this row. ``still_to_check``: the other units of its sale that an old entry
-        may have, on any licence's entry. ``row_holds``: the units of the old entry's row, when it says."""
+        may have, on any licence's entry. ``sold``: all its sale has now, so units sold later are told apart. When the
+        answer is that an old entry has it (``there``), ``row_holds``: the units of that entry's row, when it says."""
         same = {
             r.record: r.quantity
             for ledger in self.ledgers
@@ -346,19 +347,55 @@ class DutyPaid:
             if (r.invoice_id, other.get("output_id")) == (row.get("invoice_id"), row.get("output_id"))
         }
         still = _s(sum((units for record, units in same.items() if record != row["record"]), _ZERO))
+        lot, sale = as_uuid(row.get("item_id")), row.get("invoice_id")
+        product = self._products({lot} - {None}).get(lot, as_uuid(row.get("output_id")))
+        kept = {
+            "still_to_check": still,
+            "sold": _s(sum((_d(r.quantity) for r in self._sold({sale})[(sale, product)]), _ZERO)),
+        }
+        if not there:
+            return kept
         asked = next(
             (r for ledger in self.ledgers for _, r in self.late(ledger).to_check if r.record == row["record"]), None
         )
         holds = self.old_rows.holds(asked) if asked is not None else None
-        return {"still_to_check": still, "row_holds": None if holds is None else _s(holds)}
+        return {**kept, "row_holds": None if holds is None else _s(holds)}
+
+    def _products(self, lots: set[UUID]) -> dict[UUID, UUID | None]:
+        """``{lot: the output it was made as}``."""
+        found = self.session.query(InventoryItem.id, InventoryItem.source_output_id).filter(
+            InventoryItem.org_id == self.org_id, InventoryItem.id.in_(lots)
+        )
+        return dict(found.tuples()) if lots else {}
+
+    def _sold(self, invoices: set[str]) -> dict[tuple, list]:
+        """``{(invoice, product): its sale rows}``, oldest first."""
+        from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+
+        rows = (
+            self.session.query(SalesFifoAllocation, InventoryItem.source_output_id)
+            .join(InventoryItem, InventoryItem.id == SalesFifoAllocation.inventory_item_id)
+            .filter(
+                SalesFifoAllocation.org_id == self.org_id,
+                InventoryItem.org_id == self.org_id,
+                SalesFifoAllocation.xero_invoice_id.in_(invoices),
+                SalesFifoAllocation.tasting_allocation_id.is_(None),
+            )
+            .order_by(SalesFifoAllocation.created_at, SalesFifoAllocation.id)
+        )
+        sold = defaultdict(list)
+        for row, product in rows:
+            sold[(row.xero_invoice_id, product)].append(row)
+        return sold
 
     # --- what people answered about sales to check ------------------------------------------------
 
     @cached_property
     def answered(self) -> dict[tuple, dict]:
         """``{(invoice, product): the last answer about it}``. An answer is for the units it was asked about: those
-        nobody had answered for then stay in question (``still_to_check``). Units sold since are owed, but after a "yes"
-        only those the old entry's row has no room for: the rest may be on it too, so they are asked about."""
+        nobody had answered for then stay in question (``still``). Units sold since are owed, but after a "yes" only
+        those the old entry's row has no room for (``holds`` less ``there``): the rest may be on it too, so they are
+        asked about. That room is for units sold since, never for those somebody said are owed."""
         from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
 
         rows = (
@@ -368,20 +405,16 @@ class DutyPaid:
         )
         rows = [(row, put_back_at is None) for row, put_back_at in rows if row.get("invoice_id")]
         lots = {as_uuid(row.get("item_id")) for row, _there in rows} - {None}
-        found = self.session.query(InventoryItem.id, InventoryItem.source_output_id).filter(
-            InventoryItem.org_id == self.org_id, InventoryItem.id.in_(lots)
-        )
-        products = dict(found.tuples()) if lots else {}
+        products = self._products(lots)
         out: dict[tuple, dict] = {}
         for row, there in rows:
             lot = as_uuid(row.get("item_id"))
             sale = (row["invoice_id"], products.get(lot, as_uuid(row.get("output_id"))))
-            about = out.setdefault(sale, {"lots": set(), "records": set(), "there": _ZERO})
-            about["still"] = _d(row.get("still_to_check") or 0)
+            about = out.setdefault(sale, {"lots": set(), "records": set(), "there": _ZERO, "holds": _ZERO})
+            about["still"], about["sold"] = _d(row.get("still_to_check") or 0), _d(row.get("sold") or 0)
             if there and "row_holds" in row:
                 about["there"] += _d(row["quantity"])
-                room = Decimal("Infinity") if row["row_holds"] is None else _d(row["row_holds"]) - about["there"]
-                about["still"] = max(about["still"], room)
+                about["holds"] = Decimal("Infinity") if row["row_holds"] is None else _d(row["row_holds"])
             about["lots"].add(lot)
             about["records"].add(row.get("record"))
         return out
@@ -390,28 +423,18 @@ class DutyPaid:
     def in_question(self) -> dict[str, Decimal]:
         """``{sale record: units}`` nobody has answered for, of each sale somebody answered something about. Those of a
         record or batch not asked about yet come first."""
-        from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
-
-        open_ones = {sale: about for sale, about in self.answered.items() if about["still"] > 0}
+        open_ones = {
+            sale: about
+            for sale, about in self.answered.items()
+            if about["still"] > 0 or about["holds"] > about["there"]
+        }
         out: dict[str, Decimal] = {}
         if not open_ones:
             return out
-        rows = (
-            self.session.query(SalesFifoAllocation, InventoryItem.source_output_id)
-            .join(InventoryItem, InventoryItem.id == SalesFifoAllocation.inventory_item_id)
-            .filter(
-                SalesFifoAllocation.org_id == self.org_id,
-                InventoryItem.org_id == self.org_id,
-                SalesFifoAllocation.xero_invoice_id.in_({invoice for invoice, _product in open_ones}),
-                SalesFifoAllocation.tasting_allocation_id.is_(None),
-            )
-            .order_by(SalesFifoAllocation.created_at, SalesFifoAllocation.id)
-        )
-        sold = defaultdict(list)
-        for row, product in rows:
-            sold[(row.xero_invoice_id, product)].append(row)
+        sold = self._sold({invoice for invoice, _product in open_ones})
         for sale, about in open_ones.items():
-            still = about["still"]
+            since = sum((_d(row.quantity) for row in sold[sale]), _ZERO) - about["sold"]
+            still = about["still"] + max(min(since, about["holds"] - about["there"]), _ZERO)
             for row in sorted(
                 sold[sale],
                 key=lambda row: (f"sale:{row.id}" in about["records"], row.inventory_item_id in about["lots"]),
