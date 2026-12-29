@@ -79,6 +79,10 @@ class CreateStepInput(UpdateStepInput):
     name: Name
 
 
+class DeleteStepsInput(JsonInput):
+    step_ids: Annotated[list[UUID], Field(min_length=1, max_length=1000)]
+
+
 class StepOrderInput(JsonInput):
     id: UUID = Field(validation_alias=AliasChoices("id", "step_id"))
     position: Position

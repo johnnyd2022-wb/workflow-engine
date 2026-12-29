@@ -25,7 +25,7 @@ logger = get_logger(__name__)
 
 mcp_bp = Blueprint("mcp", __name__, url_prefix="/api/core/mcp")
 
-MAX_BODY_BYTES = 16 * 1024
+MAX_BODY_BYTES = 32 * 1024  # the ticked roles twice: as they are now, and as the page showed them
 
 
 def _can_manage_people() -> bool:
@@ -88,6 +88,7 @@ def update_settings():
         body = read_json(MCPSettingsInput).model_dump(exclude_unset=True)
         return jsonify(settings_service.update_settings(db, g.current_org_id, g.current_user.id, body))
     except InvalidInputError as err:
+        db.rollback()
         return err.response()
     except SharedStoreRequiredError as err:
         db.rollback()
