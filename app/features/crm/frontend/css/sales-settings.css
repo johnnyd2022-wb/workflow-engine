@@ -131,6 +131,7 @@
 #page-content .ss-dialog__body { display: flex; flex-direction: column; gap: 18px; padding: 20px 24px; overflow-y: auto; }
 #page-content .ss-dialog__body p { margin: 0; font-size: 15px; color: var(--ui-text, #172033); }
 #page-content .ss-dialog__body .ss-field { max-width: none; }
+#page-content .ss-dialog__error { flex: 0 0 auto; padding: 12px 24px; }
 #page-content .ss-dialog__foot { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 16px 24px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--ui-border, #e2e8f0); background: var(--ui-surface, #fff); }
 #page-content .ss-dialog__aside { margin-right: auto; }
 #page-content .ss-queue { padding: 12px 14px; border-radius: 10px; background: var(--ui-surface-subtle, #f8fafc); }

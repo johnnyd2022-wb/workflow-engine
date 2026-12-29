@@ -2364,6 +2364,10 @@
           "unit_price": {
             "description": "Ex GST, as a decimal string to the cent or more places.",
             "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "required": [
@@ -2408,6 +2412,17 @@
               "object",
               "null"
             ]
+          },
+          "seen": {
+            "additionalProperties": false,
+            "description": "Edit only: the item as the page showed it. If it has changed since, nothing is saved (409, `changed_elsewhere`).",
+            "properties": {
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "unit_price": {
             "description": "Ex GST, up to 4 decimal places.",
