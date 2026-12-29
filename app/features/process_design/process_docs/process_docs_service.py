@@ -308,7 +308,8 @@ def delete_document(doc_id: UUID, org_id: UUID) -> tuple[bool, str, int]:
             parts = storage_path.replace("\\", "/").split("/")
             if len(parts) >= 4:
                 filename = parts[-1]
-                storage_delete_file(org_id_s, process_id_s, step_id_s, filename)
+                if not storage_delete_file(org_id_s, process_id_s, step_id_s, filename):
+                    logger.error("Process docs delete_document: file left behind for doc_id=%s", doc_id)
         logger.info("Process docs delete_document: removed doc_id=%s", doc_id)
         if span is not None:
             span.set_attribute("result", "ok")

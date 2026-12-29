@@ -678,6 +678,32 @@ operations:
     summary: Add record
   compliant_compliant_wine_approve_label:
     summary: Approve label
+  compliant_compliant_wine_get_older_consignments:
+    summary: Older wine export consignments
+    parameters:
+      - name: before
+        in: query
+        required: true
+        description: The id of the last consignment you have. Returns the ones after it, which shipped earlier.
+        schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        description: How many consignments to return.
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    response:
+      description: The consignments, latest to ship first.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [consignments, has_more]
+        properties:
+          has_more: {type: boolean, description: Whether any are left after these.}
+          consignments:
+            type: array
+            items: {type: object, additionalProperties: true}
+      example:
+        consignments: []
+        has_more: false
   compliant_compliant_wine_get_overview:
     summary: Get overview
   compliant_compliant_wine_lot_trace:
