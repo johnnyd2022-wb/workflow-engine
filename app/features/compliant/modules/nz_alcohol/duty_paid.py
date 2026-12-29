@@ -358,11 +358,25 @@ class DutyPaid:
         }
         still = _s(sum((units for record, units in same.items() if record != row["record"]), _ZERO))
         lot, sale = as_uuid(row.get("item_id")), row.get("invoice_id")
-        product = self._products({lot} - {None}).get(lot, as_uuid(row.get("output_id")))
+        product = self._answer_products({lot} - {None}).get(lot, as_uuid(row.get("output_id")))
+        allocations = self._sold({sale})[(sale, product)]
         kept = {
             "still_to_check": still,
-            "sold": _s(sum((_d(r.quantity) for r in self._sold({sale})[(sale, product)]), _ZERO)),
+            "sold": _s(sum((_d(r.quantity) for r in allocations), _ZERO)),
         }
+        if _d(still):
+            # A sync can replace allocation IDs. Keep the stable line and batch so a smaller
+            # invoice only loses questions for the units that actually disappeared.
+            kept["pending_allocations"] = [
+                {
+                    "line": r.xero_line_key,
+                    "lot": str(r.inventory_item_id),
+                    "quantity": _s(_d(r.quantity)),
+                    "pending": _s(same[f"sale:{r.id}"]),
+                }
+                for r in allocations
+                if f"sale:{r.id}" in same and f"sale:{r.id}" != row["record"]
+            ]
         if not there:
             return kept
         asked = next(
@@ -371,7 +385,7 @@ class DutyPaid:
         holds = self.old_rows.holds(asked) if asked is not None else None
         return {**kept, "row_holds": None if holds is None else _s(holds)}
 
-    def _products(self, lots: set[UUID]) -> dict[UUID, UUID | None]:
+    def _answer_products(self, lots: set[UUID]) -> dict[UUID, UUID | None]:
         """``{lot: the output it was made as}``."""
         found = self.session.query(InventoryItem.id, InventoryItem.source_output_id).filter(
             InventoryItem.org_id == self.org_id, InventoryItem.id.in_(lots)
@@ -415,19 +429,30 @@ class DutyPaid:
         )
         rows = [(row, put_back_at is None) for row, put_back_at in rows if row.get("invoice_id")]
         lots = {as_uuid(row.get("item_id")) for row, _there in rows} - {None}
-        products = self._products(lots)
+        products = self._answer_products(lots)
         out: dict[tuple, dict] = {}
         for row, there in rows:
             lot = as_uuid(row.get("item_id"))
             sale = (row["invoice_id"], products.get(lot, as_uuid(row.get("output_id"))))
             about = out.setdefault(sale, {"lots": set(), "records": set(), "there": _ZERO, "holds": _ZERO})
             about["still"], about["sold"] = _d(row.get("still_to_check") or 0), _d(row.get("sold") or 0)
+            about["pending"] = row.get("pending_allocations", [])
             if there and "row_holds" in row:
                 about["there"] += _d(row["quantity"])
                 about["holds"] = Decimal("Infinity") if row["row_holds"] is None else _d(row["row_holds"])
             about["lots"].add(lot)
             about["records"].add(row.get("record"))
         return out
+
+    @staticmethod
+    def _removed_pending(pending: list[dict], current: list) -> Decimal:
+        """Count missing units on unanswered allocations, including after a Xero re-sync."""
+        remaining = {(r.xero_line_key, str(r.inventory_item_id)): _d(r.quantity) for r in current}
+        removed = _ZERO
+        for row in pending:
+            missing = _d(row["quantity"]) - remaining.get((row["line"], row["lot"]), _ZERO)
+            removed += min(_d(row["pending"]), max(_ZERO, missing))
+        return removed
 
     @cached_property
     def in_question(self) -> dict[str, Decimal]:
@@ -445,6 +470,8 @@ class DutyPaid:
         for sale, about in open_ones.items():
             since = sum((_d(row.quantity) for row in sold[sale]), _ZERO) - about["sold"]
             still = about["still"] + max(min(since, about["holds"] - about["there"]), _ZERO)
+            if since < 0 and about["pending"]:
+                still -= min(-since, self._removed_pending(about["pending"], sold[sale]))
             for row in sorted(
                 sold[sale],
                 key=lambda row: (f"sale:{row.id}" in about["records"], row.inventory_item_id in about["lots"]),

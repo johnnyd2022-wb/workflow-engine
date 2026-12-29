@@ -104,14 +104,14 @@ def test_a_sale_found_on_an_old_entry_can_grow_back_to_what_that_has(doubtful):
     assert doubtful.says(AUG) == (2, [])
 
 
-def _two_more(books):
-    """2 more on the same invoice, from another batch."""
-    other = books.world["lot"]("VAT45", 100)
+def _two_more(books, *, same_batch=False):
+    """2 more on the same invoice, from another batch or a separate line."""
+    other = books.lot if same_batch else books.world["lot"]("VAT45", 100)
     books.db.add(
         SalesFifoAllocation(
             org_id=books.org_id,
             xero_invoice_id=books.sale.xero_invoice_id,
-            xero_line_key="l1",
+            xero_line_key="l2" if same_batch else "l1",
             inventory_item_id=other.id,
             product_name=other.name,
             quantity=2,
@@ -307,3 +307,33 @@ def test_the_page_saves_the_answer_and_who_gave_it(doubtful, owed):
     assert kept.left_out_by and bool(kept.put_back_by) is owed
     log = db.query(AuditLog).filter_by(org_id=doubtful.org_id, entity="excise_left_out_removal").one()
     assert log.meta_data["owed"] is owed
+
+
+@in_july
+@pytest.mark.parametrize("remaining", [0, 1])
+@pytest.mark.parametrize("same_batch", [False, True])
+def test_shrinking_an_unanswered_line_keeps_confirmed_duty(doubtful, remaining, same_batch):
+    _two_more(doubtful, same_batch=same_batch)
+    row = next(r for r in doubtful.draft(AUG)["to_check"] if r["quantity"] == "6")
+    _answer(doubtful.db, doubtful.org_id, AUG, row, owed=True)
+    if remaining:
+        doubtful.db.query(SalesFifoAllocation).filter_by(
+            org_id=doubtful.org_id, xero_invoice_id=doubtful.sale.xero_invoice_id, quantity=2
+        ).update({"quantity": remaining})
+        doubtful.db.commit()
+    else:
+        doubtful.change(doubtful.sale, units=6)
+    assert doubtful.says(AUG)[0] == 6
+    assert [r["quantity"] for r in doubtful.draft(AUG)["to_check"]] == (["1"] if remaining else [])
+    assert charged(doubtful.lodge(AUG)) == 6
+    assert doubtful.says(SEP)[0] == 0
+
+
+@in_july
+def test_removing_the_answered_batch_keeps_the_surviving_question(doubtful):
+    _two_more(doubtful)
+    row = next(r for r in doubtful.draft(AUG)["to_check"] if r["quantity"] == "2")
+    _answer(doubtful.db, doubtful.org_id, AUG, row, owed=True)
+    doubtful.change(doubtful.sale, units=6)
+    assert doubtful.says(AUG)[0] == 0
+    assert [r["quantity"] for r in doubtful.draft(AUG)["to_check"]] == ["6"]
