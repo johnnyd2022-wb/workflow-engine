@@ -1,6 +1,6 @@
 """Whatever order things happen in, every bottle sold is declared to Customs exactly once.
 
-Each history is made from a seed: sales are made, changed, voided and given another date, stock goes to tastings, several sites are switched
+Each history is made from a seed: sales are made, changed, voided and given another date, stock goes to tastings and a shop, several sites are switched
 on and off, licences are registered, and entries are lodged in between. Then everything still open is lodged. For each
 sale, what the entries charged for or named as duty paid, less what they listed as a possible credit, must be what was
 sold in the end. A failure prints the history: ``EXCISE_HISTORIES=500`` tries that many.
@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.core.db.models.site import Site
 from app.core.db.models.stock_location import StockLocation
 from app.features.compliant.modules.nz_alcohol import excise, late_removals
 from app.features.compliant.modules.nz_alcohol.declared_sales import REDUCED
@@ -26,7 +27,17 @@ from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
 from tests.test_excise import world  # noqa: F401 -- shared fixture
 from tests.test_excise_old_rows import BATCH, LOT, make_old
-from tests.test_excise_site_switch import AUG, JUL, OCT, SEP, TODAY, switch  # noqa: F401 -- shared fixture
+from tests.test_excise_per_cca import HOME_CONSUMPTION
+from tests.test_excise_site_switch import (  # noqa: F401 -- shared fixture
+    AUG,
+    JUL,
+    OCT,
+    SEP,
+    TODAY,
+    dispatch,
+    receive,
+    switch,
+)
 
 HISTORIES = int(os.environ.get("EXCISE_HISTORIES", "30"))
 EVERY = 1 if "EXCISE_HISTORIES" in os.environ else 3  # after how many steps to read every entry again: it is slow
@@ -61,6 +72,16 @@ class History:
         switch.several(False)
         self.sales, self.several, self.licensed = [], False, False
         self.tasted = {}
+        self.shop, self.in_shop = switch.second_site("Shop"), {}
+        if self.rng.random() < 0.5:
+            self.make_main(self.shop)
+
+    def make_main(self, site):
+        """Stock with no area at the main site counts as licensed while there is one site, whoever's it is."""
+        self.db.query(Site).filter_by(org_id=self.org_id).update({"is_default": False})
+        self.db.query(Site).filter_by(id=site.id).update({"is_default": True})
+        self.db.commit()
+        self.tell("the main site is", site.name)
 
     def tell(self, *words):
         self.told.append(" ".join(map(str, words)))
@@ -70,6 +91,7 @@ class History:
     def step(self):
         steps = [self.sell, self.sell, self.taste, self.lodge, self.lodge, self.lodge, self.switch_sites]
         steps += [self.resize, self.resize, self.split, self.redate] if self.sales else []
+        steps += [self.send_home] if self.several and self.licensed else []
         self.rng.choice(steps)()
 
     def day(self):
@@ -92,6 +114,16 @@ class History:
         record = self.switch.taste(units, day, place)
         self.tasted[record] = units
         self.tell("taste", record, units, "from", PLACES[lot], day)
+
+    def send_home(self):
+        """Bottles go to the shop as a removal, for good. Selling them there is not another one."""
+        lot, units, day = self.rng.choice((0, 1)), self.rng.randint(2, 6), self.day()
+        sent = dispatch(self.switch, self.lots[lot], self.shop, HOME_CONSUMPTION, str(units), day.isoformat())
+        self.tasted[f"site_transfer:{sent.id}"] = units
+        arrived, sold = receive(self.switch, sent, day.isoformat()), self.rng.randint(1, units)
+        invoice = self.switch.world["sell"](arrived, sold, day, f"SHOP-{len(self.in_shop) + 1}")
+        self.in_shop[invoice.xero_invoice_id] = invoice.invoice_number
+        self.tell("send", units, "from", PLACES[lot], "to the shop as a removal, and sell", sold, "of them there", day)
 
     def resize(self):
         """As an edited invoice does: the stock goes back and is taken again in a new record. 0 voids it."""
@@ -261,6 +293,7 @@ class History:
         for record, units in self.tasted.items():
             if (declared[record], credited[record]) != (units, 0):
                 wrong.append(f"{record}: {units} taken, declared {declared[record]}, credit {credited[record]}")
+        wrong += [f"{name}: sold at the shop and declared again" for key, name in self.in_shop.items() if declared[key]]
         sold = sum(s["units"] for s in sales) + sum(self.tasted.values())
         if charged < sold:
             wrong.append(f"charged for {charged} of {sold} bottles")
@@ -366,6 +399,7 @@ class OldHistory(History):
         for sale in self.sales:
             assert charged[sale["invoice"].xero_invoice_id] <= max(sale["was"]), story
         assert {record: charged[record] for record in self.tasted} == self.tasted, story
+        assert not any(charged[key] or doubtful[key] for key in self.in_shop), story
         sales = [s for s in self.sales if not in_the_room(s) or self.register_counts()]
         sold = sum(sale["units"] for sale in sales) + sum(self.tasted.values())
         assert sum(charged.values()) + sum(doubtful.values()) >= sold, story

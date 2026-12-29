@@ -9,9 +9,10 @@ import copy
 import os
 import random
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
-from uuid import uuid4
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import event
@@ -605,21 +606,45 @@ def test_a_sale_an_old_one_site_entry_may_have_is_listed_by_its_licence(two_ccas
     assert (listed(october, "lma"), listed(october, "oss")) == ([("INV-NEW", "16")], [])
 
 
+def test_an_ended_licence_keeps_an_entry_while_a_sale_is_to_check(two_ccas):
+    """Codex on !1074: CCA-1 lodged August and ended with it. INV-MAIN's 10 bottles became INV-NEW's 16, and no entry was
+    left to say so: $119.52 neither charged nor flagged."""
+    db, org, lma, later = two_ccas["db"], two_ccas["org"], two_ccas["lma"], date(2026, 11, 5)
+    make_old(excise.lodge(db, org.id, AUG, "monthly", TODAY, None, None, today=TODAY, licence_id=lma.id), LOT)
+    lma.valid_until = date(2026, 8, 31)
+    two_ccas["invoice"].invoice_number = "INV-NEW"
+    _resell(two_ccas, date(2026, 8, 10), (two_ccas["source"], 16))
+    september, october = date(2026, 9, 1), date(2026, 10, 1)
+    seen = {e["cca"]["number"]: e for e in excise.entries(db, org.id, september, "monthly", today=later)}
+    assert [(row["reference"], row["quantity"]) for row in seen["CCA-1"]["to_check"]] == [("INV-NEW", "16")]
+    assert (seen["CCA-1"]["adjustments"], seen["CCA-2"]["to_check"]) == ([], [])
+    profile = SimpleNamespace(
+        settings={"excise_frequency": "monthly", "excise_tracking_from": "2026-08-01"}, created_at=None
+    )
+    rows, choices, _licence = excise.period_picker(db, org.id, excise.settings_for(profile), lma.id, later)
+    assert (september, october, None) in rows
+    assert "CCA-1" in [choice["number"] for choice in choices]
+    alert = excise.reminder(db, org.id, profile, today=later)
+    assert (
+        "nil return" not in alert["title"] and "Check 1 sale an earlier entry may already have" in alert["description"]
+    )
+
+
+@pytest.mark.parametrize("switched", [False, True], ids=["by licence", "switched on"])
 @pytest.mark.parametrize("seed", range(int(os.environ.get("EXCISE_HISTORIES", "8"))))
-def test_no_sale_is_lost_without_a_word_when_several_sites_are_switched_on(two_ccas, seed):
-    """Sales of an old one-site entry are renumbered, resized and moved after the switch, in a random order. After every
-    step, all that is sold is on that entry, or charged for or listed to check on a licence's entry as people see it."""
+def test_every_bottle_is_on_an_entry_charged_for_or_asked_about(two_ccas, seed, switched):
+    """Sales of old entries are renumbered, resized and moved, and licences end, in a random order. After every step, for
+    every sale and exactly: what left is on an entry, or charged for or to check on one people can still open."""
     db, org, rng, later = two_ccas["db"], two_ccas["org"], random.Random(seed), date(2027, 1, 5)
-    months = [date(2026, month, 1) for month in (8, 9, 10, 11)]
+    months = [date(2026, month, 1) for month in (8, 9, 10, 11, 12)]
     lots = {"lma": two_ccas["source"], "oss": two_ccas["destination"]}
     sales = {two_ccas["invoice"]: ("lma", 10)}
     for step in range(3):
         key, units = rng.choice(["lma", "oss"]), rng.randint(1, 9)
-        day = rng.choice(months).replace(day=rng.randint(1, 28))
+        day = rng.choice(months[:4]).replace(day=rng.randint(1, 28))
         sales[two_ccas["sell"](lots[key], str(units), day, f"INV-{step}")] = key, units
     shape = rng.choice([LOT, BATCH, NUMBER])
-    declared, open_months = defaultdict(Decimal), {"lma": months[1:], "oss": months[1:]}
-    told = [shape, *((i.invoice_number, i.date, *what) for i, what in sales.items())]
+    declared, told = defaultdict(Decimal), [shape, *((i.invoice_number, i.date, *what) for i, what in sales.items())]
 
     def count(into, rows):
         for row in rows:
@@ -628,41 +653,63 @@ def test_no_sale_is_lost_without_a_word_when_several_sites_are_switched_on(two_c
     def charges(entry):
         return [*(row for line in entry["lines"] for row in line["removals"]), *entry["adjustments"]]
 
-    count(declared, charges(_lodged_as_one_site(two_ccas, shape)))
+    def still_to_lodge():
+        paid, found = DutyPaid(db, org.id), defaultdict(list)
+        for month in months:
+            for entry in excise.entries(db, org.id, month, "monthly", today=later, paid=paid):
+                if entry["status"] != "lodged" and entry["cca"]:  # no licence at all by then: nobody's
+                    found[entry["cca"]["id"]].append(entry)
+        return found
+
+    def lodge(month, licence):
+        entry = excise.lodge(db, org.id, month, "monthly", later, None, None, today=later, licence_id=licence)
+        count(declared, charges(entry.snapshot))
+        return entry
+
+    if switched:
+        count(declared, charges(_lodged_as_one_site(two_ccas, shape)))
+    else:
+        for key in lots:
+            make_old(lodge(AUG, two_ccas[key].id), shape)
+        db.commit()
     for step in range(10):
-        what = rng.choice(["number", "size", "size", "date", "lodge"])
+        what = rng.choice(["number", "size", "size", "date", "lodge", "end"])
         invoice = rng.choice(list(sales))
         key, units = sales[invoice]
+        ends = two_ccas[key].valid_until
         if what == "lodge":
-            key = rng.choice(["lma", "oss"])
-            if len(open_months[key]) == 1:
-                continue
-            month = open_months[key].pop(0)
-            entry = excise.lodge(
-                db, org.id, month, "monthly", later, None, None, today=later, licence_id=two_ccas[key].id
-            )
-            count(declared, charges(entry.snapshot))
-            told.append(("lodge", month, key))
+            entries = rng.choice(list(still_to_lodge().values()) or [[]])
+            if entries:
+                month = date.fromisoformat(entries[0]["period_start"])
+                lodge(month, UUID(entries[0]["cca"]["id"]))
+                told.append(("lodge", month, entries[0]["cca"]["number"]))
+        elif what == "end":
+            last = max(i.date for i, (at, _units) in sales.items() if at == key)
+            two_ccas[key].valid_until = ends or rng.choice([m for m in months[1:] if m > last]) - timedelta(days=1)
+            told.append(("end", key, two_ccas[key].valid_until))
         else:
             if what == "number":
                 invoice.invoice_number = f"NEW-{step}"
             elif what == "size":
                 units = rng.randint(1, 16)
-            day = rng.choice(months).replace(day=rng.randint(1, 28)) if what == "date" else invoice.date
+            day = invoice.date
+            if what == "date":
+                day = rng.choice([m for m in months[:4] if not ends or m < ends]).replace(day=rng.randint(1, 28))
             _resell({**two_ccas, "invoice": invoice}, day, (lots[key], units))
             sales[invoice] = key, units
             told.append((what, invoice.invoice_number, day, key, units))
         db.commit()
-        found, listed, paid = defaultdict(Decimal, declared), [], DutyPaid(db, org.id)
-        for key, left in open_months.items():
-            drafts = [
-                excise.draft(db, org.id, month, "monthly", today=later, licence_id=two_ccas[key].id, paid=paid)
-                for month in left
-            ]
+        charged, asked, listed = defaultdict(Decimal), defaultdict(Decimal), []
+        for drafts in still_to_lodge().values():
             # What is late or to check is on each until one is lodged: the last has all of it.
-            rows = [row for draft in drafts for line in draft["lines"] for row in line["removals"]]
-            count(found, [*rows, *drafts[-1]["adjustments"], *drafts[-1]["to_check"]])
+            count(charged, [row for draft in drafts for line in draft["lines"] for row in line["removals"]])
+            count(charged, drafts[-1]["adjustments"])
+            count(asked, drafts[-1]["to_check"])
             listed += [row["record"] for row in drafts[-1]["to_check"]]
         assert len(listed) == len(set(listed)), told
         for invoice, (_key, units) in sales.items():
-            assert found[invoice.xero_invoice_id] >= units, "\n".join(map(str, ["", invoice.invoice_number, *told]))
+            there, owed, open_ones = (rows[invoice.xero_invoice_id] for rows in (declared, charged, asked))
+            missing = max(units - there, 0)
+            counts = f"{invoice.invoice_number}: {units} left, {there} on an entry, {owed} charged, {open_ones} asked"
+            story = "\n".join(map(str, ["", counts, *told]))
+            assert missing <= owed + open_ones and owed <= missing and owed + open_ones <= units, story
