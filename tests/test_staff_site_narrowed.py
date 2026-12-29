@@ -337,6 +337,7 @@ def _waits_on(session, pid):
     while monotonic() < deadline:
         if session.scalar(waiting, {"pid": pid}):
             return True
+        session.rollback()  # inside one transaction PostgreSQL keeps showing the connections it had at the first look
         sleep(0.02)
     return False
 
