@@ -78,6 +78,7 @@ html[data-spa-theme="dark"] #page-content .wine-chip--declare { background: rgba
 #page-content .wine-form__grid[hidden] { display: none; }
 #page-content .wine-form label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ui-text-muted, #64748b); }
 #page-content .wine-form input:not([type="radio"]) { min-height: 44px; padding: 0 12px; border: 1px solid var(--ui-border, #d1d5db); border-radius: 10px; font: inherit; font-size: 15px; background: var(--ui-surface, #fff); color: var(--ui-text, #172033); }
+#page-content .wine-form textarea { padding: 10px 12px; border: 1px solid var(--ui-border, #d1d5db); border-radius: 10px; font: inherit; font-size: 15px; font-weight: 400; background: var(--ui-surface, #fff); color: var(--ui-text, #172033); resize: vertical; }
 #page-content .wine-form__error { margin: 0; color: #b42318; font-size: 14px; }
 #page-content .wine-form__actions { display: flex; justify-content: flex-end; gap: 10px; }
 #page-content .wine-form__actions .workspace-button { min-height: 44px; padding-inline: 18px; }

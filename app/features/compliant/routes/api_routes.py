@@ -2,7 +2,7 @@
 
 import calendar
 import csv
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO, StringIO
 from uuid import UUID
@@ -16,10 +16,12 @@ from app.core.db.models.user import User, UserRole
 from app.core.security.permissions import requires_auth, requires_role
 from app.core.services.product_identity import output_labels
 from app.core.utils.log_action import log_action
-from app.features.compliant import product_images
+from app.core.utils.seen_edits import ChangedElsewhereError
+from app.core.utils.time import nz_date_words, nz_midnight
+from app.features.compliant import product_images, product_setup_history
 from app.features.compliant import record_files as record_files_module
 from app.features.compliant.models import ComplianceRecord, ComplianceReport
-from app.features.compliant.modules.nz_alcohol import excise_tariff, not_alcohol
+from app.features.compliant.modules.nz_alcohol import excise_tariff, not_alcohol, product_setup_edits
 from app.features.compliant.modules.nz_alcohol.catalogue import capture_requirements, framework_by_slug
 from app.features.compliant.modules.nz_alcohol.live_evidence import source_labels
 from app.features.compliant.modules.nz_alcohol.national_programmes import GUIDANCE
@@ -36,10 +38,12 @@ from app.features.compliant.modules.nz_alcohol.workflow_rules import (
 from app.features.compliant.np3_pack import pack_pdf
 from app.features.compliant.platform.workflow_rules import workflow_context
 from app.features.compliant.product_profiles import as_uuid, is_marked_not_alcohol
+from app.features.compliant.record_state import RESOLVES, is_closing
 from app.features.compliant.routes.validation_payloads import (
     ABVRulesInput,
     AlcoholProductInput,
     AttestationInput,
+    CloseRecordInput,
     ComplianceProfileInput,
     ComplianceRecordInput,
     ExciseCreditAnswerInput,
@@ -71,6 +75,11 @@ _SUBFEATURE_SETTINGS = (
     "np_registered_as",
 )
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _local_day(moment: str | None) -> str:
+    """The day a stored time falls on here, for a report someone reads."""
+    return nz_date_words(datetime.fromisoformat(moment)) if moment else ""
 
 
 def _csv_safe(value):
@@ -429,6 +438,8 @@ def _np3_record(record_id: str) -> ComplianceRecord | None:
     )
     if record is None or record.framework_slug not in {f"{programme}-food-control" for programme in _NP_PROGRAMMES}:
         return None
+    if is_closing(record):  # not shown as a record of its own, so a file on it would never be seen
+        return None
     is_log = bool((record.details or {}).get("np3_log_type"))
     return record if record.record_type == "attestation" or is_log else None
 
@@ -678,9 +689,35 @@ def list_records():
     if framework_slug and framework_by_slug(framework_slug) is None:
         return jsonify({"error": "Unknown framework"}), 400
     records = _service().records(_org_id(), framework_slug)
-    return jsonify(
-        {"records": [serialise_record(record) for record in records[:200]], "total_count": len(records)}
-    ), 200
+    # A closure is shown on the record it closed, so it isn't counted as another one.
+    total = sum(1 for record in records if not is_closing(record))
+    return jsonify({"records": _service().serialised_records(records, 200), "total_count": total}), 200
+
+
+@api_bp.route("/api/compliant/records/<record_id>/close", methods=["POST"])
+@requires_auth
+@idempotent_write("compliance_record_close")
+def close_record(record_id: str):
+    """Close an open or failed record by saying what was done. It stays in the history."""
+    try:
+        rid = UUID(record_id)
+    except ValueError:
+        return jsonify({"error": "Record not found"}), 404
+    try:
+        note = read_json(CloseRecordInput).note.strip()
+    except InvalidInputError as exc:
+        return exc.response()
+    if not note:
+        return InvalidInputError({"note": "Say what was done."}).response()
+    try:
+        record = _service().close_record(_org_id(), g.current_user, rid, note)
+    except ValueError as exc:
+        db_session.rollback()
+        return jsonify({"error": str(exc)}), 409
+    if record is None:
+        return jsonify({"error": "Record not found"}), 404
+    log_action("close", "compliance_record", rid, {"closed_by_record": str(record.id), "control": record.control_id})
+    return jsonify({"record": serialise_record(record)}), 201
 
 
 @api_bp.route("/api/compliant/records", methods=["POST"])
@@ -701,6 +738,8 @@ def create_record():
         return jsonify({"error": "Unknown control for framework"}), 400
     record_data = data.model_dump(exclude={"declared_litres_of_alcohol"})
     details = record_data["details"]
+    if RESOLVES in details:
+        return jsonify({"error": "Close a record from the record itself"}), 400
     if data.declared_litres_of_alcohol is not None:
         details["declared_litres_of_alcohol"] = str(data.declared_litres_of_alcohol)
     if "declared_litres_of_alcohol" in details:
@@ -811,7 +850,7 @@ def get_report(report_id: str):
     except InvalidInputError as exc:
         return exc.response()
     if output == "html":
-        return render_template("compliant/audit_pack.html", report=report)
+        return render_template("compliant/audit_pack.html", report=report, local_day=_local_day)
     if output == "csv":
         stream = StringIO()
         writer = csv.writer(stream)
@@ -826,9 +865,13 @@ def get_report(report_id: str):
                 "period end",
                 "due date",
                 "evidence reference",
+                "closed on",
+                "closed by",
+                "what was done",
             ]
         )
         for record in report.payload.get("records", []):
+            closed = record.get("closed") or {}
             writer.writerow(
                 [
                     report.framework_slug,
@@ -840,6 +883,9 @@ def get_report(report_id: str):
                     record.get("period_end"),
                     record.get("due_date"),
                     _csv_safe(record.get("evidence_reference")),
+                    _local_day(closed.get("at")),
+                    _csv_safe(closed.get("by")),
+                    _csv_safe(closed.get("note")),
                 ]
             )
         return Response(
@@ -887,7 +933,37 @@ def get_excise_period():
         return InvalidInputError({"period": "Choose a date within a valid excise period."}).response()
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
-    return jsonify({"settings": cfg, "draft": _with_product_images(current)}), 200
+    return jsonify({"settings": cfg, "draft": _as_shown(current)}), 200
+
+
+def _as_shown(draft: dict) -> dict:
+    """An entry as the page shows it. What is added here is never part of the entry, so it is never lodged."""
+    return _with_setup_changes(_with_product_images(draft))
+
+
+def _with_setup_changes(draft: dict) -> dict:
+    """Beside each line of an entry being prepared, what somebody changed in that product's setup since the line's
+    period began. A lodged entry is left as it is: its figures are its own."""
+    if draft["status"] == "lodged" or not draft.get("entry"):
+        return draft
+    lines, left_out = draft["entry"]["lines"], draft.get("not_alcohol") or []
+
+    def began(row) -> str:
+        return (row.get("late") or {}).get("belongs_to") or draft["period_start"]
+
+    first = min([draft["period_start"], *(began(line) for line in lines)])
+    found = product_setup_history.changes(db_session, _org_id(), since=nz_midnight(date.fromisoformat(first)))
+
+    def noted(row):
+        start = nz_midnight(date.fromisoformat(began(row)))
+        rows = found.get(as_uuid(row.get("output_id")), [])
+        return {**row, "setup_changes": [c for c in rows if datetime.fromisoformat(c["at"]) >= start]}
+
+    return {
+        **draft,
+        "entry": {**draft["entry"], "lines": [noted(line) for line in lines]},
+        "not_alcohol": [noted(row) for row in left_out],
+    }
 
 
 def _with_product_images(draft: dict) -> dict:
@@ -1042,7 +1118,7 @@ def lodge_excise_period():
         },
     )
     lodged = excise.draft(db_session, _org_id(), start, cfg["frequency"], licence_id=licence_id)
-    return jsonify({"draft": _with_product_images(lodged)}), 201
+    return jsonify({"draft": _as_shown(lodged)}), 201
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/left-out", methods=["POST"])
@@ -1083,7 +1159,7 @@ def leave_out_late_sale():
         return jsonify({"error": str(exc)}), 400
     log_action("create", "excise_left_out_removal", row_id, details)
     current = excise.draft(db_session, _org_id(), data.period_start, cfg["frequency"], licence_id=data.cca)
-    return jsonify({"draft": _with_product_images(current)}), 201
+    return jsonify({"draft": _as_shown(current)}), 201
 
 
 @api_bp.route("/api/compliant/nz-alcohol/excise/left-out/<left_out_id>", methods=["DELETE"])
@@ -1218,6 +1294,7 @@ def list_excise_products(saved_profile_id=None):
     outputs = product_images.customs_outputs(db_session, org_id)
     image_urls = product_images.workflow_image_urls(db_session, org_id, (o["process_id"] for o in outputs))
     marks = not_alcohol.marks(db_session, org_id)
+    history = product_setup_history.changes(db_session, org_id)
     rows = []
     for p, output, choices in product_images.customs_product_rows(outputs, profiles):
         linked = output["process_id"] if output else None
@@ -1245,6 +1322,12 @@ def list_excise_products(saved_profile_id=None):
                 "configured": p is not None,
                 # Who marked it "Not alcohol" and when, or null (WB EXCISE-NOT-ALCOHOL).
                 "not_alcohol": marks.get(output_id),
+                # Who changed the setup, when, and from what to what, newest first (WB EXCISE-SETUP-NO-HISTORY).
+                "history": sorted(
+                    history.get(output_id, []) + (history.get(p.id, []) if p else []),
+                    key=lambda change: change["at"],
+                    reverse=True,
+                ),
                 "pack_volume_ml": f"{Decimal(str(p.pack_volume_ml)).normalize():f}"
                 if p is not None and p.pack_volume_ml
                 else None,
@@ -1325,7 +1408,8 @@ def _profile_label(org_id, output: dict, exclude=None) -> str:
 def save_excise_product():
     """Save one product's Customs setup. The product is a workflow output, by id (wb NAMEID-EXCISE):
     ``profile_id`` edits a saved one, ``output_id`` (or a single-output workflow's ``process_id``)
-    says which output it is. ``name`` is never used to find or create a profile."""
+    says which output it is. ``name`` is never used to find or create a profile. Only the setup fields sent
+    are changed; ``seen`` is what they showed, so an old page can't undo a colleague's change."""
     from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
 
     try:
@@ -1367,7 +1451,12 @@ def save_excise_product():
     if profile is None:
         if selection is None:
             return InvalidInputError({"output_id": "Choose the workflow output this product is."}).response()
-        profile = query.filter(AlcoholProductProfile.output_id == selection["output_id"]).one_or_none()
+        profile = (
+            query.filter(AlcoholProductProfile.output_id == selection["output_id"])
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
     elif selection is not None and profile.output_id not in (None, selection["output_id"]):
         # A linked profile is its output: re-pointing it would move its setup onto other stock.
         return InvalidInputError({"output_id": "This product is already linked to its workflow output."}).response()
@@ -1379,7 +1468,15 @@ def save_excise_product():
     if is_marked_not_alcohol(db_session, org_id, selection["output_id"] if selection else profile.output_id):
         return jsonify({"error": "This product is marked as not alcohol. Undo that first."}), 409
 
+    changes = data.model_dump(include=set(product_setup_edits.FIELDS) & data.model_fields_set)
+    try:
+        product_setup_edits.check(profile, changes, data.seen)
+    except ChangedElsewhereError as exc:
+        db_session.rollback()
+        return exc.response()
+
     created = profile is None
+    before = product_setup_history.values(profile)
     if created:
         profile = AlcoholProductProfile(
             org_id=org_id,
@@ -1388,16 +1485,15 @@ def save_excise_product():
         )
         db_session.add(profile)
     previous_link = (profile.process_id, profile.output_id)
-    profile.pack_volume_ml = data.pack_volume_ml
-    profile.abv_percent = data.abv_fallback
-    profile.customs_product_code = data.tariff_item or None
-    profile.excise_category = category
+    for field, value in changes.items():
+        setattr(profile, product_setup_edits.FIELDS[field][0], value or None if isinstance(value, str) else value)
     if selection:
         if selection["process_id"] is not None or profile.output_id is None:
             profile.process_id = selection["process_id"]
         profile.output_id = selection["output_id"]
     profile.is_active = True
     try:
+        product_setup_history.record_change(db_session, profile, before)
         db_session.commit()
     except IntegrityError as exc:
         db_session.rollback()

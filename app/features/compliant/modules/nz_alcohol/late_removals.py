@@ -21,12 +21,10 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.organisation import Organisation
 from app.core.utils.time import utc_now
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
-from app.features.compliant.product_profiles import as_uuid
 
 _ZERO = Decimal("0")
 _TOTALS = {"total_duty": "duty", "total_levy": "levy", "total_gst": "gst_on_levy", "total": "total"}
@@ -122,25 +120,6 @@ def left_out_facts(session: Session, org_id: UUID, licence_id: UUID | None) -> l
     ]
 
 
-def confirmed_owed(session: Session, org_id: UUID) -> set[tuple]:
-    """``(invoice, product)`` of each sale somebody said is owed: put back, or answered when an old entry might have had
-    it. They aren't asked about again, on any licence's entry."""
-    answered = session.query(ExciseLeftOutRemoval.removal).filter(
-        ExciseLeftOutRemoval.org_id == org_id, ExciseLeftOutRemoval.put_back_at.isnot(None)
-    )
-    rows = [removal for (removal,) in answered]
-    lots = {as_uuid(row.get("item_id")) for row in rows} - {None}
-    if not lots:
-        return set()
-    products = {
-        str(lot): product
-        for lot, product in session.query(InventoryItem.id, InventoryItem.source_output_id).filter(
-            InventoryItem.org_id == org_id, InventoryItem.id.in_(lots)
-        )
-    }
-    return {(row["invoice_id"], products.get(row.get("item_id"))) for row in rows if row.get("invoice_id")}
-
-
 def _snapshots(session: Session, org_id: UUID, licence_id: UUID | None) -> list[dict]:
     return [
         snapshot or {}
@@ -220,24 +199,27 @@ def leave_out(
     user_id,
     licence_id: UUID | None = None,
     today: date | None = None,
-    owed: bool = False,
+    owed: bool | None = None,
 ) -> ExciseLeftOutRemoval:
     """Leave one late removal out of the draft starting ``start``. Doesn't commit.
 
-    For a sale the draft asks to be checked (``to_check``) this is the answer: an old entry has it already, or with
-    ``owed`` it doesn't, and the sale is charged for like any other. Both are kept, the second as left out and put back.
+    ``owed`` is the answer about a sale the draft asks to be checked (``to_check``): False, an old entry has it already;
+    True, it doesn't, and the sale is charged for like any other. Both are kept, the second as left out and put back.
+    An answer is only taken while the question stands, so it never undoes one somebody else gave meanwhile.
 
     ``quantity`` is what the person saw: if the sale has changed since, they are asked to look again."""
     from app.features.compliant.modules.nz_alcohol import excise
+    from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
 
     lock(session, org_id)
-    current = excise.draft(session, org_id, start, frequency, today=today, licence_id=licence_id)
+    paid = DutyPaid(session, org_id)
+    current = excise.draft(session, org_id, start, frequency, today=today, licence_id=licence_id, paid=paid)
     if current["status"] == "lodged":
         raise NotOnEntryError(f"{current['label']} is already recorded as lodged, so it can't change.")
     found = next(
         (
             a
-            for a in current["to_check"] + ([] if owed else current["adjustments"])
+            for a in current["adjustments" if owed is None else "to_check"]
             if a["record"] == record and a["belongs_to"] == belongs_to.isoformat()
         ),
         None,
@@ -250,7 +232,8 @@ def leave_out(
         org_id=org_id,
         licence_id=UUID(current["cca"]["id"]) if current.get("cca") else None,
         belongs_to=belongs_to,
-        removal=found,
+        # What is left of the question, so an answer for some of a sale's units says nothing about the others.
+        removal={**found, **paid.question(found)},
         reason=reason,
         left_out_by=user_id,
         **({"put_back_by": user_id, "put_back_at": utc_now()} if owed else {}),

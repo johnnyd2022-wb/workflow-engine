@@ -8,7 +8,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
 from app.core.security.permissions import has_permission, requires_auth
-from app.features.contract_manufacturing.routes.request_payloads import CustomerInput, read_contract_body
+from app.features.contract_manufacturing.routes.request_payloads import (
+    CustomerInput,
+    EditCustomerInput,
+    read_contract_body,
+)
 from app.features.contract_manufacturing.services import dispatches, order_facts
 from app.features.contract_manufacturing.services.orders import (
     DUTY_RESPONSIBILITIES,
@@ -127,7 +131,7 @@ def create_customer():
 @requires_auth
 @handled
 def update_customer(customer_id):
-    row = service().save_customer(read_json(CustomerInput).model_dump(exclude_unset=True), customer_id)
+    row = service().save_customer(read_json(EditCustomerInput).model_dump(exclude_unset=True), customer_id)
     db_session.commit()
     return jsonify({"customer": serialize_customer(row)})
 

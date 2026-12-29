@@ -554,3 +554,61 @@ def test_a_delivery_carries_the_barcode_and_its_docket_the_code_that_opens_it(tr
     assert address.startswith("http") and address.endswith(f"/core/site-transfers?transfer={sent['id']}")
     assert neighbour.get(docket).status_code == 404
     assert neighbour.get(f"/api/core/site-transfers/{sent['id']}").status_code == 404
+
+
+def test_scan_goes_beyond_both_display_limits_without_guessing(transfers, db):
+    from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
+
+    org, admin, _, neighbour, default, _, stock_id, _ = transfers
+    api = "/api/core/site-transfers"
+    oldest = start(transfers, consignment_reference="Shared")
+    with (
+        unscoped(),
+        allow_transfer_accounting(),
+        allow_inventory_quantity_write(InventoryQuantityWriteReason.OPENING_BALANCE),
+    ):
+        first = db.get(SiteStockTransfer, UUID(oldest["id"]))
+        for i in range(200):
+            db.add(
+                SiteStockTransfer(
+                    org_id=org.id,
+                    source_item_id=stock_id,
+                    source_site_id=first.source_site_id,
+                    destination_site_id=first.destination_site_id,
+                    quantity=1,
+                    unit=first.unit,
+                    carrier="Van",
+                    consignment_reference="SHARED" if i == 0 else f"Other-{i}",
+                    occurred_on=first.occurred_on,
+                    source_snapshot={"name": "Another lot"},
+                    decision_snapshot=first.decision_snapshot,
+                    idempotency_key=str(uuid4()),
+                    request_hash=first.request_hash,
+                    created_by_user_id=first.created_by_user_id,
+                )
+            )
+        db.add_all(
+            InventoryItem(
+                org_id=org.id,
+                site_id=UUID(default["id"]),
+                name=f"A{i}",
+                inventory_type="raw_material",
+                unit="kg",
+                quantity=1,
+                extra_data={"original_barcode": oldest["barcode"]} if i == 0 else {},
+            )
+            for i in range(1000)
+        )
+        db.commit()
+    assert oldest["id"] not in {t["id"] for t in admin.get(api).get_json()["transfers"]}
+    assert str(stock_id) not in {s["id"] for s in admin.get(api + "/options").get_json()["stock"]}
+    rows = admin.get(api, query_string={"scan": " shared "}).get_json()["transfers"]
+    assert len(rows) == 2 and oldest["id"] in {r["id"] for r in rows}
+    matches = admin.get(api, query_string={"scan": oldest["barcode"].lower()}).get_json()
+    matches.update(admin.get(api + "/options", query_string={"scan": oldest["barcode"].lower()}).get_json())
+    assert [t["id"] for t in matches["transfers"]] == [oldest["id"]]
+    assert len(matches["stock"]) == 2 and str(stock_id) in {s["id"] for s in matches["stock"]}
+    assert [s["id"] for s in admin.get(api + "/options?scan=original-batch").get_json()["stock"]] == [str(stock_id)]
+    foreign = neighbour.get(api, query_string={"scan": oldest["barcode"]}).get_json()
+    foreign.update(neighbour.get(api + "/options", query_string={"scan": oldest["barcode"]}).get_json())
+    assert foreign["stock"] == foreign["transfers"] == []

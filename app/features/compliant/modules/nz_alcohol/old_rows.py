@@ -9,6 +9,9 @@ to an invoice only when nothing else could be meant:
   other: the units are the same);
 - or it still has that number and sold the same product, and nothing else fits: the sale was edited since.
 
+A bottle is declared once, so units of a sale that another entry has already, by the invoice's id or by such a match,
+can't be this row's as well: an invoice with too few others isn't matched to it.
+
 Otherwise the row is in ``doubt``. A sale it could be is never charged for on a guess: ``could_be`` says so, and
 ``excise.settle_late`` lists it, with its duty, for a person to check."""
 
@@ -52,6 +55,7 @@ class _Entry:
     doubt: list[dict] = field(default_factory=list)  # rows that could be more than one sale, or none now known
     edited: list[dict] = field(default_factory=list)  # rows matched by number alone
     unnamed: set[str] = field(default_factory=set)  # invoices on it, for a product nothing says
+    refused: set[str] = field(default_factory=set)  # invoices with a row's number, but too few units left to be it
 
 
 def _text(value: Decimal) -> str:
@@ -68,6 +72,8 @@ class OldRows:
         # {the same id(): the batch and product it was, where the row doesn't name them by id}
         self.stock_of: dict[int, dict] = {}
         self.entries: dict[UUID, _Entry] = {}
+        # Invoices an entry has listed to check.
+        self._asked = {row.get("invoice_id") for e in entries for row in (e.snapshot or {}).get("to_check", [])}
         rows = {}
         for entry in entries:
             if entry.created_at is not None and (found := self._rows(entry.snapshot or {})):
@@ -76,11 +82,20 @@ class OldRows:
             return
         self._load(rows)
         self._numbers_since(entries)
+        self._used = self._named_units(entries)
+        self._more_of = self._said_to_have(entries)
+        waiting = []
         for entry in entries:
             if entry.id in rows:
-                known = _Entry(entry, entry.created_at)
-                self.entries[entry.id] = known
-                self._match(known, rows[entry.id])
+                known = self.entries[entry.id] = _Entry(entry, entry.created_at)
+                by_number = defaultdict(list)
+                for row in rows[entry.id]:
+                    by_number[row.get("reference")].append(row)
+                waiting.append((known, by_number, self._unchanged(known, by_number)))
+        # Every sale that is plainly on an entry first, so none is guessed to be on another.
+        self._plainly = {invoice for _known, _by_number, found in waiting for invoice in found.values()}
+        for known, by_number, found in waiting:
+            self._match(known, by_number, found)
 
     @staticmethod
     def _rows(snapshot: dict) -> list[dict]:
@@ -168,6 +183,39 @@ class OldRows:
         for number, holders in then.items():
             self.numbered[number] = holders
 
+    @staticmethod
+    def _named_units(entries: list) -> dict[str, Decimal]:
+        """``{invoice: units}`` that entries declared of it by its id."""
+        from app.features.compliant.modules.nz_alcohol.late_removals import in_total
+
+        used: dict[str, Decimal] = defaultdict(Decimal)
+        for entry in entries:
+            snapshot = entry.snapshot or {}
+            named = [row for line in snapshot.get("lines", []) for row in line.get("removals", [])]
+            named += [a for a in snapshot.get("adjustments", []) if in_total(a)] + snapshot.get("duty_paid", [])
+            for row in named:
+                if row.get("kind", "sale") == "sale" and row.get("invoice_id"):
+                    used[row["invoice_id"]] += Decimal(str(row["quantity"]))
+        return used
+
+    @staticmethod
+    def _said_to_have(entries: list) -> set[tuple]:
+        """``{(invoice, start of a period)}`` where a later entry carried more units of a sale that period had."""
+        return {
+            (row["invoice_id"], row.get("belongs_to"))
+            for entry in entries
+            for row in (entry.snapshot or {}).get("adjustments", [])
+            if row.get("invoice_id") and row.get("already_declared")
+        }
+
+    def _has_left(self, invoice: str, rows: list[dict], entry: _Entry) -> bool:
+        """Whether the invoice has units for these rows beyond those another entry has, or a later entry says it had."""
+        used = self._used.get(invoice)
+        if not used or (invoice, entry.lodged.period_start.isoformat()) in self._more_of:
+            return True
+        sold = sum((sale.quantity for sale in self.sales.get(invoice, [])), Decimal("0"))
+        return sold - used >= sum(Decimal(row.get("quantity") or 1) for row in rows)
+
     # --- comparing ------------------------------------------------------------------------------------
 
     def _same_product(self, row: dict, lot: UUID) -> bool:
@@ -204,27 +252,35 @@ class OldRows:
 
     # --- matching one entry ---------------------------------------------------------------------------
 
-    def _match(self, entry: _Entry, rows: list[dict]) -> None:
-        by_number = defaultdict(list)
-        for row in rows:
-            by_number[row.get("reference")].append(row)
+    def _unchanged(self, entry: _Entry, by_number: dict) -> dict[str, str]:
+        """``{number: invoice}`` for rows an invoice with that number still fits, or whose own sale record stands."""
         standing = {sale.record: sale.invoice for found in self.sales.values() for sale in found}
         found: dict[str, str] = {}
         for number, group in by_number.items():
             recorded = {standing[row["record"]] for row in group if row.get("record") in standing}
-            now = self.numbered.get(number, [])
+            fits = [i for i in self.numbered.get(number, []) if self._fits(group, i, entry.at)]
             if len(recorded) == 1:
                 found[number] = recorded.pop()
-            elif len(fits := [invoice for invoice in now if self._fits(group, invoice, entry.at)]) == 1:
+            elif len(fits) == 1 and self._has_left(fits[0], group, entry):
                 found[number] = fits[0]
+            elif len(fits) == 1:
+                entry.refused.add(fits[0])
+        return found
+
+    def _match(self, entry: _Entry, by_number: dict, found: dict[str, str]) -> None:
         renamed, doubted = self._renamed(entry, by_number, found)
         found |= renamed
+        for number, invoice in renamed.items():
+            self._used[invoice] += sum(Decimal(row["quantity"]) for row in by_number[number])
         for number, group in by_number.items():
             edited = False
             if number not in found and number not in doubted:
                 now = [i for i in self.numbered.get(number, []) if i not in found.values()]
                 if len(now) == 1 and self._could_be_edited(group, now[0], entry.at):
-                    found[number], edited = now[0], True
+                    if self._has_left(now[0], group, entry):
+                        found[number], edited = now[0], True
+                    else:
+                        entry.refused.add(now[0])
             for row in group:
                 self.invoice_of[row["id"]] = found.get(number)
                 self.stock_of[row["id"]] = stock = self._stock(row, found.get(number), entry.at)
@@ -270,7 +326,14 @@ class OldRows:
         taken = set(found.values())
         waiting = {number: rows for number, rows in by_number.items() if number not in found}
         fitting = {
-            number: [i for i in self.sales if i in self.invoices and i not in taken and self._fits(rows, i, entry.at)]
+            number: [
+                i
+                for i in self.sales
+                if i in self.invoices
+                and i not in taken | self._plainly
+                and self._fits(rows, i, entry.at)
+                and self._has_left(i, rows, entry)
+            ]
             for number, rows in waiting.items()
         }
         alike = defaultdict(list)  # numbers whose rows the very same invoices fit stand for each other
@@ -312,9 +375,19 @@ class OldRows:
     def on_entry(self, entry_id: UUID, invoice: str) -> bool:
         return entry_id in self.entries and invoice in self.entries[entry_id].on_it
 
+    def still_asked(self, invoice: str) -> bool:
+        """Whether part of a sale another entry has can be one of these rows too: a row has its number, though too few of
+        its units are left to be sure, or an entry has listed it to check already."""
+        return invoice in self._asked or any(invoice in entry.refused for entry in self.entries.values())
+
     def could_be(self, removal, moved: bool = False) -> ExciseLodgement | None:
-        """An entry that may have this sale under another number, or None. ``moved``: the sale is dated in a month of
-        its own, whose entry would charge for it anyway: then a row that was matched to an
+        """The entry ``_could_be`` finds, or None."""
+        found = self._could_be(removal, moved)
+        return found[0] if found else None
+
+    def _could_be(self, removal, moved: bool) -> tuple[ExciseLodgement, list[dict]] | None:
+        """An entry that may have this sale under another number, with the rows that may be it (none when it has the
+        sale's own number, for a product it doesn't name), or None. ``moved``: the sale is dated in a month of its own, whose entry would charge for it anyway: then a row that was matched to an
         edited sale doesn't count, or every sale edited in its own month would be questioned."""
         invoice = self.invoices.get(removal.invoice_id) if self.entries else None
         if removal.kind != "sale" or invoice is None:
@@ -326,7 +399,7 @@ class OldRows:
             if removal.invoice_id in entry.on_it:
                 here = entry.lodged.period_start <= removal.occurred_on <= entry.lodged.period_end
                 if removal.invoice_id in entry.unnamed and not (stood and here):
-                    return entry.lodged
+                    return entry.lodged, []
                 continue
 
             def same(row, stood=stood):
@@ -337,8 +410,14 @@ class OldRows:
                     not quantity or Decimal(quantity) == removal.quantity
                 )
 
-            if any(map(same, entry.doubt)) or any(
-                same(row) for row in entry.edited if not (moved and self._exact(row))
-            ):
-                return entry.lodged
+            rows = [row for row in entry.doubt if same(row)]
+            rows += [row for row in entry.edited if not (moved and self._exact(row)) and same(row)]
+            if rows:
+                return entry.lodged, rows
         return None
+
+    def holds(self, removal) -> Decimal | None:
+        """The most units one of the rows ``could_be`` found has: None when none says how many it is for."""
+        _entry, rows = self._could_be(removal, moved=False) or (None, [])
+        units = [Decimal(row["quantity"]) for row in rows if row.get("quantity")]
+        return max(units) if units and len(units) == len(rows) else None

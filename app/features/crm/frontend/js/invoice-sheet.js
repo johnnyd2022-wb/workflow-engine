@@ -78,6 +78,7 @@ function invoiceDate(value) {
 function newInvoiceLine(values = {}) {
   return {
     key: crypto.randomUUID(), id: null, item_id: '', product_mapping_id: null,
+    no_product: false,     // the saved line has an item and takes no stock: say so, or the item's product is filled in
     description: '', quantity: '1', unit_amount: '', gst: true, last_price: null, last_date: '',
     ...values,
   };
@@ -128,13 +129,31 @@ function invoiceStockNote(summary, productsOff = []) {
   if (s.awaiting_assignment) parts.push(`${lines(s.awaiting_assignment)} ${s.awaiting_assignment === 1 ? 'is' : 'are'} waiting for you to choose a batch`);
   if (s.credited_unanswered) parts.push(`${lines(s.credited_unanswered)} ${s.credited_unanswered === 1 ? 'was' : 'were'} credited, so Batch matching asks whether the goods went out`);
   if (s.deferred || s.returned_needs_review || s.fractional_quantity || s.invalid_quantity || s.size_unknown) parts.push('some stock needs checking');
+  if (s.left_for_sync) {
+    parts.push(`stock for ${s.left_for_sync === 1 ? 'a Xero sale' : `${s.left_for_sync} Xero sales`} that may be the same as this one hasn't moved yet, `
+      + 'because someone was changing it. The next Xero sync does it, or re-run matching now');
+  }
   return parts.length ? `${parts.join('; ')}.`.replace(/^./, (c) => c.toUpperCase()) : '';
+}
+
+// The parts of an invoice an edit is saved in, and what to call them.
+var INVOICE_PARTS = { contact_id: 'customer', invoice_date: 'invoice date', due_date: 'due date', reference: 'reference', line_items: 'lines' };
+
+// The parts that differ between two payloads.
+function invoicePartsChanged(before, after) {
+  return Object.keys(INVOICE_PARTS).filter((part) => JSON.stringify(before[part]) !== JSON.stringify(after[part]));
+}
+
+function invoicePartWords(parts) {
+  const names = parts.map((part) => INVOICE_PARTS[part]);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
 }
 
 function crmInvoiceSheet() {
   // Kept out of the Alpine data: nothing on the page shows them.
   let requestKey = '';     // one per opened form or confirmation, the same on every retry of it
   let openedAs = '';       // the form as it was opened, to know if anything was typed
+  let editing = null;      // the saved invoice as the edit form showed it: an edit sends only what differs
   let root = null;         // $root is lost once the button that was clicked leaves the page
   let openedFrom = null;   // what had the cursor before the sheet, to put it back
   let badField = null;     // the line field problem() refused, to put the cursor there
@@ -541,22 +560,66 @@ function crmInvoiceSheet() {
       this.where = 'bize';
       this.dueTyped = true;
       this.resetCustomerSearch();
-      this.form = {
+      this.form = this.formOf(inv);
+      this.keepArchivedItems(inv);
+      this.mode = 'edit';
+      openedAs = this.snapshot();
+      editing = this.payload();
+    },
+
+    formOf(inv) {
+      return {
         customer: { id: inv.contact_id, name: inv.contact_name },
         invoice_date: inv.date || '', due_date: inv.due_date || '', reference: inv.reference || '',
         lines: (inv.line_items || []).map((l) => newInvoiceLine({
-          id: l.id, item_id: l.invoice_item_id || '', product_mapping_id: l.product_mapping_id, description: l.description || '',
+          id: l.id, item_id: l.invoice_item_id || '', product_mapping_id: l.product_mapping_id,
+          no_product: Boolean(l.invoice_item_id && !l.product_mapping_id), description: l.description || '',
           quantity: String(l.quantity ?? ''), unit_amount: String(l.unit_amount ?? ''), gst: l.tax_type !== 'NONE',
         })),
       };
+    },
+
+    keepArchivedItems(inv) {
       // An item archived since is still on its line, so the picker keeps showing it there.
       (inv.line_items || []).forEach((l) => {
         if (l.invoice_item_id && !this.items.some((item) => item.id === l.invoice_item_id)) {
           this.items.push({ id: l.invoice_item_id, code: l.item_code || l.description, description: l.description, archived: true });
         }
       });
-      this.mode = 'edit';
+    },
+
+    // Someone saved this invoice while it was being edited. The form takes on what they changed, keeps what was
+    // changed here, and says both, so that saving again is a choice.
+    async takeOnTheirChanges() {
+      const [before, wasDraft, hadGst] = [editing, this.isDraft, this.gstRegistered];
+      if (!(await this.reload())) return '';
+      const mine = this.payload(); // read now: the form could still be typed in while the invoice loaded
+      if (!this.canEdit) {
+        this.mode = 'view';
+        return `This invoice is now ${this.statusWords(this.invoice).toLowerCase()}, so your changes weren’t saved.`;
+      }
+      const typed = this.form;
+      this.form = this.formOf(this.invoice);
+      this.keepArchivedItems(this.invoice);
       openedAs = this.snapshot();
+      editing = this.payload();
+      const theirs = invoicePartsChanged(before, editing);
+      const ours = invoicePartsChanged(before, mine);
+      const both = ours.filter((part) => theirs.includes(part));
+      if (ours.includes('contact_id')) this.form.customer = typed.customer;
+      for (const part of ['invoice_date', 'due_date', 'reference']) if (ours.includes(part)) this.form[part] = typed[part];
+      if (ours.includes('line_items')) {
+        const saved = this.form.lines.map((line) => line.id);
+        this.form.lines = typed.lines.map((line) => (saved.includes(line.id) ? line : { ...line, id: null }));
+      }
+      const gstMoved = wasDraft && this.isDraft && hadGst !== this.gstRegistered;
+      const what = theirs.length || !gstMoved ? `Someone changed ${theirs.length ? `the ${invoicePartWords(theirs)}` : 'this invoice'}` : 'Your GST registration changed';
+      const words = [`${what} while you had it open. Nothing was saved.`];
+      if (gstMoved) words.push(`You ${this.gstRegistered ? 'are now' : 'are no longer'} GST registered, so this invoice comes to ${this.money(this.total, this.formCurrency)}.`);
+      if (both.includes('line_items')) words.push(`Their lines come to ${this.money(this.invoice.total, this.invoice.currency_code)}.`);
+      if (wasDraft && !this.isDraft) words.push('It has been approved too, so changing its lines moves stock.');
+      words.push(both.length ? `Save again to use your ${invoicePartWords(both)}, or cancel to keep theirs.` : 'What you typed is still here. Check the invoice, then save again.');
+      return words.join(' ');
     },
 
     get gstRegistered() {
@@ -605,6 +668,7 @@ function crmInvoiceSheet() {
       line.last_price = null;
       const item = this.items.find((it) => it.id === itemId);
       line.product_mapping_id = item ? item.product_mapping_id || null : null;
+      line.no_product = false;
       if (!item) return;
       line.description = item.description;
       line.unit_amount = String(item.unit_price ?? '');
@@ -816,6 +880,7 @@ function crmInvoiceSheet() {
     payload() {
       const f = this.form;
       return {
+        contact_id: f.customer?.id || null,
         invoice_date: f.invoice_date,
         due_date: f.due_date || null,
         reference: f.reference.trim() || null,
@@ -823,6 +888,7 @@ function crmInvoiceSheet() {
           ...(l.id ? { id: l.id } : {}),
           invoice_item_id: l.item_id || null,
           product_mapping_id: l.product_mapping_id || null,
+          ...(l.no_product ? { no_product: true } : {}),
           description: l.description.trim(),
           quantity: String(l.quantity),
           unit_amount: String(l.unit_amount),
@@ -838,14 +904,21 @@ function crmInvoiceSheet() {
         if (badField) root.querySelector(`[data-line="${badField.line}"] [data-field="${badField.field}"]`)?.focus();
         return;
       }
+      const { contact_id: customerId, ...written } = this.payload();
+      let changes = null;
+      if (this.invoice) {
+        const parts = invoicePartsChanged(editing, this.payload());
+        if (!parts.length) { this.mode = 'view'; return; }
+        // The total on screen has no GST, and the saved lines still charge it: save the lines too, so it is what's saved.
+        if (this.isDraft && !this.gstRegistered && Number(this.invoice.total_tax) > 0 && !parts.includes('line_items')) parts.push('line_items');
+        changes = Object.fromEntries(parts.map((part) => [part, this.payload()[part]]));
+        changes.seen = { updated_at: this.invoice.updated_at, ...(this.isDraft ? { gst_registered: this.gstRegistered } : {}) };
+      }
       this.saving = true;
       try {
-        let data;
-        if (this.invoice) {
-          data = await CRMAPI.updateInvoice(this.invoice.id, { ...this.payload(), contact_id: this.form.customer.id }, requestKey);
-        } else {
-          data = await CRMAPI.createCustomerInvoice(this.form.customer.id, { ...this.payload(), destination: 'bize' }, requestKey);
-        }
+        const data = changes
+          ? await CRMAPI.updateInvoice(this.invoice.id, changes, requestKey)
+          : await CRMAPI.createCustomerInvoice(customerId, { ...written, destination: 'bize' }, requestKey);
         const edited = Boolean(this.invoice);
         this.invoice = data.invoice;
         this.stockNote = invoiceStockNote(data.matching);
@@ -854,6 +927,10 @@ function crmInvoiceSheet() {
         this.changed();
       } catch (e) {
         this.error = e.message || 'The invoice could not be saved. Try again.';
+        if (e.body?.code === 'changed_elsewhere') {
+          try { this.error = (await this.takeOnTheirChanges()) || this.error; } catch (_) { /* the reason is already on screen */ }
+          this.changed();
+        }
         if (e.body?.code === 'invoice_destination_changed') {
           this.destination = e.body.destination || this.destination;
           this.where = this.destination.issue_invoices_in === 'xero' ? 'xero' : this.where;

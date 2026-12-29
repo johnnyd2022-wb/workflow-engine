@@ -20,6 +20,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from app.core.utils.time import nz_date_words
 from app.features.compliant.modules.nz_alcohol.np3_audit import (
     NP3_TRAINING_CATEGORIES,
     training_category_key,
@@ -233,8 +234,7 @@ def _employee_log_answers(story: list[Any], row: dict[str, Any], styles: dict[st
         return False
     entries = row.get("log_entries") or []
     if not entries:
-        story.append(Paragraph("No employee log entries have been recorded for this check yet.", styles["muted"]))
-        return True
+        return False
 
     if control_id == "staff-competency":
         # One row per person per training date, listing what they completed that day.
@@ -306,7 +306,10 @@ def _answers(story: list[Any], row: dict[str, Any], styles: dict[str, ParagraphS
     history = row.get("history") or []
     story.append(Paragraph("Recorded answers", styles["label"]))
     if _employee_log_answers(story, row, styles):
-        return
+        # The table holds the log. Whatever isn't in it, or says how an entry was closed, still has to be shown.
+        history = [event for event in history if event.get("closed") or not event.get("log_entry")]
+        if not history:
+            return
     if not history:
         story.append(Paragraph("No user response has been recorded for this check yet.", styles["muted"]))
         return
@@ -316,6 +319,12 @@ def _answers(story: list[Any], row: dict[str, Any], styles: dict[str, ParagraphS
         signed = event.get("signed_off_by") or ""
         _paragraph(story, f"{title} · {when}" + (f" · {signed}" if signed else ""), styles["body"])
         _paragraph(story, event.get("how_we_meet"), styles["body"])
+        if closed := event.get("closed"):
+            _paragraph(
+                story,
+                f"Closed {nz_date_words(datetime.fromisoformat(str(closed['at'])))} by {closed['by']}: {closed['note']}",
+                styles["body"],
+            )
         for key, value in (event.get("evidence_fields") or {}).items():
             label = str(key).replace("_", " ").capitalize()
             _paragraph(story, f"{label}: {value}", styles["body"])

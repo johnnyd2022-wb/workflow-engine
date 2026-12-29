@@ -65,22 +65,24 @@ class Books:
         self.db.commit()
         return said
 
-    def change(self, invoice, number=None, day=None, units=None):
-        """As the Xero sync does. New units put the stock back and take it again, in a new record."""
+    def change(self, invoice, number=None, day=None, units=None, lots=None):
+        """As the Xero sync does. New units put the stock back and take it again, in new records: one for each of
+        ``lots``, the units shared between them."""
         invoice.invoice_number, invoice.date = number or invoice.invoice_number, day or invoice.date
         if units is not None:
             mine = {"org_id": self.org_id, "xero_invoice_id": invoice.xero_invoice_id}
             self.db.query(SalesFifoAllocation).filter_by(**mine).delete()
             invoice.status = "AUTHORISED" if units else "VOIDED"
-            if units:
+            lots = (lots or [self.lot])[: units or None]
+            for line, lot in enumerate(lots if units else []):
                 self.db.add(
                     SalesFifoAllocation(
                         **mine,
-                        xero_line_key="l1",
-                        inventory_item_id=self.lot.id,
-                        product_name=self.lot.name,
-                        quantity=units,
-                        unit=self.lot.unit,
+                        xero_line_key=f"l{line + 1}",
+                        inventory_item_id=lot.id,
+                        product_name=lot.name,
+                        quantity=units // len(lots) + (units % len(lots) if line == 0 else 0),
+                        unit=lot.unit,
                     )
                 )
         self.db.commit()
@@ -204,9 +206,38 @@ def test_a_sale_on_an_old_entry_dated_into_an_open_month_is_not_charged_there(bo
     assert books.says(AUG) == (2, [])
 
 
+@SHAPES
+@pytest.mark.parametrize("both_old", [False, True], ids=["then-by-id", "both-old"])
+def test_a_sale_another_entry_has_is_never_matched_to_a_renumbered_one(books, shape, both_old):
+    """Codex on !1074: six of each, one in July and one in August. The July one gets a new number and date, and the
+    August one is given the July one's old date. Neither changed size, so nothing is owed and nothing came back."""
+    first, other = books.sell(6, JUL, "INV-900"), books.sell(6, AUG, "INV-800")
+    books.lodge(JUL, shape)
+    books.lodge(AUG, shape if both_old else None)
+    books.change(first, "INV-901", date(2026, 7, 12))
+    books.change(other, day=JUL)
+    draft = books.draft(SEP)
+    assert (charged(draft), draft["returns"]) == (0, [])
+    # The one with the new number can't be told from a sale that was never declared, so somebody is asked.
+    assert [row["reference"] for row in draft["to_check"]] == ["INV-901"]
+
+
+@SHAPES
+def test_a_sale_raised_then_cut_after_an_old_entry_is_a_credit_not_a_question(books, shape):
+    """August says it carried 3 more of the 6 July had, so July's row is that sale however few are left of it."""
+    sale = books.sell(6, JUL, "INV-900")
+    books.lodge(JUL, shape)
+    books.change(sale, units=9)
+    assert charged(books.lodge(AUG)) == 3
+    books.change(sale, units=4)
+    draft = books.draft(SEP)
+    assert (charged(draft), draft["to_check"]) == (0, [])
+    assert [row["quantity"] for row in draft["returns"]] == ["5"]
+
+
 @pytest.mark.parametrize("seed", range(HISTORIES))
 def test_no_sale_is_charged_for_twice_or_lost_without_a_word(books, seed):
-    """Sales, new numbers, dates and sizes, voids and swapped numbers, around old and new entries, in a random order.
+    """Sales, new numbers, dates and sizes, lines split between batches, voids and swapped numbers, around old and new entries, in a random order.
 
     What was sold is on an entry or listed to check. No more is charged for than was ever sold."""
     rng = random.Random(seed)
@@ -223,7 +254,7 @@ def test_no_sale_is_charged_for_twice_or_lost_without_a_word(books, seed):
             charged_for[row["invoice_id"]] += Decimal(row["quantity"])
 
     for step in range(16):
-        what = rng.choice(["sell", "sell", "number", "swap", "date", "size", "lodge", "lodge"])
+        what = rng.choice(["sell", "sell", "number", "swap", "date", "size", "split", "lodge", "lodge"])
         day = rng.choice(months).replace(day=rng.choice((3, 12, 25)))
         if what == "sell" or not sales:
             units, lot = rng.randint(1, 6), rng.choice([books.lot, books.lot, other])
@@ -239,14 +270,20 @@ def test_no_sale_is_charged_for_twice_or_lost_without_a_word(books, seed):
             detail = (month, old)
         else:
             sale, second = rng.choice(sales), rng.choice(sales)
+            if what == "split" and sale.get("swapped"):
+                continue  # two that swapped numbers and were both edited: old entries can't tell them apart
             if what == "number":
                 books.change(sale["invoice"], f"INV-{100 + step}")
             elif what == "swap":
                 a, b = sale["invoice"].invoice_number, second["invoice"].invoice_number
                 books.change(sale["invoice"], b)
                 books.change(second["invoice"], a)
+                sale["swapped"] = second["swapped"] = True
             elif what == "date":
                 books.change(sale["invoice"], day=day)
+            elif what == "split":
+                lots = rng.choice([[books.lot, books.lot], [books.lot, other], [other]])
+                books.change(sale["invoice"], units=sale["now"], lots=lots)
             else:
                 sale["now"] = rng.randint(0, 9)
                 sale["most"] = max(sale["most"], sale["now"])

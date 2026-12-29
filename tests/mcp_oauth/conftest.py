@@ -81,6 +81,11 @@ class World:
             self.db.add(McpAllowedRole(org_id=self.org.id, role_key=key))
         self.db.commit()
 
+    def seen(self, **changes) -> dict:
+        """The body a page opened now sends: these changes, and what it shows."""
+        shown = self.session("admin").get("/api/core/mcp/settings").get_json()
+        return {**changes, "seen": {k: shown[k] for k in ("enabled", "allowed_roles", "share_customer_contacts")}}
+
 
 @pytest.fixture
 def world(db, flask_app):

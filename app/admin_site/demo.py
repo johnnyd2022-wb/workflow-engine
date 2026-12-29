@@ -18,7 +18,7 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.admin_site.db_role import ROLE
+from app.admin_site.db_role import ROLES
 from app.admin_site.demo_companies import COMPANIES, DemoCompany
 from app.admin_site.models import DemoOrganisation
 from app.admin_site.operations import AdminOperationError, _audit
@@ -61,7 +61,7 @@ def _ready(db: Session, key: str) -> DemoOrganisation | None:
 
 def can_reset(db: Session) -> bool:
     """Not on the site's restricted database login (db_role.py), which can't touch customers' records."""
-    return db.scalar(text("SELECT current_user")) != ROLE
+    return db.scalar(text("SELECT current_user")) not in ROLES
 
 
 def list_demos(db: Session) -> list[DemoStatus]:

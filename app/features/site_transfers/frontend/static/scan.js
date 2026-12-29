@@ -30,12 +30,13 @@
     var $ = function (s) { return dialog.querySelector(s); };
     var view = $('[data-scan-view]'), video = $('video'), useCamera = $('[data-scan-camera]');
     var form = $('form'), input = $('input'), note = $('[data-scan-note]'), choices = $('[data-scan-choices]');
-    var stream = null, timer = null, turn = 0, native = null, last = null;
+    var stream = null, starting = false, timer = null, turn = 0, native = null, last = null;
 
     function show(text) { note.textContent = text; note.hidden = !text; }
 
     function stop() {
       turn += 1; // anything still on its way (permission, a frame) belongs to an earlier turn
+      starting = false;
       clearTimeout(timer);
       if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
       stream = null; last = null;
@@ -82,6 +83,8 @@
 
     async function start() {
       stop();
+      if (document.hidden) return;
+      starting = true;
       show('');
       choices.replaceChildren();
       useCamera.hidden = true;
@@ -89,6 +92,12 @@
       try {
         var got = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } }, audio: false });
         if (mine !== turn) { got.getTracks().forEach(function (t) { t.stop(); }); return; }
+        if (document.hidden) {
+          got.getTracks().forEach(function (t) { t.stop(); });
+          noCamera('');
+          return;
+        }
+        starting = false;
         stream = got;
         try { native = window.BarcodeDetector ? new window.BarcodeDetector() : null; } catch (_) { native = null; }
         view.hidden = false;
@@ -101,9 +110,13 @@
       look(mine);
     }
 
-    function take(code) {
+    async function take(code) {
       choices.replaceChildren();
-      var answer = onCode(code);
+      var mine = turn;
+      function current() { return mine === turn && dialog.open; }
+      show('');
+      var answer = await onCode(code, current);
+      if (!current()) return;
       if (typeof answer === 'string') {
         show(answer);
         if (answer) { useCamera.hidden = !canUseCamera(); input.value = code; input.select(); }
@@ -122,9 +135,9 @@
       if (code) { stop(); take(code); }
     });
     useCamera.addEventListener('click', start);
-    $('[data-scan-close]').addEventListener('click', function () { dialog.close(); });
+    $('[data-scan-close]').addEventListener('click', function () { stop(); dialog.close(); });
     dialog.addEventListener('close', stop);
-    function hidden() { if (document.hidden && stream) noCamera(''); }
+    function hidden() { if (document.hidden && (starting || stream)) noCamera(''); }
     document.addEventListener('visibilitychange', hidden);
 
     return {
@@ -139,7 +152,7 @@
         if (canUseCamera() && window.matchMedia('(pointer: coarse)').matches) start();
         else input.focus();
       },
-      close: function () { dialog.close(); },
+      close: function () { stop(); dialog.close(); },
       destroy: function () { stop(); document.removeEventListener('visibilitychange', hidden); },
     };
   };

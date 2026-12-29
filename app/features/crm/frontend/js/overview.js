@@ -461,11 +461,11 @@ function crmOverview() {
       const prevStatus = task.status;
       task.status = status;
       try {
-        const { task: updated } = await CRMAPI.updateTask(task.id, { status });
+        const { task: updated } = await CRMAPI.updateTask(task.id, { status, seen: { status: prevStatus } });
         const idx = tasks.findIndex((t) => t.id === task.id);
         if (idx !== -1) tasks[idx] = updated;
       } catch (e) {
-        task.status = prevStatus;
+        Object.assign(task, { status: prevStatus }, window.BizeEdits.now(e));
         this.error = e.message || 'Failed to move task.';
       }
     },

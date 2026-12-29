@@ -1,15 +1,19 @@
 """More arriving than was sent (S2S-SITES-MOVES, plan 7.1d): the extra comes off the source's books, never from nothing."""
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
+import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import text
 
+from app.core.db import SessionLocal
 from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.site_transfer import SiteStockReceipt, SiteStockTransfer
 from app.core.security.tenant_scope import unscoped
-from app.features.site_transfers import routes
+from app.features.site_transfers import routes, service
 from tests.test_site_operations import released  # noqa: F401
 from tests.test_site_transfers import Decision, payload, permit, post, start, transfers  # noqa: F401
 from tests.test_sites import flask_app, world  # noqa: F401
@@ -98,6 +102,49 @@ def test_a_delivery_already_received_is_not_reopened(transfers, db):
     assert post(transfers[1], _path(transfer), {"quantity": "10"}).status_code == 201
     assert post(transfers[1], _path(transfer), {"quantity": "2", **EXTRA}).status_code == 400
     assert _books(db, transfers) == (10, 10, 1, 1)
+
+
+def _wait_until_blocked(db, pid):
+    for _ in range(100):
+        blockers = db.execute(text("SELECT cardinality(pg_blocking_pids(:pid))"), {"pid": pid}).scalar()
+        db.rollback()
+        if blockers:
+            return
+        time.sleep(0.05)
+    pytest.fail("The second person never waited for the first")
+
+
+SENT, MORE = {"quantity": "10"}, {"quantity": "12", **EXTRA}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "books"),
+    [(MORE, MORE, (8, 12, 2, 2)), (MORE, SENT, (8, 12, 2, 2)), (SENT, MORE, (10, 10, 1, 1))],
+    ids=["both-extra", "extra-first", "extra-second"],
+)
+def test_two_people_receiving_the_same_delivery_at_once(transfers, db, first, second, books):
+    """Both have read ten in transit. The one who waits is refused whole, so nothing leaves the source twice."""
+    org_id, actor, transfer = transfers[0].id, transfers[7], start(transfers)
+
+    def receive(session, body):
+        record = service.receive_with_extra if "confirm_extra" in body else service.receive
+        with unscoped():
+            return record(session, org_id, actor, transfer["id"], str(uuid4()), body, permit)
+
+    with SessionLocal() as mine, SessionLocal() as theirs, unscoped(), ThreadPoolExecutor(1) as pool:
+        stale = service.get_transfer(theirs, org_id, transfer["id"])  # held, so a plain read would keep it
+        assert stale.received_quantity == 0
+        pid = theirs.execute(text("SELECT pg_backend_pid()")).scalar()
+        receive(mine, first)
+        waiting = pool.submit(receive, theirs, second)
+        try:
+            _wait_until_blocked(db, pid)
+        finally:
+            mine.commit()
+        with pytest.raises(service.TransferError, match="remaining transit"):
+            waiting.result(timeout=20)
+        theirs.rollback()
+    assert _books(db, transfers) == books
 
 
 def test_repeating_the_request_records_it_once(transfers, db):

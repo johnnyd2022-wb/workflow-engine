@@ -9,10 +9,12 @@ from uuid import UUID
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.user import UserRole
 from app.core.security.access_policy import ROLE_LABELS
+from app.core.security.staff_site_roles import lock_role_administration
 from app.core.utils.log_action import log_action
 from app.features.mcp_oauth.repositories.grant_repo import GrantRepository
 from app.features.mcp_oauth.repositories.settings_repo import SettingsRepository
 from app.features.mcp_oauth.services import verified_clients
+from app.features.mcp_oauth.services.settings_edits import ACCESS_FIELDS, gives_more_access, settings_to_save
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -117,27 +119,40 @@ def validate_role_keys(db, org_id: UUID, keys) -> list[str]:
 _REQUIRED_KEYS = {"enabled", "allowed_roles"}
 
 
-def update_settings(db, org_id: UUID, user_id: UUID | None, body) -> dict:
-    """Save the organisation switch and allowed roles."""
-    usage = "Send {enabled: true|false, allowed_roles: [role keys]}"
+def update_settings(db, org_id: UUID, user_id: UUID | None, body, *, from_page: bool = True) -> dict:
+    """Save the organisation switch, the allowed roles and contact sharing.
+
+    A page sends what the person changed, with ``seen`` (``settings_edits.py``). ``from_page=False`` is the operator's
+    CLI: there is no page to be out of date, so it can also send one setting alone."""
+    usage = "Send {enabled: true|false, allowed_roles: [role keys]}, or only what changed with what you saw in seen"
+    changes = {key: value for key, value in body.items() if key != "seen"} if isinstance(body, dict) else {}
+    seen = body.get("seen") if isinstance(body, dict) else None
+    whole = from_page and seen is None
     if (
-        not isinstance(body, dict)
-        or (body.keys() - {"share_customer_contacts"}) != _REQUIRED_KEYS
-        or not isinstance(body["enabled"], bool)
-        or not isinstance(body.get("share_customer_contacts", False), bool)
+        not changes
+        or changes.keys() - ACCESS_FIELDS
+        or (whole and not _REQUIRED_KEYS <= changes.keys())
+        or not isinstance(changes.get("enabled", False), bool)
+        or not isinstance(changes.get("share_customer_contacts", False), bool)
     ):
         raise SettingsError(usage)
-    keys = validate_role_keys(db, org_id, body["allowed_roles"])
-    if body["enabled"]:
-        _require_shared_store()  # switching off is always allowed
+    lock_role_administration(db, org_id)  # deleting a role takes it too, so nothing moves until this is saved
     repo = SettingsRepository(db)
+    repo.read_again(org_id)
+    now = get_settings(db, org_id)
+    notice = None
+    if from_page:
+        changes, notice = settings_to_save(now, changes, seen)
+    keys = validate_role_keys(db, org_id, changes.get("allowed_roles", now["allowed_roles"]))
+    if changes.get("enabled", now["enabled"]) and gives_more_access(now, changes):
+        _require_shared_store()  # also when they are on already and this adds a role; taking access away always works
     row = repo.save(
         org_id,
-        body["enabled"],
+        changes.get("enabled", now["enabled"]),
         keys,
         user_id,
         datetime.now(UTC),
-        share_customer_contacts=body.get("share_customer_contacts"),
+        share_customer_contacts=changes.get("share_customer_contacts"),
     )
     # Commit the disclosure preference and its audit record together.
     db.add(
@@ -155,8 +170,8 @@ def update_settings(db, org_id: UUID, user_id: UUID | None, body) -> dict:
         )
     )
     db.commit()
-    logger.info("mcp.settings_updated", enabled=body["enabled"], roles=len(keys))
-    return get_settings(db, org_id)
+    logger.info("mcp.settings_updated", enabled=row.enabled, roles=len(keys))
+    return {**get_settings(db, org_id), **({"notice": notice} if notice else {})}
 
 
 def prune_custom_role(db, org_id: UUID, role_id: UUID) -> None:

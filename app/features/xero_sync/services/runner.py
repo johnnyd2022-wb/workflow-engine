@@ -9,13 +9,10 @@ first commit (spec .agents/specs/xero_sync.md, round 1 G3).
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from uuid import UUID
 
-from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -34,41 +31,13 @@ from app.features.xero_sync.repositories.sync_request_repo import (
     XeroSyncRequestRepository,
 )
 from app.features.xero_sync.services import metrics
-from app.features.xero_sync.services.org_lock import _LOCK_NAMESPACE, org_lock_key  # noqa: F401 -- re-exported
+from app.features.xero_sync.services.org_lock import org_lock
 from app.observability import get_logger, start_span
 
 logger = get_logger(__name__)
 
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF = (timedelta(minutes=1), timedelta(minutes=5))
-
-
-@contextmanager
-def org_lock(engine, org_id: UUID) -> Iterator[bool]:
-    """Try the org's session-level advisory lock on a dedicated connection. Yields whether it was taken."""
-    conn = engine.connect()
-    params = {"ns": _LOCK_NAMESPACE, "key": org_lock_key(org_id)}
-    try:
-        try:
-            taken = bool(conn.execute(text("SELECT pg_try_advisory_lock(:ns, :key)"), params).scalar())
-            conn.commit()
-        except Exception:
-            # The server may have acquired the lock before the connection reported an error.
-            conn.invalidate()
-            raise
-        try:
-            yield taken
-        finally:
-            if taken:
-                try:
-                    conn.execute(text("SELECT pg_advisory_unlock(:ns, :key)"), params)
-                    conn.commit()
-                except Exception:
-                    # Discard the physical session so a pooled connection cannot retain the lock.
-                    conn.invalidate()
-                    raise
-    finally:
-        conn.close()
 
 
 @dataclass

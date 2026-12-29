@@ -10,6 +10,7 @@ import pytest
 from app.core.db.models.audit_log import AuditLog
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
 from app.features.compliant.modules.nz_alcohol import late_removals
+from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
 from tests.test_excise import world  # noqa: F401 -- shared fixture
 from tests.test_excise_duty_paid import charged
@@ -85,6 +86,89 @@ def test_an_answer_holds_when_the_sale_is_edited_later(doubtful, owed):
     _answer(doubtful.db, doubtful.org_id, AUG, row, owed)
     doubtful.change(doubtful.sale, "INV-902", units=8)
     assert doubtful.says(AUG) == (8 if owed else 2, [])
+
+
+@in_july
+def test_a_sale_found_on_an_old_entry_can_grow_back_to_what_that_has(doubtful):
+    """The entry has 6. The sale is down to 2 when somebody finds it there, then up to 8: 4 more may be on it too, so
+    they are asked about. The entry has no room for the last 2, so those are owed."""
+    doubtful.change(doubtful.sale, "INV-902", units=2)
+    (row,) = doubtful.draft(AUG)["to_check"]
+    assert row["quantity"] == "2"
+    _answer(doubtful.db, doubtful.org_id, AUG, row, False)
+    doubtful.change(doubtful.sale, "INV-902", units=8)
+    assert doubtful.says(AUG) == (2, [("INV-902", "4", "78.97")])
+    (row,) = doubtful.draft(AUG)["to_check"]
+    _answer(doubtful.db, doubtful.org_id, AUG, row, False)
+    assert doubtful.says(AUG) == (2, [])
+
+
+@in_july
+@pytest.mark.parametrize("first", ["6", "2"])
+@pytest.mark.parametrize("six_is_there", [True, False])
+def test_an_answer_is_only_for_the_units_it_was_asked_about(doubtful, first, six_is_there):
+    """Codex on !1084: 2 more are then sold from another batch. Whichever is answered first, the other stays in
+    question, is charged for only if its own answer says so, and is never charged for again."""
+    db, org_id = doubtful.db, doubtful.org_id
+    db.add(
+        SalesFifoAllocation(
+            org_id=org_id,
+            xero_invoice_id=doubtful.sale.xero_invoice_id,
+            xero_line_key="l1",
+            inventory_item_id=(other := doubtful.world["lot"]("VAT45", 100)).id,
+            product_name=other.name,
+            quantity=2,
+            unit=other.unit,
+        )
+    )
+    db.commit()
+    owed = {"6": not six_is_there, "2": True}
+    rows = {row["quantity"]: row for row in doubtful.draft(AUG)["to_check"]}
+    assert set(rows) == {"6", "2"}
+    second = {"6": "2", "2": "6"}[first]
+    _answer(db, org_id, AUG, rows[first], owed[first])
+    charged_first = int(first) if owed[first] else 0
+    assert doubtful.says(AUG)[0] == charged_first
+    assert [row["quantity"] for row in doubtful.draft(AUG)["to_check"]] == [second]
+    # It stays in question over an entry lodged meanwhile.
+    assert charged(doubtful.lodge(AUG)) == charged_first
+    (row,) = doubtful.draft(SEP)["to_check"]
+    _answer(db, org_id, SEP, row, owed[second])
+    assert doubtful.says(SEP) == (int(second) if owed[second] else 0, [])
+    doubtful.lodge(SEP)
+    assert doubtful.says(OCT) == (0, [])
+
+
+@in_july
+def test_an_answer_somebody_else_has_already_given_is_refused(doubtful):
+    """Codex on !1084: two people have the same question open. One says it is owed. The other's "Yes, it's there" is
+    out of date and must not take it off the entry."""
+    db, client = doubtful.db, doubtful.world["client"]
+    (row,) = doubtful.draft(AUG)["to_check"]
+    body = {
+        "period_start": "2026-08-01",
+        "reason": "Checked",
+        **{k: row[k] for k in ("record", "belongs_to", "quantity")},
+    }
+    assert client.post(URL, json={**body, "owed": True}).status_code == 201
+    assert client.post(URL, json={**body, "owed": False}).status_code == 409
+    db.expire_all()
+    assert doubtful.says(AUG) == (6, [])
+    # Leaving a late sale out because its duty was paid another way still works, and answers no question.
+    assert client.post(URL, json=body).status_code == 201
+    db.expire_all()
+    assert doubtful.says(AUG) == (0, [])
+
+
+@in_july
+def test_a_question_is_not_answered_by_leaving_a_late_sale_out(doubtful):
+    (row,) = doubtful.draft(AUG)["to_check"]
+    body = {
+        "period_start": "2026-08-01",
+        "reason": "Checked",
+        **{k: row[k] for k in ("record", "belongs_to", "quantity")},
+    }
+    assert doubtful.world["client"].post(URL, json=body).status_code == 409
 
 
 @in_july

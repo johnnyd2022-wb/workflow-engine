@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from app.core.utils.seen_edits import SeenFields
 from app.utils.request_validation import CleanName, CleanText, JsonInput, StoredJson, validate_json_storage
 
 
@@ -59,7 +60,8 @@ class ExciseLeaveOutInput(JsonInput):
     belongs_to: date
     quantity: Decimal = Field(gt=0)  # what the person saw, so a sale changed since is asked about again
     reason: CleanName = Field(max_length=500)
-    owed: StrictBool = False  # a sale to check: it isn't on the old entry, so charge for it
+    # The answer for a sale to check: True, it isn't on the old entry, so charge for it. Absent for any other late sale.
+    owed: StrictBool | None = None
 
 
 class ExciseCreditAnswerInput(JsonInput):
@@ -86,6 +88,8 @@ class ExciseProductInput(JsonInput):
     process_id: UUID | None = None
     profile_id: UUID | None = None
     output_id: UUID | None = None
+    # What the changed fields showed when the page opened (app/core/utils/seen_edits.py).
+    seen: SeenFields | None = None
 
 
 class NotAlcoholInput(JsonInput):
@@ -208,6 +212,10 @@ class ComplianceRecordInput(ReportInput):
 
 
 EvidenceText = Annotated[str, Field(max_length=1024, pattern=r"^[^\x00]*$")]
+
+
+class CloseRecordInput(JsonInput):
+    note: str = Field(min_length=1, max_length=2000, pattern=r"^[^\x00]*$")
 
 
 class AttestationInput(JsonInput):
