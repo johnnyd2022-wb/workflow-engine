@@ -60,6 +60,13 @@ operations:
           frequency: {type: string}
           unlodged_periods: {type: integer}
           overdue_periods: {type: integer}
+          on_no_entry:
+            type: array
+            description: >-
+              Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no
+              entry left to lodge can show, for example because the CCA licence they left has ended. In no total.
+              `licence` is that licence's number and `belongs_to_label` the period each belongs to.
+            items: {type: object, additionalProperties: true}
           remissions: {type: array, items: {type: object, additionalProperties: true}}
           year:
             type: object
@@ -120,7 +127,8 @@ operations:
       app_page: /compliant/nz-alcohol/customs
       kind: calculation
       mcp: true
-      outside_text: []
+      outside_text:
+        - {path: "on_no_entry[].reference", origin: xero}
       concepts: [compliance.excise_position, compliance.excise_periods]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_period, stocktake_get_stocktake_reconciliation]
   compliant_compliant_api_list_excise_periods:

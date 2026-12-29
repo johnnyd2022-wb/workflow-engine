@@ -91,6 +91,7 @@ def test_an_item_is_created_listed_by_code_and_edited(db, store):
         "archived": False,
         "archived_at": None,
         "invoice_count": 0,
+        "updated_at": created["updated_at"],
     }
     _item(store, code="freight", description="Courier, North Island", unit_price="12.5", gst=False)
     _item(store, code="A1", description="Tasting fee", unit_price="0.0125")
@@ -117,6 +118,31 @@ def test_an_item_is_created_listed_by_code_and_edited(db, store):
         .order_by(EntityEvent.created_at)
     ]
     assert events == ["crm_invoice_item.created"] * 3 + ["crm_invoice_item.updated"]
+
+
+def test_an_edit_from_an_old_page_is_refused_and_changes_nothing(db, store):
+    """EDIT-FORMS-INVOICE-ITEMS: any change to the item since the page opened it stops the save, as on an invoice."""
+    item = _item(store)
+    url, old = f"{ITEMS}/{item['id']}", {"updated_at": item["updated_at"]}
+    ari = store.client.patch(url, json={"unit_price": "50", "seen": old})
+    assert ari.status_code == 200, ari.get_json()
+    for body in ({"unit_price": "48"}, {"description": "Gin 700ml"}):
+        refused = store.client.patch(url, json={**body, "seen": old})
+        assert refused.status_code == 409
+        assert refused.get_json() == {
+            "error": "Someone changed this item while you had it open. Nothing was saved.",
+            "code": "changed_elsewhere",
+        }
+    assert store.client.get(ITEMS).get_json()["items"] == [ari.get_json()["item"]]
+
+    now = {"updated_at": ari.get_json()["item"]["updated_at"]}
+    assert store.client.patch(url, json={"gst": False, "seen": {"unit_price": "50"}}).status_code == 400
+    again = store.client.patch(url, json={"description": "Gin 700ml", "seen": now})
+    assert again.status_code == 200 and again.get_json()["item"]["unit_price"] == "50.00", "the price is left alone"
+    # Archiving it counts as a change too.
+    assert store.client.patch(url, json={"archived": True}).status_code == 200
+    late = store.client.patch(url, json={"gst": False, "seen": {"updated_at": again.get_json()["item"]["updated_at"]}})
+    assert late.status_code == 409
 
 
 def test_item_codes_are_unique_in_the_org_case_ignored_and_fields_validate(db, store):

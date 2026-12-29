@@ -180,6 +180,14 @@ window.CoreAPI = window.CoreAPI || {
         });
     },
 
+    // Every one of them, or none: the error says what is in the way.
+    async deleteSteps(processId, stepIds) {
+        return this.request(`/processes/${processId}/steps/delete`, {
+            method: 'POST',
+            body: { step_ids: stepIds },
+        });
+    },
+
     // `expectedUpdatedAt` (optional): the newest step `updated_at` this client last read
     // (max across the process's steps) -- the reorder's structural-version token.
     async reorderSteps(processId, orders, expectedUpdatedAt) {

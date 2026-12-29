@@ -6,6 +6,10 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
+from scripts import tia
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "select_relevant_tests.py"
 
@@ -27,8 +31,7 @@ def test_tia_mixed_targets_start_browser_and_server(tmp_path):
 
     targets = tmp_path / "targets"
     targets.write_text(
-        "tests/test_ci_health.py\n"
-        "tests/e2e/test_session_expiry.py::test_expiry[chromium-a value with spaces]\n"
+        "tests/test_ci_health.py\ntests/e2e/test_session_expiry.py::test_expiry[chromium-a value with spaces]\n"
     )
     for requirement in ("browser", "server", "e2e", "database"):
         result = subprocess.run(
@@ -72,7 +75,12 @@ def test_changed_test_is_run_even_without_a_source_mapping():
     plan = selector.select(["tests/test_whistlebird_replay_timeline.py"])
 
     assert plan["mode"] == "selected"
-    assert plan["tests"] == ["tests/test_whistlebird_replay_timeline.py"]
+    # test_midnight.py turned main red on 29 December: it reads every test, so nothing about the change led to it.
+    assert plan["tests"] == [
+        "tests/test_midnight.py",
+        "tests/test_no_label_lookups_in_tests.py",
+        "tests/test_whistlebird_replay_timeline.py",
+    ]
     assert plan["needs_browser"] is False
     assert plan["needs_server"] is False
 
@@ -91,6 +99,27 @@ def test_unmapped_application_code_falls_back_to_the_full_suite():
 
     assert plan["mode"] == "full"
     assert plan["reasons"]["tests/"] == ["unmapped code path: app/brand_new_feature/service.py"]
+
+
+@pytest.mark.parametrize("fast", [True, False])
+def test_a_changed_test_runs_the_tests_that_read_every_test_without_a_database(monkeypatch, fast):
+    """With test-impact analysis or without it, and never turning a fast change into one that waits for a database."""
+    changed = "tests/test_check_main_pipeline.py"
+    monkeypatch.delenv("CI_MERGE_REQUEST_LABELS", raising=False)  # the MR running this test may be ci::fast itself
+    if fast:
+        _request_fast(monkeypatch)
+    rules = selector.fast_plan([changed], "base", "head") or selector.select([changed])
+    assert rules["mode"] == ("fast" if fast else "selected")
+    assert rules["tests"] == sorted([changed, *selector.READ_EVERY_TEST])
+    impact = {"decision": "select", "tests": [changed, *tia.READ_EVERY_TEST]}
+    final = tia.combine(impact, rules["tests"])
+    assert sorted(final) == rules["tests"]
+    assert not any(selector.runtime_requirements(final).values())
+
+
+def test_a_deleted_test_runs_the_tests_that_read_every_test():
+    plan = selector.select(["tests/test_that_was_deleted.py"])
+    assert plan["tests"] == list(selector.READ_EVERY_TEST), "never the missing file itself"
 
 
 def test_docs_only_change_runs_no_pytest_suite():
@@ -140,7 +169,7 @@ def test_fast_google_pointer_change_runs_focused_config_tests(monkeypatch):
     monkeypatch.setattr(selector, "_config_snapshot", lambda ref, path: old if ref == "base" else new)
     plan = selector.fast_plan(["app/config/local.ini", selector.FAST_TEST], "base", "head")
     assert plan["mode"] == "fast"
-    assert plan["tests"] == [selector.FAST_TEST]
+    assert plan["tests"] == sorted([selector.FAST_TEST, *selector.READ_EVERY_TEST])
     assert not plan["needs_database"]
     assert not plan["needs_browser"]
 
@@ -153,7 +182,7 @@ def test_fast_tooling_change_runs_only_its_own_test(monkeypatch):
     for paths in ([script], [test], [script, test], [script, test, "docs/ci-relevant-test-selection.md"]):
         plan = selector.fast_plan(paths, "base", "head")
         assert plan["mode"] == "fast"
-        assert plan["tests"] == [test]
+        assert plan["tests"] == sorted([test, *(selector.READ_EVERY_TEST if test in paths else ())])
         assert plan["reasons"][test] == [f"ci::fast: non-app tooling {script} / its focused test"]
         assert not any(plan[key] for key in plan if key.startswith("needs_"))
 
@@ -163,6 +192,7 @@ def test_fast_tooling_covers_gates_agent_tooling_and_replay_tooling(monkeypatch)
     paths = ["scripts/whistlebird_replay.py", "scripts/skill_metrics.py", "tests/test_worktree_sweep.py"]
     plan = selector.fast_plan(paths, "base", "head")
     assert plan["tests"] == [
+        *selector.READ_EVERY_TEST,
         "tests/test_skill_metrics.py",
         "tests/test_whistlebird_replay.py",
         "tests/test_worktree_sweep.py",

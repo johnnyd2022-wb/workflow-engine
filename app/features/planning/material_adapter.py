@@ -17,6 +17,7 @@ from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.process import Process
 from app.core.db.models.process_version import ProcessVersion
 from app.core.db.models.step import Step
+from app.core.domain.recipe_links import output_key
 from app.core.services.stock_availability import pending_inputs
 from app.core.utils.time import utc_now
 from app.core.utils.unit_conversion import are_units_compatible, convert_quantity_decimal, normalize_unit
@@ -93,14 +94,14 @@ def resolve_owner(item):
 def raw_inputs(steps):
     if any(not isinstance(step.outputs, list) or not isinstance(step.inputs, list) for step in steps):
         raise ValueError("Workflow input/output definitions need review")
-    internal = {str(output.get("id")) for step in steps for output in step.outputs if isinstance(output, dict)}
+    internal = {output_key(output.get("id")) for step in steps for output in step.outputs if isinstance(output, dict)}
     result = []
     for step in steps:
         for index, item in enumerate(step.inputs):
             if not isinstance(item, dict):
                 raise ValueError("Workflow inputs need review")
             source = item.get("source_output_id")
-            if source is not None and str(source) in internal:
+            if source is not None and output_key(source) in internal:
                 continue
             result.append((step, index, item, source is not None))
     return result

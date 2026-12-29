@@ -112,12 +112,12 @@ def test_two_very_large_positions_are_not_rounded_together(logged_in_page: Page)
         "source_step_id": early, "is_variable": True, "requires_inventory_selection": True,
     }  # fmt: skip
     for method, path, data in (
-        ("PUT", f"/api/core/processes/{pid}/steps/{late}", {"inputs": [needs]}),
         (
             "POST",
             f"/api/core/processes/{pid}/steps/reorder",
             {"orders": [{"id": early, "position": 10**20}, {"id": late, "position": 10**20 + 1000}]},
         ),
+        ("PUT", f"/api/core/processes/{pid}/steps/{late}", {"inputs": [needs]}),
         ("PUT", f"/api/core/processes/{pid}", {"is_draft": False}),
     ):
         done = page.request.fetch(path, method=method, headers=csrf_headers(page), data=data)
