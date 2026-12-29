@@ -1,5 +1,6 @@
 """The admin site: who gets in, what stays shut, and what its operations do. Real PostgreSQL."""
 
+import re
 import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -643,19 +644,146 @@ def test_access_end_dates_follow_the_apps_own_rules(site, db, org):
     soon = (datetime.now(UTC) + timedelta(days=14)).date().isoformat()
     assert browser.post(url, data={"until": "2020-01-01"}).status_code == 400
     assert browser.post(url, data={"until": "soon"}).status_code == 400
-    assert browser.post(url, data={"until": soon}).status_code == 200
+    assert browser.post(url, data={**_access_form(browser, url), "until": soon}).status_code == 200
     assert _reload(db, member).access_expires_at is not None
-    assert browser.post(url, data={"until": ""}).status_code == 200
+    assert browser.post(url, data={**_access_form(browser, url), "until": ""}).status_code == 200
     assert _reload(db, member).access_expires_at is None
 
     # An auditor always has an end date, at most 90 days out.
     with unscoped():
         member.role = UserRole.AUDITOR
         db.commit()
-    assert browser.post(url, data={"until": ""}).status_code == 400
+    assert browser.post(url, data={**_access_form(browser, url), "until": ""}).status_code == 400
     far = (datetime.now(UTC) + timedelta(days=120)).date().isoformat()
-    assert browser.post(url, data={"until": far}).status_code == 400
+    assert browser.post(url, data={**_access_form(browser, url), "until": far}).status_code == 400
     assert browser.post(url, data={"until": soon}).status_code == 200
+
+
+def _access_form(browser, url):
+    """What the person's page would send, before anything is typed."""
+    page = browser.get(url.removesuffix("/access")).get_data(as_text=True)
+    return {name: re.search(f'name="{name}" value="([^"]*)"', page)[1] for name in ("seen_role", "seen_until", "until")}
+
+
+def _in_days(days):
+    from datetime import UTC, datetime, timedelta
+
+    return datetime.now(UTC).replace(microsecond=0) + timedelta(days=days)
+
+
+def _set_end(db, user, when):
+    with unscoped():
+        db.query(User).filter(User.id == user.id).update({"access_expires_at": when})
+        db.commit()
+
+
+@pytest.fixture
+def auditor(db, org):
+    user, _ = ops.create_user(
+        db, org.id, email=f"{uuid4().hex}@example.test", password="a-long-test-password", actor="test"
+    )
+    with unscoped():
+        user.role, user.access_expires_at = UserRole.AUDITOR, _in_days(2)
+        db.commit()
+    return user
+
+
+def test_an_end_date_set_since_the_page_opened_is_not_overwritten(site, db, org, auditor):
+    """ADMIN-SITE-EXPIRY-UNSEEN: a staff page left open replaced the date the organisation's own admin had set."""
+    _, browser = site
+    _signed_in(browser)
+    url = f"/organisations/{org.id}/users/{auditor.id}/access"
+    form = _access_form(browser, url)
+    theirs = _in_days(5)
+    _set_end(db, auditor, theirs)
+    wanted = _in_days(60).date().isoformat()
+    refused = browser.post(url, data={**form, "until": wanted})
+    assert refused.status_code == 400
+    assert "end date" in refused.get_data(as_text=True) and "Nothing was saved" in refused.get_data(as_text=True)
+    assert _reload(db, auditor).access_expires_at == theirs
+
+    # A page from before this check can't move it either, and the date it has now can be changed on purpose.
+    assert browser.post(url, data={"until": wanted}).status_code == 400
+    assert _reload(db, auditor).access_expires_at == theirs
+    assert browser.post(url, data={**_access_form(browser, url), "until": wanted}).status_code == 200
+    assert _reload(db, auditor).access_expires_at > theirs
+    broken = {**_access_form(browser, url), "seen_until": "soon"}
+    assert browser.post(url, data=broken).status_code == 400
+
+
+def test_an_old_page_does_not_give_a_new_role_access_for_good(site, db, org):
+    """Codex on !1095: two roles made from the same built-in one looked alike, so the change went unseen."""
+    from app.core.db.models.org_role import OrgRole
+
+    _, browser = site
+    _signed_in(browser)
+    person, _ = ops.create_user(
+        db, org.id, email=f"{uuid4().hex}@example.test", password="a-long-test-password", actor="test"
+    )
+    ends = _in_days(5)
+    with unscoped():
+        east, west = (OrgRole(org_id=org.id, name=n, base_role="production", permissions=[]) for n in ("East", "West"))
+        db.add_all([east, west])
+        db.flush()
+        west_id = west.id
+        person.role, person.custom_role_id, person.access_expires_at = UserRole.PRODUCTION, east.id, ends
+        db.commit()
+    url = f"/organisations/{org.id}/users/{person.id}/access"
+    form = _access_form(browser, url)
+    assert "East (from Production)" in browser.get(url.removesuffix("/access")).get_data(as_text=True)
+    with unscoped():
+        db.query(User).filter(User.id == person.id).update({"custom_role_id": west_id})
+        db.commit()
+    refused = browser.post(url, data={**form, "until": ""})
+    page = refused.get_data(as_text=True)
+    assert refused.status_code == 400
+    assert "are now West, until" in page and "they were East, until" in page
+    assert _reload(db, person).access_expires_at == ends
+    # The page now shows West, so clearing the date is a choice.
+    assert browser.post(url, data={**_access_form(browser, url), "until": ""}).status_code == 200
+    assert _reload(db, person).access_expires_at is None
+
+
+def test_saving_the_day_shown_leaves_an_earlier_cutoff_alone(site, db, org, auditor):
+    """The box shows only a day, so sending it back gave access until that midnight, even after it had ended."""
+    from datetime import UTC, datetime
+
+    _, browser = site
+    _signed_in(browser)
+    url = f"/organisations/{org.id}/users/{auditor.id}/access"
+    cutoff = datetime(2026, 1, 1, 20, tzinfo=UTC)  # 9 am on the 2nd in New Zealand
+    _set_end(db, auditor, cutoff)
+    form = _access_form(browser, url)
+    assert form["until"] == "2026-01-02"
+    saved = browser.post(url, data=form)
+    assert saved.status_code == 200 and "2 Jan 2026" in saved.get_data(as_text=True)
+    assert _reload(db, auditor).access_expires_at == cutoff
+
+
+def test_a_staff_change_waits_for_one_being_saved(site, db, org, auditor):
+    from tests.test_xero_void_return_concurrency import _in_thread, _until_blocked_or_done
+
+    seen = {"role": "auditor", "access_expires_at": auditor.access_expires_at.isoformat()}
+    org_id, user_id = org.id, auditor.id
+    with unscoped():
+        auditor.access_expires_at = theirs = _in_days(5)
+        db.flush()  # the organisation's admin has saved, and not yet committed
+    until = _in_days(60).date().isoformat()
+    thread, outcome = _in_thread(
+        lambda s: ops.set_access_expiry(s, org_id, user_id, until, actor="test", page={"seen": seen})
+    )
+    _until_blocked_or_done(thread)
+    db.commit()
+    thread.join(20)
+    assert isinstance(outcome.get("error"), ops.AdminOperationError), outcome
+    assert _reload(db, auditor).access_expires_at == theirs
+
+
+def test_the_command_line_has_no_page_to_be_out_of_date(db, org, auditor):
+    until = _in_days(30).date().isoformat()
+    before = auditor.access_expires_at
+    ops.set_access_expiry(db, org.id, auditor.id, until, actor=ops.CLI_ACTOR)
+    assert _reload(db, auditor).access_expires_at > before
 
 
 def test_unlinking_google_needs_a_password_to_fall_back_on(site, db, org):

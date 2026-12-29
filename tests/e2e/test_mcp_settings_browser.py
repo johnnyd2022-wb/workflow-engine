@@ -217,6 +217,29 @@ def test_switching_off_from_a_page_left_open_says_the_rest_was_not_saved(world, 
     _no_sideways_scroll(page, "switched off")
 
 
+def test_a_role_deleted_after_it_was_ticked_does_not_stop_the_switch(world, page):
+    from app.core.db import SessionLocal
+    from app.core.db.models.org_role import OrgRole
+    from app.features.mcp_oauth.services.settings_service import update_settings
+
+    with SessionLocal() as session:
+        role = OrgRole(org_id=world.org_id, name="Short lived", base_role="production", permissions=[])
+        session.add(role)
+        session.commit()
+        update_settings(
+            session, world.org_id, None, {"enabled": True, "allowed_roles": ["builtin:admin"]}, from_page=False
+        )
+        _open(page, world.admin)
+        _roles(page).get_by_label("Short lived", exact=True).check()
+        session.delete(role)
+        session.commit()
+    page.get_by_role("switch", name=SWITCH_NAME).uncheck()
+    page.get_by_role("button", name="Save changes").click()
+    expect(page.locator("[data-ai-status]")).to_contain_text("Assistants are now off.")
+    expect(_roles(page).get_by_label("Short lived", exact=True)).to_have_count(0)
+    assert world.settings() == (False, ["builtin:admin"])
+
+
 @pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
 def test_a_page_left_open_does_not_give_back_access_somebody_removed(world, page, size):
     """The admin has the page open to share contacts. Meanwhile Sales is unticked and assistants are switched off."""
