@@ -11,6 +11,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from app.features.crm.models.sales_invoice import SalesInvoiceSettings
 from app.features.crm.models.xero_contact import XeroContact
 from app.features.crm.models.xero_invoice import XeroInvoice
 from tests import test_sales_bize_invoices as invoices
@@ -248,3 +249,52 @@ def test_an_edit_made_elsewhere_is_shown_before_the_invoice_is_approved(page, sh
     expect(sheet).to_contain_text("It becomes BZ-0001 for $23.00")
     page.locator("[data-invoice-confirm-button]").click()
     expect(page.locator("#iv-sheet-title")).to_have_text("Invoice BZ-0001")
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_an_edit_from_an_old_page_keeps_what_somebody_else_saved(page, shop, size):
+    """The draft is being edited on one screen while its lines, then its reference, change on another."""
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    draft = invoices._draft(shop, lines=[invoices._line(shop, quantity=1)])
+    url = f"/api/crm/invoices/{draft['id']}"
+    page.goto(PAGE)
+    _row(page, "Corner Store").click()
+    page.locator("[data-invoice-sheet]").get_by_role("button", name="Edit", exact=True).click()
+    reference = page.get_by_label("Reference")
+    save, said = page.locator("[data-invoice-save]"), page.locator("[data-invoice-error]")
+
+    theirs = invoices._line(shop, quantity=3, id=draft["line_items"][0]["id"])  # as the page edits a line
+    assert shop.client.patch(url, json={"line_items": [theirs]}).status_code == 200
+    reference.fill("PO 7")
+    save.click()
+    expect(said).to_contain_text("Someone changed the lines while you had it open. Nothing was saved.")
+    expect(page.get_by_label("Quantity, line 1")).to_have_value(re.compile(r"^3(\.0+)?$"))
+    expect(reference).to_have_value("PO 7")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    save.click()
+    expect(page.locator("[data-invoice-notice]")).to_have_text("Changes saved.")
+    saved = shop.client.get(url).get_json()["invoice"]
+    assert (saved["reference"], saved["total"]) == ("PO 7", 34.5)
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800), (1440, 900)], ids=["phone", "laptop", "desktop"])
+def test_the_total_saved_is_the_one_on_screen_after_gst_registration_changed(page, shop, db, size):
+    """The draft was saved with GST. Registration is switched off while it is being edited."""
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    draft = invoices._draft(shop, lines=[invoices._line(shop, quantity=1)])
+    page.goto(PAGE)
+    _row(page, "Corner Store").click()
+    page.locator("[data-invoice-sheet]").get_by_role("button", name="Edit", exact=True).click()
+    page.get_by_label("Reference").fill("PO 7")
+    settings = db.query(SalesInvoiceSettings).filter_by(org_id=shop.org_id).one()
+    settings.gst_registered, settings.gst_number = False, None
+    db.commit()
+    save, said = page.locator("[data-invoice-save]"), page.locator("[data-invoice-error]")
+    save.click()
+    expect(said).to_contain_text("You are no longer GST registered, so this invoice comes to $10.00.")
+    expect(page.get_by_label("Reference")).to_have_value("PO 7")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    save.click()
+    expect(page.locator("[data-invoice-notice]")).to_have_text("Changes saved.")
+    saved = shop.client.get(f"/api/crm/invoices/{draft['id']}").get_json()["invoice"]
+    assert (saved["reference"], saved["total"]) == ("PO 7", 10)

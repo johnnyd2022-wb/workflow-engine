@@ -272,10 +272,9 @@ def contact_traces(canary_world):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(rate_limit, "BEARER_REQUESTS_PER_MINUTE", 10_000_000)
         for share in (True, False):
-            saved = admin.put(
-                "/api/core/mcp/settings",
-                json={"enabled": True, "allowed_roles": ["builtin:admin"], "share_customer_contacts": share},
-            )
+            shown = admin.get("/api/core/mcp/settings").get_json()
+            seen = {key: shown[key] for key in ("enabled", "allowed_roles", "share_customer_contacts")}
+            saved = admin.put("/api/core/mcp/settings", json={"share_customer_contacts": share, "seen": seen})
             assert saved.status_code == 200, saved.data
             response = client.get(url, query_string=query, headers=canary_world.token_headers)
             assert response.status_code == 200

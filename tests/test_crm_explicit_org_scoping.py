@@ -17,6 +17,7 @@ from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.organisation import Organisation
+from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.process_repo import ProcessRepository
 from app.features.crm.models.crm_task import CRMTask
@@ -345,6 +346,16 @@ class TestSalesTraceability:
         self._pending_review_on(db, org.id, mine)
 
         assert self._queued_lots(db, org.id) == ["OWN-LOT-7"]
+
+    def test_locking_batches_leaves_out_another_orgs(self, db, org, other_org):
+        """Whoever asks for one by its id gets an answer without it, not an error page."""
+        mine, theirs = self._batch(db, org.id).id, self._batch(db, other_org.id).id
+        asked = [theirs, uuid4(), mine]
+        try:
+            locked = [lot.id for lot in InventoryRepository(db).lock_lots(org.id, lambda: asked)]
+        finally:
+            db.rollback()  # or the clean-up waits for the batch
+        assert locked == [mine]
 
     def test_assigning_another_orgs_batch_is_refused_and_leaves_its_stock(self, db, org, other_org):
         """[CONTROL] already held by ``consume_final_product_lot``; the explicit lookup after it is belt and braces."""
