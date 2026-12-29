@@ -74,6 +74,8 @@ COLUMNS: dict[str, dict[str, tuple[str, ...]]] = {
     "organisations": {"UPDATE": ("name", "status", "updated_at")},
     "org_closures": {"UPDATE": ("status", "cancelled_at", "cancelled_by", "grace_until", "erased_by")},
     "two_factor_backup_codes": {"SELECT": ("org_id", "user_id")},
+    # What a customer calls a role it made, to say which one somebody has. Not what the role can do.
+    "org_roles": {"SELECT": ("id", "org_id", "name")},
     "users": {
         "SELECT": (
             "org_id",

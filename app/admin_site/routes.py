@@ -13,6 +13,7 @@ from app.admin_site.auth import settings
 from app.admin_site.settings import IDLE_MINUTES, SESSION_HOURS
 from app.core.db import db_session
 from app.core.db.models.organisation import OrganisationStatus
+from app.core.security.people import role_value
 from app.core.utils.time import nz_date_words, nz_day
 
 admin_bp = Blueprint("admin", __name__)
@@ -155,6 +156,8 @@ def _person_page(
             "admin/person.html",
             org=org,
             person=person,
+            role=role_value(person),
+            custom_role=ops.role_names(db, org.id).get(role_value(person)) if person.custom_role_id else None,
             access_ends=nz_date_words(person.access_expires_at) if person.access_expires_at else "",
             access_day=nz_day(person.access_expires_at) if person.access_expires_at else "",
             locked=ops.is_locked(person),

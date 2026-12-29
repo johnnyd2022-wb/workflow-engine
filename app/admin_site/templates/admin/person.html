@@ -22,7 +22,7 @@
         {% elif person.is_active %}<span class="admin-status">Active</span>
         {% else %}<span class="admin-status admin-status--muted">Inactive</span>{% endif %}
       </dd></div>
-      <div><dt>Role</dt><dd>{{ person.role.value|capitalize }}</dd></div>
+      <div><dt>Role</dt><dd>{% if custom_role %}{{ custom_role }} (from {{ person.role.value|capitalize }}){% else %}{{ person.role.value|capitalize }}{% endif %}</dd></div>
       <div><dt>2FA</dt><dd>{{ 'On' if person.two_factor_enabled else 'Off' }}</dd></div>
       <div><dt>Google sign-in</dt><dd>{{ 'Linked' if google_linked else 'Not linked' }}</dd></div>
       <div><dt>Last signed in</dt><dd>{{ last_sign_in.strftime('%-d %b %Y, %H:%M UTC') if last_sign_in else 'Never' }}</dd></div>
@@ -124,7 +124,7 @@
       </form>
       {% endif %}
       {{ post('admin.set_access') }}
-        <input type="hidden" name="seen_role" value="{{ person.role.value }}">
+        <input type="hidden" name="seen_role" value="{{ role }}">
         <input type="hidden" name="seen_until" value="{{ person.access_expires_at.isoformat() if person.access_expires_at else '' }}">
         <label>Access ends
           <input type="date" name="until" value="{{ access_day }}">

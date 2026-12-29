@@ -22,6 +22,7 @@ from app.admin_site.models import AdminOrgDocument, AdminOrgNote
 from app.core.db import SessionLocal
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.feature_subscription import FeatureSubscription
+from app.core.db.models.org_role import OrgRole
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.site import Site
 from app.core.db.models.trusted_device import TrustedDevice
@@ -38,10 +39,12 @@ from app.core.security.auth_service import AuthService
 from app.core.security.org_access import end_org_sessions
 from app.core.security.org_manager import OrgManager
 from app.core.security.people import (
+    CUSTOM_PREFIX,
     PeopleError,
     active_admins,
     issue_invite,
     parse_access_expiry,
+    role_value,
     validate_new_password,
 )
 from app.core.security.role_edits import check_person_edit
@@ -756,6 +759,14 @@ def reset_two_factor(db: Session, org_id, user_id, *, actor: str) -> User:
     return user
 
 
+def role_names(db: Session, org_id: UUID) -> dict[str, str]:
+    """Every role in the organisation, its own ones included, by the value ``role_value`` gives."""
+    names = {role.value: label for role, label in ROLE_LABELS.items()}
+    with unscoped():
+        own = db.query(OrgRole.id, OrgRole.name).filter(OrgRole.org_id == org_id).all()
+    return names | {f"{CUSTOM_PREFIX}{role_id}": name for role_id, name in own}
+
+
 def set_access_expiry(db: Session, org_id, user_id, until, *, actor: str, page: dict | None = None) -> User:
     """Give someone's access an end date, or extend it: ``until`` is a date (YYYY-MM-DD, to
     the end of that day in New Zealand). Empty removes the limit, which an auditor cannot have.
@@ -766,7 +777,7 @@ def set_access_expiry(db: Session, org_id, user_id, until, *, actor: str, page: 
     with unscoped():
         user = _user_in_org(db, org, user_id=user_id)
         # The organisation's own admins hold this row too when they change either.
-        db.refresh(user, ["role", "access_expires_at"], with_for_update={"key_share": True})
+        db.refresh(user, ["role", "custom_role_id", "access_expires_at"], with_for_update={"key_share": True})
         before = user.access_expires_at
         shown = ((page or {}).get("seen") or {}).get("access_expires_at")
         if shown and until == nz_day(datetime.fromisoformat(shown)):
@@ -776,9 +787,8 @@ def set_access_expiry(db: Session, org_id, user_id, until, *, actor: str, page: 
         try:
             expires = parse_access_expiry(until, user.role)
             if page is not None:
-                now = {"role": user.role.value, "access_expires_at": before}
-                names = {role.value: label for role, label in ROLE_LABELS.items()}
-                check_person_edit(now, {**page, "access_expires_at": until}, names, expires=expires)
+                now = {"role": role_value(user), "access_expires_at": before}
+                check_person_edit(now, {**page, "access_expires_at": until}, role_names(db, org.id), expires=expires)
         except (PeopleError, ChangedElsewhereError) as exc:
             raise AdminOperationError(str(exc)) from None
         user.access_expires_at = expires

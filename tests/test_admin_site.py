@@ -711,6 +711,39 @@ def test_an_end_date_set_since_the_page_opened_is_not_overwritten(site, db, org,
     assert browser.post(url, data=broken).status_code == 400
 
 
+def test_an_old_page_does_not_give_a_new_role_access_for_good(site, db, org):
+    """Codex on !1095: two roles made from the same built-in one looked alike, so the change went unseen."""
+    from app.core.db.models.org_role import OrgRole
+
+    _, browser = site
+    _signed_in(browser)
+    person, _ = ops.create_user(
+        db, org.id, email=f"{uuid4().hex}@example.test", password="a-long-test-password", actor="test"
+    )
+    ends = _in_days(5)
+    with unscoped():
+        east, west = (OrgRole(org_id=org.id, name=n, base_role="production", permissions=[]) for n in ("East", "West"))
+        db.add_all([east, west])
+        db.flush()
+        west_id = west.id
+        person.role, person.custom_role_id, person.access_expires_at = UserRole.PRODUCTION, east.id, ends
+        db.commit()
+    url = f"/organisations/{org.id}/users/{person.id}/access"
+    form = _access_form(browser, url)
+    assert "East (from Production)" in browser.get(url.removesuffix("/access")).get_data(as_text=True)
+    with unscoped():
+        db.query(User).filter(User.id == person.id).update({"custom_role_id": west_id})
+        db.commit()
+    refused = browser.post(url, data={**form, "until": ""})
+    page = refused.get_data(as_text=True)
+    assert refused.status_code == 400
+    assert "are now West, until" in page and "they were East, until" in page
+    assert _reload(db, person).access_expires_at == ends
+    # The page now shows West, so clearing the date is a choice.
+    assert browser.post(url, data={**_access_form(browser, url), "until": ""}).status_code == 200
+    assert _reload(db, person).access_expires_at is None
+
+
 def test_saving_the_day_shown_leaves_an_earlier_cutoff_alone(site, db, org, auditor):
     """The box shows only a day, so sending it back gave access until that midnight, even after it had ended."""
     from datetime import UTC, datetime
