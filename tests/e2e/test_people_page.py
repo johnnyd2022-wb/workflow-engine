@@ -208,21 +208,24 @@ def test_saving_the_same_end_date_does_not_give_back_access_that_ended_that_day(
 
 def test_saving_an_unchanged_day_says_what_the_end_date_is_now(sales_page, db, org):  # noqa: F811
     """Codex on !1089: it said the old date still stood, after another admin had extended it."""
-    soon, later = (datetime.now(UTC).replace(microsecond=0) + timedelta(days=days) for days in (2, 30))
+    # The same day in UTC and in New Zealand, and in a month every browser shortens the same way.
+    soon, later = (datetime(2099, 1, day, 1, tzinfo=UTC) for day in (3, 28))
+    browser = sales_page.context.new_cdp_session(sales_page)
+    browser.send("Emulation.setTimezoneOverride", {"timezoneId": "Pacific/Auckland"})
     person = db.get(User, UserFactory(org_id=org.id, role=UserRole.AUDITOR, first_name="Rua", last_name="Hill").id)
     person.access_expires_at = soon
     db.commit()
     _open(sales_page)
     row = sales_page.locator("[data-person-id]", has_text="Rua Hill")
+    expect(row).to_contain_text("3 Jan 2099")
     row.get_by_role("button", name="Change end date").click()
     person.access_expires_at = later
     db.commit()
     sales_page.locator("[data-people-expiry-dialog]").get_by_role("button", name="Save end date").click()
-    day = later.astimezone(ZoneInfo("Pacific/Auckland"))
     message = sales_page.locator("[data-people-message]")
-    expect(message).to_contain_text(f"they are Auditor and their access ends {day.day} {day:%b %Y}. Nothing was saved.")
+    expect(message).to_contain_text("they are Auditor and their access ends 28 Jan 2099. Nothing was saved.")
     expect(message).not_to_contain_text("still")
-    expect(row).to_contain_text(f"{day.day} {day:%b}")
+    expect(row).to_contain_text("28 Jan 2099")
     db.expire_all()
     assert person.access_expires_at == later
 
