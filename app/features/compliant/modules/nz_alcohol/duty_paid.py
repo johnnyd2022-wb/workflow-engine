@@ -123,9 +123,10 @@ class DutyPaid:
         for place, entry in enumerate(self.entries):
             for row in (entry.snapshot or {}).get("returns", []):
                 if row.get("kind") == REDUCED:
-                    key = (entry.licence_id, listing_key(row))
+                    ledger = self.ledger_of(row, entry.licence_id)
+                    key = (ledger, listing_key(row))
                     record = cut_record(row, before[key])
-                    self.listed[record] = (entry.licence_id, {**row, "record": record})
+                    self.listed[record] = (ledger, {**row, "record": record})
                     self._listed_at[record] = place
                     before[key] += _d(row["quantity"])
 
@@ -142,7 +143,121 @@ class DutyPaid:
 
         if not excise.per_cca(self.session, self.org_id):
             return [None]
-        return [lic.id for lic in excise.cca_licences(self.session, self.org_id, date.min, date.max)]
+        return [lic.id for lic in self.register]
+
+    @cached_property
+    def register(self) -> list:
+        """Every CCA licence, ended ones too, by number."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        return excise.cca_licences(self.session, self.org_id, date.min, date.max)
+
+    # --- entries from before a switch between one site and several ----------------------------------
+
+    @cached_property
+    def switched(self) -> bool:
+        """Whether some entries were lodged (or sales left out of one) the other way: as one site, with several now, or
+        by licence, with one."""
+        several = self.licences != [None]
+        used = [*(entry.licence_id for entry in self.entries), *self._left_out_under]
+        return any((licence is None) == several for licence in used)
+
+    @cached_property
+    def _left_out_under(self) -> set[UUID | None]:
+        """The licences whose entries late sales were left out of."""
+        from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
+
+        rows = self.session.query(ExciseLeftOutRemoval.licence_id).filter(ExciseLeftOutRemoval.org_id == self.org_id)
+        return {licence for (licence,) in rows.distinct()}
+
+    def left_out_before(self) -> list[UUID | None]:
+        """Those that lodge no more, so another entry shows what they left out."""
+        return [licence for licence in self._left_out_under if licence not in self.licences]
+
+    @cached_property
+    def ledgers(self) -> list[UUID | None]:
+        """Whose entries still settle late sales: each one lodging now, and those lodged the other way before."""
+        before = [entry.licence_id for entry in self.entries] if self.switched else []
+        return list(dict.fromkeys([*self.licences, *before]))
+
+    @cached_property
+    def lodging(self) -> list[UUID | None]:
+        """Who may still have an entry to lodge: after a switch to one site, also a licence whose days another lodged."""
+        if not self.switched or self.licences != [None]:
+            return self.licences
+
+        return [None, *(lic.id for lic in self.register)]
+
+    def covering(self, licence_id: UUID | None) -> list:
+        """The entries whose days this licence has no more to lodge for: its own, and those lodged as one site for the
+        whole business. One lodged both ways, before biz-e knew they were the same days, shows as its own."""
+        own = [e for e in self.entries if e.licence_id == licence_id]
+        if licence_id is None or not self.switched:
+            return own
+        shared = [e for e in self.entries if e.licence_id is None]
+        return own + [
+            e for e in shared if not any(o.period_start <= e.period_start and o.period_end >= e.period_end for o in own)
+        ]
+
+    def by_licence(self, day: date) -> bool:
+        """Whether this day was lodged by licence and not as one site: any licence that hasn't yet still has to."""
+        covering = [e.licence_id for e in self.entries if e.period_start <= day <= e.period_end]
+        return bool(covering) and None not in covering
+
+    def is_open(self, licence_id: UUID | None, day: date) -> bool:
+        """Whether a removal on ``day`` is still to go on an entry of ``licence_id``."""
+        if any(e.period_start <= day <= e.period_end for e in self.covering(licence_id)):
+            return False
+        if not self.switched or self.licences != [None]:
+            return True
+        return self.by_licence(day) == (licence_id is not None)
+
+    def before_switch(self, licence_id: UUID | None) -> list[UUID | None]:
+        """The other ledgers whose late sales go on this one's entries, since nothing is lodged that way any more."""
+        if not self.switched or licence_id not in self.licences:
+            return []
+        return [ledger for ledger in self.ledgers if ledger not in self.licences]
+
+    @cached_property
+    def place(self):
+        """``excise.Places``: which licence covered a removal's place."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        return excise.Places(self.session, self.org_id)
+
+    def carrier(self, item, removal=None, on: date | None = None) -> UUID | None:
+        """The licence whose next entry takes something late from an entry lodged as one site: the one that covered
+        the place that day. When none did, the first by number of those that run longest, so it is never dropped."""
+        owner = self.place.of(removal) if removal is not None else self.place(item.site_id, item.location_id, on)
+        return owner or self._first_licence
+
+    @cached_property
+    def _first_licence(self) -> UUID | None:
+        return max(self.register, key=lambda lic: lic.valid_until or date.max).id if self.register else None
+
+    @staticmethod
+    def ledger_of(row: dict, entry_licence: UUID | None) -> UUID | None:
+        """Whose ledger a row of an entry belongs to: the entry's, unless it was carried over from before a switch."""
+        return as_uuid(row["ledger"]) if "ledger" in row else entry_licence
+
+    def carried(self, ledger: UUID | None) -> list[dict]:
+        """Every late removal of this ledger that an entry has listed, whichever entry that was."""
+        return [
+            row
+            for entry in self.entries
+            for row in (entry.snapshot or {}).get("adjustments", [])
+            if self.ledger_of(row, entry.licence_id) == ledger
+        ]
+
+    def left_out(self, ledger: UUID | None) -> list[dict]:
+        from app.features.compliant.modules.nz_alcohol import late_removals
+
+        return [
+            row
+            for licence in ({ledger, *self._left_out_under} if self.switched else {ledger})
+            for row in late_removals.left_out_facts(self.session, self.org_id, licence)
+            if self.ledger_of(row, licence) == ledger
+        ]
 
     # --- what was declared, handed out once -------------------------------------------------------
 
@@ -154,14 +269,18 @@ class DutyPaid:
         return DeclaredSales(self.session, self.org_id, self)
 
     @cached_property
-    def settling(self) -> list[UUID | None]:
-        """Every licence with an entry, or that lodges now."""
-        return list(dict.fromkeys([*self.licences, *(entry.licence_id for entry in self.entries)]))
+    def _also_lodged(self):
+        from app.features.compliant.modules.nz_alcohol import excise
 
-    @staticmethod
-    def also_lodged(_entry, _removal: dict) -> bool:
-        """Whether another entry settles a sale this one declared."""
-        return False
+        return excise.also_lodged(self.session, self.org_id, self)
+
+    def also_lodged(self, entry, removal: dict) -> bool:
+        """Whether a licence's own entry for that day settles a sale this one, lodged as one site, declared as well."""
+        return entry.licence_id is None and self._also_lodged is not None and self._also_lodged(removal)
+
+    def left_under(self, ledger: UUID | None, removal) -> UUID | None:
+        """The licence a sale left, for the hand-out; None when it is the business's, or no licence covered its place."""
+        return self.place.of(removal) if ledger is None and self.switched else ledger
 
     def lodged(self, licence_id: UUID | None) -> list:
         """Each period this licence has lodged, with what left in it (``excise.LodgedPeriod``)."""
@@ -176,12 +295,11 @@ class DutyPaid:
         from app.features.compliant.modules.nz_alcohol import excise
 
         found = []
-        for licence_id in self.licences if days else []:
-            own = [(e.period_start, e.period_end) for e in self.entries if e.licence_id == licence_id]
-            open_days = {day for day in days if not any(start <= day <= end for start, end in own)}
+        for licence_id in self.lodging if days else []:
+            open_days = {day for day in days if self.is_open(licence_id, day)}
             if open_days:
                 until = max(open_days) + timedelta(days=1)
-                removals = excise.removals_between(self.session, self.org_id, min(open_days), until, licence_id)
+                removals = excise.entry_removals(self.session, self.org_id, min(open_days), until, licence_id, self)
                 found += [(r, licence_id) for r in removals if r.kind == "sale" and r.occurred_on in open_days]
         return found
 
@@ -189,10 +307,10 @@ class DutyPaid:
         """What this licence's entries declared outside its own period: late removals in the totals of the entry that
         carried them, those left out because their duty was paid another way, and those lodged as owing none because
         it was paid before. One an older entry only listed, with no duty in its totals, is still owed."""
-        from app.features.compliant.modules.nz_alcohol import late_removals
+        from app.features.compliant.modules.nz_alcohol import excise
 
         if licence_id not in self._accounted:
-            rows = late_removals.declared_facts(self.session, self.org_id, licence_id)
+            rows = excise.declared_facts(self, licence_id)
             self._accounted[licence_id] = rows + self.dealt_with(licence_id)
         return self._accounted[licence_id]
 
@@ -214,33 +332,7 @@ class DutyPaid:
         """The records of sales an old entry may have: listed to check, and charged for by none."""
         if not self.old_rows.entries:
             return set()
-        return {row["record"] for licence_id in self.settling for row in self.late(licence_id).to_check}
-
-    def to_check(self, licence_id: UUID | None) -> list[dict]:
-        """The sales an old entry may have, for this licence's entries to list: those of its own entries, and those of
-        entries lodged the other way, as one site or by licence, before a switch. Nothing is lodged that way any more,
-        so whose stock it was lists each of them, on its first entry too."""
-        rows = {row["record"]: row for row in self.late(licence_id).to_check}
-        for before in self.settling:
-            if before not in self.licences:
-                for row in self.late(before).to_check:
-                    if row["record"] not in rows and self._now_under(row) == licence_id:
-                        rows[row["record"]] = row
-        return list(rows.values())
-
-    def _now_under(self, row: dict) -> UUID | None:
-        """The licence a sale left; when none covered its place, the one that runs longest, so it is never dropped."""
-        from app.features.compliant.modules.nz_alcohol import excise
-
-        if self.licences == [None]:
-            return None
-        day = date.fromisoformat(row["date"])
-        for licence_id in self.licences:
-            left = excise.removals_between(self.session, self.org_id, day, day + timedelta(days=1), licence_id)
-            if any(r.record == row["record"] for r in left):
-                return licence_id
-        register = excise.cca_licences(self.session, self.org_id, date.min, date.max)
-        return max(register, key=lambda lic: lic.valid_until or date.max).id if register else None
+        return {row["record"] for ledger in self.ledgers for row, _removal in self.late(ledger).to_check}
 
     def late(self, licence_id: UUID | None):
         """What this licence's lodged periods leave for a later entry (``excise.settle_late``), worked out once."""
@@ -259,8 +351,10 @@ class DutyPaid:
 
         found = {
             r.record: r
-            for licence in self.licences
-            for r in excise.returns_between(self.session, self.org_id, date.min, date.max, licence)
+            for licence in self.ledgers
+            for r in excise.entry_removals(
+                self.session, self.org_id, date.min, self._returns_until(licence), licence, self, returns_only=True
+            )
         }
         known = self._duty_on_customer_returns([UUID(r[7:]) for r in found if r.startswith("return:")])
         return {
@@ -279,6 +373,12 @@ class DutyPaid:
             )
             for record, r in found.items()
         }
+
+    def _returns_until(self, ledger: UUID | None) -> date:
+        """One no longer lodging has only what came back in the days its entries cover."""
+        if ledger in self.licences:
+            return date.max
+        return max(e.period_end for e in self.entries if e.licence_id == ledger) + timedelta(days=1)
 
     def _duty_on_customer_returns(self, ids: list[UUID]) -> dict[str, tuple[str, str | None, tuple | None]]:
         """``{record: (state, the sale's reference, the sale if its record has gone)}``. A return is duty paid when the
@@ -484,7 +584,7 @@ class DutyPaid:
         """This licence's removals no entry charges for, as units already declared."""
         out = []
         for (entry, _row, _place), row in zip(self.frozen, self.honoured, strict=True):
-            if entry.licence_id == licence_id:
+            if self.ledger_of(_row, entry.licence_id) == licence_id:
                 share = row["honoured"] / _d(row["quantity"])
                 out.append({**row, "quantity": _s(row["honoured"]), "lal": _s(_d(row["lal"]) * share)})
         return out
@@ -536,7 +636,7 @@ class DutyPaid:
         """The units of each removal still to be lodged that are duty paid, by its record."""
         from app.features.compliant.modules.nz_alcohol import excise
 
-        late = [removal for licence in self.licences for _row, removal in self.late(licence).owed]
+        late = [removal for ledger in self.ledgers for _row, removal in self.late(ledger).owed]
         credits = [
             replace(credit, units=self._valid(record, len(self.entries)) - self.used.get(record, _ZERO))
             for record, (credit, _known) in self._returned.items()
@@ -548,7 +648,7 @@ class DutyPaid:
         since = date.min if any(c.apart for c in credits) else min(c.on for c in credits)
         leaving = late + [
             r
-            for licence in self.licences
+            for licence in self.lodging
             for r in excise.unlodged_removals(self.session, self.org_id, since, licence, self)
         ]
         return self._replay(credits, leaving)
@@ -959,7 +1059,7 @@ def answer(session: Session, org_id: UUID, record: str, claimed: bool, user_id) 
     paid = DutyPaid(session, org_id)
     if record.startswith(CUT):
         known = record in paid.listed or any(
-            row["record"] == record for licence in paid.licences for row in paid.late(licence).credits
+            row["record"] == record for licence in paid.ledgers for row in paid.late(licence).credits
         )
     else:
         known = record in paid._returned and paid.state(record) != UNPAID

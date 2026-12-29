@@ -758,6 +758,4 @@ def test_every_bottle_is_on_an_entry_charged_for_or_asked_about(two_ccas, seed, 
             missing = max(units - there, 0)
             counts = f"{invoice.invoice_number}: {units} left, {there} on an entry, {owed} charged, {open_ones} asked"
             story = "\n".join(map(str, ["", counts, *told]))
-            assert missing <= owed + open_ones, story
-            # Until !1058, a month lodged as one site is offered to each licence again.
-            assert switched or (owed <= missing and owed + open_ones <= units), story
+            assert missing <= owed + open_ones and owed <= missing and owed + open_ones <= units, story

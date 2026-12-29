@@ -164,7 +164,9 @@ def _named(query) -> list[dict]:
 
 def left_out_of_draft(session: Session, org_id: UUID, before: date, licence_id: UUID | None) -> list[dict]:
     """What is left out of the draft starting ``before``: each stays listed until an entry is lodged naming it."""
-    named = {UUID(r["id"]) for s in _snapshots(session, org_id, licence_id) for r in s.get("left_out", [])}
+    # Any entry: after a switch between one site and several, another licence's may be the one that named it.
+    lodged = session.query(ExciseLodgement.snapshot).filter(ExciseLodgement.org_id == org_id)
+    named = {UUID(r["id"]) for (snapshot,) in lodged for r in (snapshot or {}).get("left_out", [])}
     query = _rows(session, org_id, licence_id).filter(
         ExciseLeftOutRemoval.put_back_at.is_(None),
         ExciseLeftOutRemoval.belongs_to < before,

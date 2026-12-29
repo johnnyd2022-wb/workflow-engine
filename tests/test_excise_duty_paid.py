@@ -3,6 +3,7 @@
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
 import copy
+import os
 import random
 from datetime import date, timedelta
 from decimal import Decimal
@@ -12,18 +13,23 @@ import pytest
 
 from app.core.backend.event_writer import EventWriter
 from app.core.db.models.inventory_item import InventoryItem
+from app.core.db.models.organisation import Organisation
 from app.core.db.models.stock_location import StockLocation, StockTransfer
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.domain.inventory_quantity_guard import allow_inventory_quantity_write
 from app.core.services import lot_holds
+from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_credit_answer import ExciseCreditAnswer
-from app.features.compliant.modules.nz_alcohol import duty_paid, excise
+from app.features.compliant.modules.nz_alcohol import duty_paid, excise, premises
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from app.features.crm.models.xero_invoice import XeroInvoice
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services import sales_returns
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
+from app.features.sites.service import ensure_default
+from tests.factories import grant_multi_site
+from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_excise_edited_sales import (  # noqa: F401
     DECEMBER,
     FEBRUARY,
@@ -577,3 +583,97 @@ def test_every_bottle_pays_exactly_once_whatever_happens(stock, seed):
 def test_every_bottle_pays_once_when_a_sale_moves_between_batches(stock, seed):
     """Histories the ledger, or a first attempt at this rule, once charged 1 to 5 bottles too many for."""
     _random_history(stock, seed, plain=False, crowded=seed >= 5000)
+
+
+# --- switching between one site and several (EXCISE-SITE-SWITCH-LODGED-AGAIN) -----------------------
+
+
+@pytest.fixture
+def switching(stock, monkeypatch):
+    """These books, with several sites switched on and off between lodgings. Every
+    month reads and lodges as all of its entries together."""
+    db, org_id = stock.db, stock.org.id
+    main = ensure_default(db, org_id)
+    grant_multi_site(db, org_id)
+
+    def turn(on):
+        db.query(Organisation).filter_by(id=org_id).update({"multiple_sites_enabled": on})
+        if on:
+            db.query(InventoryItem).filter_by(org_id=org_id, site_id=None).update({"site_id": main.id})
+        db.commit()
+        db.expire_all()
+
+    def entries(month):
+        found = {}
+        for draft in excise.entries(db, org_id, month, "monthly", today=LATER):
+            shared = draft["status"] == "lodged" and draft["whole_business"]
+            found[None if shared else (draft["cca"] or {}).get("id")] = draft
+        return list(found.values())
+
+    def draft(month):
+        return {
+            key: [row for entry in entries(month) for row in entry[key]]
+            for key in ("lines", "adjustments", "returns", "duty_paid")
+        }
+
+    def lodge(month):
+        for entry in entries(month):
+            if entry["status"] != "lodged":
+                licence = entry["cca"] and entry["cca"]["id"]
+                excise.lodge(db, org_id, month, "monthly", LATER, None, None, today=LATER, licence_id=licence)
+                db.commit()
+        if stock.turns:
+            turn(stock.turns.pop(0))
+
+    def licences(since):
+        first = premises.add_licence(db, org_id, licence_data(number="CCA-1", valid_from=since))
+        premises.add_coverage(db, org_id, coverage_data(first, main, valid_from=since))
+        premises.add_licence(db, org_id, licence_data(number="CCA-2", kind="oss", valid_from=since))
+        db.commit()
+
+    stock.draft, stock.lodge, stock.turn, stock.licences = draft, lodge, turn, licences
+    yield stock
+    db.rollback()
+    for model in (ExciseLodgement, CustomsCoverage, CustomsLicence):
+        db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
+    db.commit()
+
+
+def test_bottles_from_a_sale_on_both_kinds_of_entry_owe_nothing_when_sold_again(switching):
+    """INV-900: 6 on December's one-site entry, then 4 more on CCA-1's January one. Cut back to 6, those 4 are paid."""
+    switching.licences("2026-01-01")
+    switching.turns = [True]
+    switching.lodge(DECEMBER)
+    switching.edit(10)
+    invoice = switching.db.query(XeroInvoice).filter_by(org_id=switching.org.id, invoice_number="INV-900").one()
+    invoice.date = date(2027, 1, 5)
+    switching.db.commit()
+    assert charged(switching.draft(JANUARY)) == 4
+    switching.lodge(JANUARY)
+    switching.edit(6)
+    invoice.date = date(2027, 1, 5)
+    switching.db.commit()
+    assert [r["quantity"] for r in switching.draft(FEBRUARY)["returns"]] == ["4"]
+    switching.lodge(FEBRUARY)
+    switching.sell(5, date(2027, 3, 20))
+    march = switching.draft(MARCH)
+    assert (charged(march), free(march), march["returns"]) == (1, 4, [])
+
+
+@pytest.mark.parametrize("plain", [True, False], ids=["plain", "edits"])
+@pytest.mark.parametrize("seed", range(int(os.getenv("SWITCH_SEEDS", "3"))))
+def test_every_bottle_pays_once_whenever_the_sites_are_switched(switching, seed, plain):
+    rng = random.Random(1000 + seed)
+    starts_on = rng.random() < 0.5
+    turns, on = [], starts_on
+    for _ in range(5):
+        on = on if rng.random() < 0.3 else not on
+        turns.append(on)
+    # Registered from the start, or only once several sites were first switched on, when that came later.
+    first_on = 0 if starts_on else turns.index(True) + 1 if True in turns else 0
+    since = "2026-01-01" if rng.random() < 0.5 else excise._months_after(DECEMBER, first_on).isoformat()
+    switching.licences(since)
+    switching.turns = turns
+    if starts_on:
+        switching.turn(True)
+    _random_history(switching, seed, plain=plain)

@@ -125,7 +125,8 @@
     var data = await api('GET', '/api/compliant/nz-alcohol/excise?period=' + encodeURIComponent(start) + (state.cca ? '&cca=' + encodeURIComponent(state.cca) : ''));
     if (state.period !== start) return;
     state.draft = data.draft;
-    if (data.draft.cca) state.cca = data.draft.cca.id;
+    // The whole business's entry is no licence's: then every licence's button opens its own again.
+    state.cca = data.draft.cca ? data.draft.cca.id : null;
     // Another CCA's entry can start on a different day, when they last lodged at different times.
     if (data.draft.period_start !== start) { state.period = data.draft.period_start; renderPeriods(); }
     renderCcas(data.draft);
@@ -166,7 +167,7 @@
     var title = el('h3', { text: d.label + (d.open ? ' so far' : '') });
     var pill = el('span', { className: 'customs-status customs-status--' + st.key, text: st.text });
     var sub;
-    if (d.status === 'lodged') sub = 'Recorded as lodged' + (d.entry_reference ? ' (entry ' + d.entry_reference + ')' : '') + '. These figures are locked.';
+    if (d.status === 'lodged') sub = 'Recorded as lodged' + (d.entry_reference ? ' (entry ' + d.entry_reference + ')' : '') + '.' + (d.whole_business ? ' It covers the whole business, because you lodged it as one site.' : '') + ' These figures are locked.';
     else if (d.open) sub = 'Still running: the figures change as stock leaves the licensed area. Lodge after ' + fmtDate(d.period_end) + '.';
     else sub = 'Lodge by ' + fmtDate(d.due) + ' (15th working day). Pay by the last working day of that month.';
     // GL-P05: this is the filing draft (removals); Sales → Excise is only an estimate from invoices.

@@ -89,9 +89,13 @@ class _Sold:
     record: str | None
     lot: UUID
     units: Decimal
-    licence: UUID | None  # the one they left
+    licence: UUID | None  # the one they left; None when any entry's units can cover them
     last: tuple  # what is covered last, so that what is left is what was recorded since
     left: Decimal = _ZERO
+
+    def covered_by(self, ledger: UUID | None) -> bool:
+        """Whether what this licence declared can be these units. Declared as one site, it can be any."""
+        return ledger is None or self.licence in (None, ledger)
 
 
 class DeclaredSales:
@@ -147,7 +151,7 @@ class DeclaredSales:
                         row |= self._stock.get(id(removal), {})
                         self._row_of[id(row)] = id(removal)
                         facts.append(_Fact(entry.licence_id, start, row, Decimal(str(row["quantity"]))))
-        for ledger in self.paid.settling:
+        for ledger in self.paid.ledgers:
             for row in self.paid.accounted(ledger):
                 if row.get("kind", "sale") == "sale" and not row.get("frozen_basis"):
                     facts.append(_Fact(ledger, row["belongs_to"], row, Decimal(str(row["quantity"]))))
@@ -275,13 +279,13 @@ class DeclaredSales:
         out when it was sold, and its duty was due when it moved."""
         self._licence: dict[str, UUID | None] = {}
         self._since: set[str] = set()
-        for ledger in self.paid.settling:
+        for ledger in self.paid.ledgers:
             for period in self.paid.lodged(ledger):
                 self._since |= {r.record for r in period.late}
                 for r in period.removals:
                     if r.kind == "sale" and (ledger is not None or r.record not in self._licence):
-                        self._licence[r.record] = ledger
-        by_licence, days = any(ledger is not None for ledger in self.paid.settling), set()
+                        self._licence[r.record] = self.paid.left_under(ledger, r)
+        by_licence, days = any(ledger is not None for ledger in self.paid.ledgers), set()
         for sale, its in sales.items():
             lots = {fact.lot for fact in its}
             for a in self._of_product(sale):
@@ -289,7 +293,7 @@ class DeclaredSales:
                 if (by_licence or not named) and f"sale:{a.id}" not in self._licence.keys() | self._since:
                     days.add(self.invoices[sale[0]].date)
         for r, licence in self.paid.open_sales(days):
-            self._licence[r.record] = licence
+            self._licence[r.record] = self.paid.left_under(licence, r)
             self._since.add(r.record)
 
     def _sold_now(self, sale: tuple, its: list[_Fact]) -> list[_Sold]:
@@ -325,7 +329,7 @@ class DeclaredSales:
         out, free = {}, sum((x.units for x in sold), _ZERO)
         for ledger in self._order:
             if ledger in declared:
-                most = sum((x.units for x in sold if ledger in (None, x.licence)), _ZERO)
+                most = sum((x.units for x in sold if x.covered_by(ledger)), _ZERO)
                 out[ledger] = max(min(declared[ledger], most, free), _ZERO)
                 free -= out[ledger]
         return declared, out
@@ -341,9 +345,12 @@ class DeclaredSales:
             for fact in its:
                 if fact.ledger == ledger:
                     batches[fact.lot] += fact.units
-            spare, its_own = covers[ledger], [x for x in sold if ledger in (None, x.licence)]
-            for same_batch in (True, False):
-                for x in its_own:
+            spare = covers[ledger]
+            # Those only it can cover first, so the others are left for whoever else declared some.
+            for its_own, same_batch in ((True, True), (True, False), (False, True), (False, False)):
+                for x in sold:
+                    if (x.licence == ledger) != its_own or not x.covered_by(ledger):
+                        continue
                     units = max(min(x.left, spare, batches[x.lot] if same_batch else spare), _ZERO)
                     batches[x.lot] -= units
                     x.left -= units
@@ -379,7 +386,7 @@ class DeclaredSales:
                     (entered if fact.units > 0 else used)[fact.lot] += abs(fact.units)
             here: dict = defaultdict(lambda: _ZERO)
             for x in sold:
-                here[x.lot] += x.units if ledger in (None, x.licence) else _ZERO
+                here[x.lot] += x.units if x.covered_by(ledger) else _ZERO
             listings = {
                 lot: self.paid.cut_listings(ledger).get((sale[0], str(lot) if lot else None), []) for lot in entered
             }
