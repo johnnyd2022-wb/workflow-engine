@@ -298,6 +298,7 @@ schemas:
       product_name: {type: [string, "null"]}
       archived: {type: boolean, description: "An archived item stays on its lines but no new line can pick it."}
       archived_at: {type: [string, "null"]}
+      updated_at: {type: string, format: date-time}
       invoice_count: {type: integer, description: "Invoices with a line picked from it."}
   InvoiceItemWrite:
     type: object
@@ -306,6 +307,12 @@ schemas:
       description: {type: string}
       unit_price: {type: [string, number], description: "Ex GST, up to 4 decimal places."}
       gst: {type: boolean}
+      seen:
+        type: object
+        description: "Edit only: the item as the page showed it. If it has changed since, nothing is saved (409, `changed_elsewhere`)."
+        additionalProperties: false
+        properties:
+          updated_at: {type: string, format: date-time}
       product:
         type: [object, "null"]
         description: "{product_mapping_id} for an active product, {source_output_id} for a final product (its mapping is made if it has none), or null for no product."

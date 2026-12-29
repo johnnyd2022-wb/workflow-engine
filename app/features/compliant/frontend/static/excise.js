@@ -158,7 +158,8 @@
 
   // --- the pieces the entry is built from ----------------------------------------------
 
-  function isNil(d) { return !(d.lines || []).length && !(d.adjustments || []).length; }
+  // Not while a sale is to check: if its duty is owed, what is lodged is no nil return.
+  function isNil(d) { return !(d.lines || []).length && !(d.adjustments || []).length && !(d.to_check || []).length; }
 
   function headPiece(d) {
     var st = d.status === 'lodged' ? periodStatus({ status: 'lodged', lodged_on: d.lodged_on, nil_return: d.nil_return }) : periodStatus({ open: d.open, due: d.due, status: d.status, period_end: d.period_end });
@@ -358,6 +359,7 @@
       if (d.open) return el('p', { className: 'customs-empty', text: 'Nothing has left the licensed area yet this period.' });
       // Late removals are listed below, so this isn't a nil return.
       if ((d.adjustments || []).length) return el('p', { className: 'customs-empty', text: 'Nothing was removed this period.' });
+      if ((d.to_check || []).length) return el('p', { className: 'customs-empty', text: 'Nothing else was removed this period. Check the ' + (d.to_check.length === 1 ? 'sale' : 'sales') + ' below before you lodge: if duty is owed, this isn’t a nil return.' });
       return el('div', { className: 'customs-empty customs-empty--nil' }, [
         el('strong', { text: 'Nothing was removed this period.' }),
         el('span', { text: ' Customs still needs a nil return: lodge 0.000 against your usual excise item, then record it here.' }),
@@ -739,6 +741,25 @@
     if ((setup.incomplete || []).length) facts.append(U.fact('Setup', U.plural(setup.incomplete.length, 'product') + ' to finish', setup.incomplete.slice(0, 2).join(', '), 'warn'));
 
     positionEl.append(facts);
+    var nowhere = nowherePiece(p.on_no_entry || []);
+    if (nowhere) positionEl.append(nowhere);
+  }
+
+  // What is still to charge or to check that no entry can show, such as when its licence has ended.
+  function nowherePiece(rows) {
+    if (!rows.length) return null;
+    var one = rows.length === 1;
+    var box = el('div', { className: 'customs-attention customs-nowhere', role: 'note', 'data-excise-nowhere': '' });
+    box.append(el('strong', { text: U.plural(rows.length, 'sale') + (one ? ' is' : ' are') + ' on no excise entry' }),
+      el('p', { text: 'No entry left to lodge can show ' + (one ? 'it' : 'them') + '. If duty is owed, sort it out with Customs directly.' }));
+    var ul = el('ul');
+    rows.forEach(function (a) {
+      ul.append(el('li', { text: lateLine(a) + (a.licence ? ' · ' + a.licence : '') + (a.still === 'to_check'
+        ? '. It may already be on your ' + a.belongs_to_label + ' entry under an older invoice number: look for it there.'
+        : '. It belongs to ' + a.belongs_to_label + ', and its duty is still owed.') }));
+    });
+    box.append(ul);
+    return box;
   }
 
   async function loadPosition() {

@@ -21,6 +21,16 @@ def _change(page: Page, pid: str, sid: str, **fields) -> None:
     assert changed.ok, changed.text()
 
 
+def _as_saved_before(sid: str, **fields) -> None:
+    """Straight to the database: the server refuses to save a link that doesn't hold, but older recipes have some."""
+    from app.core.db import SessionLocal
+    from app.core.db.models.step import Step
+
+    with SessionLocal() as db:
+        assert db.query(Step).filter(Step.id == uuid.UUID(sid)).update(fields) == 1
+        db.commit()
+
+
 def _uses(output: dict, **more) -> dict:
     flags = {"is_variable": True, "requires_inventory_selection": True}
     return {"name": output["name"], "quantity": 1, "unit": "L", "source_output_id": output["id"], **flags, **more}
@@ -80,7 +90,7 @@ def test_a_step_cannot_be_dragged_before_the_one_it_uses(logged_in_page: Page, u
 def test_steps_already_in_the_wrong_order_cannot_be_linked_in_a_circle(logged_in_page: Page):
     page = logged_in_page
     pid, mix, blend = _mix_and_blend(page)
-    _change(page, pid, mix["id"], position=3000)
+    _as_saved_before(mix["id"], position=3000)
     # Mix now comes second, but Blend waits for it, so what Blend makes isn't offered.
     _open_inputs(page, pid, mix["id"], 0)
     page.locator("#input-tab-previous-output").click()
@@ -100,7 +110,7 @@ def test_steps_already_in_the_wrong_order_cannot_be_linked_in_a_circle(logged_in
 def test_a_circle_that_was_already_saved_can_be_opened_and_undone(logged_in_page: Page):
     page = logged_in_page
     pid, mix, blend = _mix_and_blend(page)
-    _change(page, pid, mix["id"], position=3000, inputs=[_uses(blend["outputs"][0])])
+    _as_saved_before(mix["id"], position=3000, inputs=[_uses(blend["outputs"][0])])
     _open_inputs(page, pid, mix["id"], 1)
     expect(page.locator(PROBLEM)).to_contain_text("Blend makes Blended, but it needs what this step makes first.")
     _stays_on_inputs(page, "Remove this input.")

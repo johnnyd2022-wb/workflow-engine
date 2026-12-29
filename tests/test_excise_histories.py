@@ -261,6 +261,9 @@ class History:
             for row, what in rows:
                 carried[(licence if self.several else None, what, row["record"], row["belongs_to"])] = row, what
         found += carried.values()
+        # And what the summary lists because no entry can show it.
+        left = excise.not_on_an_entry(self.db, self.org_id, "monthly", date(2026, 12, 1), paid)
+        found += [(row, "to check" if row["still"] == "to_check" else "late") for row in left]
         records = [row["record"] for row, what in found if what != "credit"]
         assert len(records) == len(set(records)), "\n".join(["a sale waits twice", *self.told])
         return found

@@ -131,6 +131,19 @@ operations:
       outside_text: []
       concepts: [production.workflows, production.steps, production.inputs_and_outputs]
       related_operations: [core_list_processes, core_list_executions]
+  core_delete_steps:
+    summary: Delete several steps of a workflow together
+    description: >-
+      All of them are deleted, or none is: a step another workflow uses, or one a batch has recorded, refuses the
+      whole request and the error says which. Steps that have already gone are left out, so a retry is safe.
+    errors: [400, 404, 409]
+    response:
+      description: The names of the steps that were deleted.
+      schema:
+        type: object
+        required: [deleted]
+        properties:
+          deleted: {type: array, items: {type: string}}
   core_get_workflow_product_image:
     summary: Read the current workflow product photo
     errors: [404]

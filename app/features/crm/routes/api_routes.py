@@ -1064,7 +1064,8 @@ def _invoice_item_call(action, status: int = 200):
         body = action(InvoiceItemService(session))
     except InvoiceError as exc:
         session.rollback()
-        return jsonify({"error": exc.message}), exc.status
+        code = getattr(exc, "code", None)
+        return jsonify({"error": exc.message, **({"code": code} if code else {})}), exc.status
     except Exception:
         session.rollback()
         raise

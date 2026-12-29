@@ -3,6 +3,8 @@ alcohol otherwise (SCOUT-20261226-A-TYPED-EXCISE-RATE-IS-CHARGED-PER-LITRE)."""
 
 from __future__ import annotations
 
+from datetime import UTC, date, datetime
+
 import pytest
 from playwright.sync_api import expect
 
@@ -49,3 +51,27 @@ def test_an_override_says_the_unit_it_is_charged_in(sales_page, two_ccas, no_rat
     expect(page.locator("[data-excise-rates]")).to_contain_text("99.20.20L: $3.8999 per litre from")
     expect(says).to_be_empty()
     expect(rate).to_have_attribute("placeholder", "Rate in $")
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1440])
+def test_an_override_says_who_added_it(sales_page, two_ccas, no_rates_left, db, org, user, width):  # noqa: F811
+    """EXCISE-RATE-NO-WHO: the list showed the rate and its start date, and nobody could tell whose it was."""
+    page = sales_page
+    older = ExciseRate(org_id=org.id, tariff_item="99.45.35A", rate_per_lal=60, effective_from=date(2026, 7, 1))
+    older.created_at = datetime(2026, 11, 2, 12, 30, tzinfo=UTC)  # already the 3rd in New Zealand
+    db.add(older)
+    db.commit()
+    page.set_viewport_size({"width": width, "height": 844 if width == 390 else 900})
+    page.goto(f"{BASE}/compliant/nz-alcohol/customs/settings")
+    expect(page.locator("[data-customs-settings-root]")).to_have_attribute("aria-busy", "false")
+    page.get_by_text("Override a rate").click()
+    rates = page.locator("[data-excise-rates] li")
+    expect(rates).to_contain_text("Added on 3 Nov 2026.")  # from before the person was kept
+
+    page.locator("#excise-rate-tariff").fill("99.20.20L")
+    page.locator("#excise-rate-value").fill("3.8999")
+    page.locator("#excise-rate-from").fill("2026-07-01")
+    page.get_by_role("button", name="Add rate").click()
+    who = " ".join(filter(None, (user.first_name, user.last_name))) or user.email
+    expect(rates.filter(has_text="99.20.20L")).to_contain_text(f"Added by {who} on ")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

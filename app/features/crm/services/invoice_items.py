@@ -16,6 +16,7 @@ the lines that have them and can't be picked for new ones; they can be restored.
 
 from __future__ import annotations
 
+from datetime import UTC
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -30,6 +31,7 @@ from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.models.sales_invoice_item import CODE_MAX, DESCRIPTION_MAX, SalesInvoiceItem
 from app.features.crm.models.xero_invoice_line_item import XeroInvoiceLineItem
 from app.features.crm.services.bize_invoices import (
+    InvoiceChangedError,
     InvoiceConflictError,
     InvoiceError,
     InvoiceNotFoundError,
@@ -38,6 +40,7 @@ from app.features.crm.services.bize_invoices import (
     _uuid,
 )
 from app.features.crm.services.mapping_rules import MappingConflictError, lock_mappings, refuse_clash
+from app.features.crm.services.shown import require_as_shown
 from app.observability import get_logger, start_span
 
 logger = get_logger(__name__)
@@ -302,10 +305,15 @@ class InvoiceItemService:
             self._commit_code(code)
             return item
 
+    CHANGED = "Someone changed this item while you had it open. Nothing was saved."
+
     def update(self, org_id: UUID, item_id: UUID, data: dict, actor_id: UUID | None) -> SalesInvoiceItem:
         """Change an item's fields, or archive (``archived: true``) / restore (``false``) it. Lines
-        already on invoices keep what they were written with."""
+        already on invoices keep what they were written with. ``seen`` is ``{updated_at}`` as the page showed it, as
+        on an invoice's edit: if the item has changed since, nothing is saved."""
         item = self._item(org_id, item_id, lock=True)
+        if "seen" in data:
+            require_as_shown(data["seen"], {"updated_at": item.updated_at}, self.CHANGED, InvoiceChangedError)
         changed = []
         if "code" in data:
             code = _code(data.get("code"))
@@ -396,5 +404,6 @@ def serialise_item(item: SalesInvoiceItem, invoice_count: int, labels: dict[UUID
         "product_name": labels.get(item.product_mapping_id) if item.product_mapping_id else None,
         "archived": item.archived_at is not None,
         "archived_at": item.archived_at.isoformat() if item.archived_at else None,
+        "updated_at": item.updated_at.astimezone(UTC).isoformat(),
         "invoice_count": invoice_count,
     }
