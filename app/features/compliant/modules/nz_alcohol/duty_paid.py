@@ -94,6 +94,7 @@ class DutyPaid:
     def __init__(self, session: Session, org_id: UUID):
         self.session, self.org_id = session, org_id
         self._late: dict = {}
+        self._no_entry: tuple[date, list[dict]] | None = None
         self._lodged: dict = {}
         self._accounted: dict = {}
         self._listings: dict = {}
@@ -303,6 +304,15 @@ class DutyPaid:
                 found += [(r, licence_id) for r in removals if r.kind == "sale" and r.occurred_on in open_days]
         return found
 
+    def uncovered_sales(self, days: set[date]) -> list:
+        """The sales of these days from a place that only had a licence at other times (``excise.uncovered``)."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        if not days:
+            return []
+        found = excise.uncovered(self.session, self.org_id, min(days), max(days) + timedelta(days=1), self)
+        return [r for r in found if r.kind == "sale" and r.occurred_on in days]
+
     def accounted(self, licence_id: UUID | None) -> list[dict]:
         """What this licence's entries declared outside its own period: late removals in the totals of the entry that
         carried them, those left out because their duty was paid another way, and those lodged as owing none because
@@ -453,6 +463,20 @@ class DutyPaid:
         if licence_id not in self._late:
             self._late[licence_id] = excise.settle_late(self.session, self.org_id, licence_id, self)
         return self._late[licence_id]
+
+    @cached_property
+    def tracked_from(self) -> date:
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        return excise.tracked_from(self.session, self.org_id)
+
+    def on_no_entry(self, since: date, end: date) -> list[dict]:
+        """``excise.on_no_entry`` in [since, end). Every draft of one read asks, so it is worked out once."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        if self._no_entry is None or since < self._no_entry[0]:
+            self._no_entry = (since, excise.on_no_entry(self.session, self.org_id, since, self))
+        return [r for r in self._no_entry[1] if since.isoformat() <= r["date"] < end.isoformat()]
 
     # --- what came back -------------------------------------------------------------------------
 

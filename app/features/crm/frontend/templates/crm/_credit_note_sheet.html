@@ -59,7 +59,7 @@
               <template x-for="row in soldRows" :key="row.key">
                 <li :data-row="row.key">
                   <span class="iv-credit-rows__what"><strong x-text="row.description"></strong><small x-text="soldWords(row)"></small></span>
-                  <input class="crm-form-input iv-number" type="number" inputmode="decimal" min="0" step="any" placeholder="0" data-field="quantity" :max="row.left" :disabled="row.left <= 0" :aria-label="'How many to credit: ' + row.description" x-model="row.quantity">
+                  <input class="crm-form-input iv-number" type="number" inputmode="decimal" min="0" step="any" placeholder="0" data-field="quantity" :max="row.left" :disabled="row.left <= 0 && !row.quantity" :aria-label="'How many to credit: ' + row.description" x-model="row.quantity">
                 </li>
               </template>
             </ul>

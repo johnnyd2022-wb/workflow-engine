@@ -20,6 +20,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 
+from sqlalchemy import func, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.organisation import Organisation
@@ -383,6 +384,27 @@ def log_json(entry: LicensingLogEntry) -> dict:
     }
 
 
+LOG_RECENT_DAYS = 90
+
+
+def _log(session: Session, org_id: UUID):
+    return (
+        session.query(LicensingLogEntry)
+        .filter(LicensingLogEntry.org_id == org_id)
+        .order_by(LicensingLogEntry.occurred_at.desc(), LicensingLogEntry.id.desc())
+    )
+
+
+def older_log(session: Session, org_id: UUID, before: UUID, limit: int) -> dict:
+    """The log entries after ``before``, which are older, and whether any are left after those. Raises ``LookupError`` when it isn't in this log."""
+    last = _log(session, org_id).filter(LicensingLogEntry.id == before).one_or_none()
+    if last is None:
+        raise LookupError("There is no such log entry")
+    older = tuple_(LicensingLogEntry.occurred_at, LicensingLogEntry.id) < (last.occurred_at, last.id)
+    rows = _log(session, org_id).filter(older).limit(limit + 1).all()
+    return {"log": [log_json(e) for e in rows[:limit]], "has_more": len(rows) > limit}
+
+
 # --- checks with evidence ----------------------------------------------------------------------
 
 
@@ -476,27 +498,33 @@ def checks(session: Session, org_id: UUID, today: date) -> list[dict]:
 # --- overview, alerts and the inspector pack ----------------------------------------------------
 
 
-def overview(session: Session, org_id: UUID, today: date, now: datetime | None = None) -> dict:
+def overview(
+    session: Session, org_id: UUID, today: date, now: datetime | None = None, *, complete: bool = False
+) -> dict:
+    """The registers. ``complete`` leaves nothing out, for the inspector pack: a page can stop at the newest, and
+    ask ``older_log`` for the rest."""
+    now = now or datetime.now(UTC)
     licences = (
         session.query(LiquorLicence)
         .filter(LiquorLicence.org_id == org_id)
         .order_by(LiquorLicence.status.asc(), LiquorLicence.expires_on.asc())
-        .limit(100)
+        .limit(None if complete else 100)
         .all()
     )
     managers = (
         session.query(ManagerCertificate)
         .filter(ManagerCertificate.org_id == org_id)
         .order_by(ManagerCertificate.active.desc(), ManagerCertificate.expires_on.asc())
-        .limit(200)
+        .limit(None if complete else 200)
         .all()
     )
-    log = (
-        session.query(LicensingLogEntry)
+    log = _log(session, org_id).limit(None if complete else 200).all()
+    log_total, log_recent = (
+        session.query(
+            func.count(), func.count().filter(LicensingLogEntry.occurred_at >= now - timedelta(days=LOG_RECENT_DAYS))
+        )
         .filter(LicensingLogEntry.org_id == org_id)
-        .order_by(LicensingLogEntry.occurred_at.desc())
-        .limit(200)
-        .all()
+        .one()
     )
     staff = [
         {"id": str(u.id), "name": " ".join(p for p in (u.first_name, u.last_name) if p) or u.email}
@@ -519,6 +547,8 @@ def overview(session: Session, org_id: UUID, today: date, now: datetime | None =
         "licences": [{**licence_json(lic, today), "site_name": names.get(lic.site_id)} for lic in licences],
         "managers": [manager_json(m, today) for m in managers],
         "log": [log_json(e) for e in log],
+        "log_total": log_total,
+        "log_recent": log_recent,
         "checks": checks(session, org_id, today),
         "staff": staff,
         # lists, not objects: JSON responses sort keys, and the order matters in a picker
@@ -639,6 +669,5 @@ def training_records(session: Session, org_id: UUID) -> list[ComplianceRecord]:
         .filter(ComplianceRecord.org_id == org_id, ComplianceRecord.record_type == "competency")
         .filter(ComplianceRecord.details[RESOLVES].astext.is_(None))  # how one was closed isn't more training
         .order_by(ComplianceRecord.created_at.desc())
-        .limit(500)
         .all()
     )

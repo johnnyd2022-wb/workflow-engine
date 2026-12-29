@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from uuid import uuid4
 
+from app.core.utils.stored_files import remove_stored_file
 from app.observability import get_logger
 
 logger = get_logger(__name__)
@@ -111,15 +112,9 @@ def read_file_path(org_id: str, process_id: str, step_id: str, filename: str) ->
 
 
 def delete_file(org_id: str, process_id: str, step_id: str, filename: str) -> bool:
-    """Delete a stored file if it exists and is safe. Returns True if deleted or missing."""
-    full_path = read_file_path(org_id, process_id, step_id, filename)
-    if not full_path:
+    """Delete a stored file if its name is safe. Returns True if deleted or missing, False if it may remain."""
+    if not is_safe_filename(filename):
+        logger.warning("Process docs delete_file: rejected unsafe filename=%r", filename)
         return True
-    try:
-        if full_path.exists():
-            full_path.unlink()
-            logger.info("Process doc delete_file: removed %s", full_path)
-        return True
-    except OSError as e:
-        logger.warning("Process doc delete_file failed: %s", e)
-        return False
+    root = get_storage_root()
+    return remove_stored_file(root, root / str(org_id) / str(process_id) / str(step_id) / filename)

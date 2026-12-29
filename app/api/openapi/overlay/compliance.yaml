@@ -22,20 +22,44 @@ operations:
         in: query
         description: Only records of this compliance framework, for example nz_alcohol.
         schema: {type: string}
+      - name: control
+        in: query
+        description: Only records of this check, for example record-retention.
+        schema: {type: string}
+      - name: before
+        in: query
+        description: The id of the last record you have. Returns the ones after it, which are older.
+        schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        description: How many records to return.
+        schema: {type: integer, minimum: 1, maximum: 200, default: 200}
     response:
       description: The records.
       schema:
         type: object
         additionalProperties: false
-        required: [total_count, records]
+        required: [total_count, records, has_more, outstanding, checks]
         properties:
           total_count: {type: integer, minimum: 0, description: "Matching rows across all pages."}
           records:
             type: array
             items: {type: object, additionalProperties: true}
+          has_more: {type: boolean, description: "Whether there are older records to ask for with before."}
+          outstanding:
+            type: array
+            description: On the first page, every older record that still needs somebody to close it.
+            items: {type: object, additionalProperties: true}
+          checks:
+            type: array
+            description: How many of the matching records each check has, and its newest.
+            items: {type: object, additionalProperties: true}
       example:
         total_count: 0
         records: []
+        has_more: false
+        outstanding: []
+        checks: []
     x-bize:
       kind: list
       mcp: true
@@ -65,7 +89,8 @@ operations:
             description: >-
               Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no
               entry left to lodge can show, for example because the CCA licence they left has ended. In no total.
-              `licence` is that licence's number and `belongs_to_label` the period each belongs to.
+              `licence` is that licence's number and `belongs_to_label` the period each belongs to. With
+              `still: no_licence`, no CCA licence covered it the day it left (see `draft.on_no_entry`).
               `licence_id` is its id.
             items: {type: object, additionalProperties: true}
           remissions: {type: array, items: {type: object, additionalProperties: true}}
@@ -288,6 +313,26 @@ operations:
                     credited: {type: string}
                     went_out: {type: [string, "null"]}
                     reason: {type: [string, "null"]}
+              on_no_entry:
+                type: array
+                description: >-
+                  Sales and other removals on no licence's entry, because no CCA licence covered the stock's place that
+                  day although one does at other times. They are in no total: a person has to say which licence answers
+                  for them. `duty` is what each would owe, or null with the `reason` it can't be worked out. An entry
+                  still to lodge lists earlier ones too. With several licences, each licence's entry lists them.
+                items:
+                  type: object
+                  properties:
+                    record: {type: string}
+                    kind: {type: string, enum: [sale, moved_out, contract_dispatch]}
+                    reference: {type: string}
+                    date: {type: string}
+                    product: {type: string}
+                    quantity: {type: string}
+                    unit: {type: string}
+                    site: {type: [string, "null"]}
+                    duty: {type: [string, "null"]}
+                    reason: {type: [string, "null"]}
               not_alcohol:
                 type: array
                 description: >-
@@ -328,6 +373,7 @@ operations:
         - {path: "draft.duty_paid[].credit.reference", origin: xero}
         - {path: "draft.cca_transfers[].reference", origin: xero}
         - {path: "draft.credited_waiting[].reference", origin: xero}
+        - {path: "draft.on_no_entry[].reference", origin: xero}
         - {path: "draft.not_alcohol[].removals[].reference", origin: xero}
       concepts: [compliance.excise_periods, compliance.cca_movements]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_position]
@@ -591,6 +637,32 @@ operations:
     summary: End manager
   compliant_compliant_licensing_get_licensing:
     summary: Get licensing
+  compliant_compliant_licensing_get_older_log:
+    summary: Older licensing log entries
+    parameters:
+      - name: before
+        in: query
+        required: true
+        description: The id of the last entry you have. Returns the ones after it, which are older.
+        schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        description: How many entries to return.
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    response:
+      description: The entries, newest first.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [log, has_more]
+        properties:
+          has_more: {type: boolean, description: Whether any are left after these.}
+          log:
+            type: array
+            items: {type: object, additionalProperties: true}
+      example:
+        log: []
+        has_more: false
   compliant_compliant_licensing_licence_fee_paid:
     summary: Licence fee paid
   compliant_compliant_licensing_licence_renewed:
@@ -629,6 +701,32 @@ operations:
     summary: Add record
   compliant_compliant_wine_approve_label:
     summary: Approve label
+  compliant_compliant_wine_get_older_consignments:
+    summary: Older wine export consignments
+    parameters:
+      - name: before
+        in: query
+        required: true
+        description: The id of the last consignment you have. Returns the ones after it, which shipped earlier.
+        schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        description: How many consignments to return.
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    response:
+      description: The consignments, latest to ship first.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [consignments, has_more]
+        properties:
+          has_more: {type: boolean, description: Whether any are left after these.}
+          consignments:
+            type: array
+            items: {type: object, additionalProperties: true}
+      example:
+        consignments: []
+        has_more: false
   compliant_compliant_wine_get_overview:
     summary: Get overview
   compliant_compliant_wine_lot_trace:

@@ -52,6 +52,7 @@ from app.features.crm.services.bize_invoices import (
     MAX_LINES,
     NO_GST,
     SOURCE,
+    InvoiceChangedError,
     InvoiceConflictError,
     InvoiceError,
     InvoiceNotFoundError,
@@ -270,12 +271,11 @@ class BizeCreditNoteService:
             out[mapping_id] = found.pop()
         return out
 
-    def _parse_lines(self, invoice: XeroInvoice, rows: Any) -> list[_CreditLine]:
+    def _parse_lines(self, invoice: XeroInvoice, rows: Any, registered: bool) -> list[_CreditLine]:
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"A credit note can have at most {MAX_LINES} lines")
-        registered = self._charged_gst(invoice)
         products = self._invoice_products(invoice)
         out: list[_CreditLine] = []
         for idx, row in enumerate(rows):
@@ -321,7 +321,9 @@ class BizeCreditNoteService:
 
     # the limits (G7)
 
-    def _check_limits(self, invoice: XeroInvoice, lines: list[_CreditLine], total: Decimal):
+    def _check_limits(
+        self, invoice: XeroInvoice, lines: list[_CreditLine] | list[XeroCreditNoteLine], total: Decimal
+    ) -> None:
         """Credit on an invoice can't pass its total less the approved credits already against it, and a
         product can't be credited for more units than the invoice sold of it (counting earlier credits):
         each credited unit is a return the user may record, and it can only come back once. Only a
@@ -540,7 +542,7 @@ class BizeCreditNoteService:
         with start_span("crm.bize_credit_note.create", attributes={"org_id": str(org_id)}):
             invoice = self._invoice(org_id, invoice_id)
             self._creditable(invoice)
-            lines = self._parse_lines(invoice, data.get("line_items"))
+            lines = self._parse_lines(invoice, data.get("line_items"), self._charged_gst(invoice))
             row_id = uuid.uuid4()
             from app.features.crm.models.xero_contact import XeroContact
 
@@ -576,20 +578,43 @@ class BizeCreditNoteService:
             self.db.commit()
             return note
 
+    CHANGED = "Someone changed this credit note while you had it open. Nothing was saved."
+
     def update_draft(self, org_id: UUID, note_id: UUID, data: dict, actor_id: UUID | None) -> XeroCreditNote:
+        """Edit a draft. ``seen`` is ``{updated_at, gst_registered}`` as the page showed them, as on an invoice's
+        edit: if either has changed since, nothing is saved."""
         note = self._note(org_id, note_id, lock=True)
         if note.status != "DRAFT":
-            raise InvoiceConflictError("Only a draft credit note can be edited. Void it and issue a new one.")
+            raise InvoiceChangedError("Only a draft credit note can be edited. Void it and issue a new one.")
         invoice = self._invoice(org_id, note.invoice_id)
         self._creditable(invoice)
+        registered = self._charged_gst(invoice)  # read once: checked and priced with the same answer
+        if "seen" in data:
+            require_as_shown(
+                data["seen"],
+                {"updated_at": note.updated_at, "gst_registered": registered},
+                self.CHANGED,
+                InvoiceChangedError,
+            )
         self._sync_customer(note, invoice)
         self._apply_fields(note, invoice, data)
         if "line_items" in data:
-            lines = self._parse_lines(invoice, data.get("line_items"))
+            lines = self._parse_lines(invoice, data.get("line_items"), registered)
             self._write_lines(note, invoice, lines)
-            self._check_limits(invoice, lines, money(Decimal(str(note.total))))
+        else:
+            # Another credit note may have been approved, or the invoice edited, since these were saved.
+            lines = self.lines(org_id, note.id)
+            products = self._invoice_products(invoice)
+            if any(row.product_mapping_id is not None and row.product_mapping_id not in products for row in lines):
+                raise InvoiceError("A credited product isn't on the invoice any more. Change what this credits first.")
+        self._check_limits(invoice, lines, money(Decimal(str(note.total))))
         note.updated_at = utc_now()
-        self._emit(note, "crm_credit_note.updated", actor_id, fields=sorted(k for k in data if isinstance(k, str)))
+        self._emit(
+            note,
+            "crm_credit_note.updated",
+            actor_id,
+            fields=sorted(k for k in data if isinstance(k, str) and k != "seen"),
+        )
         self.db.commit()
         return note
 

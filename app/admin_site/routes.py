@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime
 
 from flask import Blueprint, abort, g, redirect, render_template, request, send_file, url_for
 
@@ -12,6 +13,8 @@ from app.admin_site.auth import settings
 from app.admin_site.settings import IDLE_MINUTES, SESSION_HOURS
 from app.core.db import db_session
 from app.core.db.models.organisation import OrganisationStatus
+from app.core.security.people import role_value
+from app.core.utils.time import nz_date_words, nz_day
 
 admin_bp = Blueprint("admin", __name__)
 
@@ -153,6 +156,10 @@ def _person_page(
             "admin/person.html",
             org=org,
             person=person,
+            role=role_value(person),
+            custom_role=ops.role_names(db, org.id).get(role_value(person)) if person.custom_role_id else None,
+            access_ends=nz_date_words(person.access_expires_at) if person.access_expires_at else "",
+            access_day=nz_day(person.access_expires_at) if person.access_expires_at else "",
             locked=ops.is_locked(person),
             invited=bool(not person.is_active and person.invite_token_hash),
             last_sign_in=overview["last_sign_ins"].get(person.id),
@@ -389,9 +396,16 @@ def reset_two_factor(org_id, user_id):
 @admin_bp.route("/organisations/<org_id>/users/<user_id>/access", methods=["POST"])
 def set_access(org_id, user_id):
     def action(db, org):
-        user = ops.set_access_expiry(db, org.id, user_id, _field("until"), actor=g.admin_email)
+        page = {}  # a page from before this check says nothing about what it showed
+        if "seen_role" in request.form:
+            page["seen"] = {"role": _field("seen_role"), "access_expires_at": _field("seen_until")}
+            try:
+                datetime.fromisoformat(page["seen"]["access_expires_at"] or "2000-01-01")
+            except ValueError:
+                raise ops.AdminOperationError("Reload the page, then make your change. Nothing was saved.") from None
+        user = ops.set_access_expiry(db, org.id, user_id, _field("until"), actor=g.admin_email, page=page)
         if user.access_expires_at:
-            return {"notice": f"{user.email} has access until {user.access_expires_at:%-d %b %Y}."}
+            return {"notice": f"{user.email} has access until {nz_date_words(user.access_expires_at)}."}
         return {"notice": f"{user.email}'s access no longer has an end date."}
 
     return _act(org_id, action, user_id)

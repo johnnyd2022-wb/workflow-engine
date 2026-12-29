@@ -20,7 +20,7 @@ from app.features.compliant.routes.register_payloads import (
     RenewalGrantedInput,
     RenewalLodgedInput,
 )
-from app.utils.request_validation import InvalidInputError, read_json
+from app.utils.request_validation import InvalidInputError, query_int, query_text, read_json
 
 licensing_bp = Blueprint("compliant_licensing", __name__, template_folder="../frontend/templates")
 
@@ -75,7 +75,7 @@ def get_licensing():
 @requires_auth
 def licensing_pack():
     """One download for an inspector: licences, managers, checks, training and the log."""
-    data = licensing.overview(db_session, _org_id(), date.today())
+    data = licensing.overview(db_session, _org_id(), date.today(), complete=True)
     training = [
         {
             "title": r.title,
@@ -250,6 +250,21 @@ def end_manager(cert_id: str):
 
 
 # --- log ----------------------------------------------------------------------------------------
+
+
+@licensing_bp.route("/api/compliant/licensing/log", methods=["GET"])
+@requires_auth
+def get_older_log():
+    """Older entries than the one named by ``before``: the page starts with the newest."""
+    try:
+        before = query_text("before", max_length=36)
+        limit = query_int("limit", default=50, minimum=1, maximum=200)
+    except InvalidInputError as exc:
+        return exc.response()
+    try:
+        return jsonify(licensing.older_log(db_session, _org_id(), UUID(before or ""), limit)), 200
+    except (LookupError, ValueError):
+        return InvalidInputError({"before": "Send the id of an entry in this log."}).response()
 
 
 @licensing_bp.route("/api/compliant/licensing/log", methods=["POST"])

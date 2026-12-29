@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, StringConstraints
+from pydantic import AwareDatetime, Field, StringConstraints
 
 from app.core.db.models.organisation import OrganisationStatus
 from app.core.db.models.user import UserRole
@@ -34,6 +34,7 @@ class CreateUserInput(JsonInput):
 
 class SeenPersonInput(JsonInput):
     role: Annotated[str, StringConstraints(max_length=64)]
+    access_expires_at: AwareDatetime | None = None
 
 
 class UpdateUserInput(JsonInput):

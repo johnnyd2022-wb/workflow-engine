@@ -278,6 +278,21 @@
               "string",
               "null"
             ]
+          },
+          "seen": {
+            "additionalProperties": false,
+            "description": "Edit only: the credit note as the page showed it. If either has changed since, nothing is saved (409, `changed_elsewhere`).",
+            "properties": {
+              "gst_registered": {
+                "description": "Whether its invoice was issued under a GST registration.",
+                "type": "boolean"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
           }
         },
         "type": "object"
@@ -4578,6 +4593,88 @@
       }
     },
     "/api/compliant/licensing/log": {
+      "get": {
+        "operationId": "compliant_compliant_licensing_get_older_log",
+        "parameters": [
+          {
+            "description": "The id of the last entry you have. Returns the ones after it, which are older.",
+            "in": "query",
+            "name": "before",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many entries to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "has_more": false,
+                  "log": []
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "has_more": {
+                      "description": "Whether any are left after these.",
+                      "type": "boolean"
+                    },
+                    "log": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "log",
+                    "has_more"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The entries, newest first."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Older licensing log entries",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.view",
+          "schema_status": "documented"
+        }
+      },
       "post": {
         "operationId": "compliant_compliant_licensing_add_log_entry",
         "parameters": [],
@@ -5713,6 +5810,59 @@
                           },
                           "type": "array"
                         },
+                        "on_no_entry": {
+                          "description": "Sales and other removals on no licence's entry, because no CCA licence covered the stock's place that day although one does at other times. They are in no total: a person has to say which licence answers for them. `duty` is what each would owe, or null with the `reason` it can't be worked out. An entry still to lodge lists earlier ones too. With several licences, each licence's entry lists them.",
+                          "items": {
+                            "properties": {
+                              "date": {
+                                "type": "string"
+                              },
+                              "duty": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "kind": {
+                                "enum": [
+                                  "sale",
+                                  "moved_out",
+                                  "contract_dispatch"
+                                ],
+                                "type": "string"
+                              },
+                              "product": {
+                                "type": "string"
+                              },
+                              "quantity": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "record": {
+                                "type": "string"
+                              },
+                              "reference": {
+                                "type": "string"
+                              },
+                              "site": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "unit": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "open": {
                           "type": "boolean"
                         },
@@ -5867,6 +6017,10 @@
             {
               "origin": "xero",
               "path": "draft.credited_waiting[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.on_no_entry[].reference"
             },
             {
               "origin": "xero",
@@ -6465,7 +6619,7 @@
                       "type": "string"
                     },
                     "on_no_entry": {
-                      "description": "Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no entry left to lodge can show, for example because the CCA licence they left has ended. In no total. `licence` is that licence's number and `belongs_to_label` the period each belongs to. `licence_id` is its id.",
+                      "description": "Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no entry left to lodge can show, for example because the CCA licence they left has ended. In no total. `licence` is that licence's number and `belongs_to_label` the period each belongs to. With `still: no_licence`, no CCA licence covered it the day it left (see `draft.on_no_entry`). `licence_id` is its id.",
                       "items": {
                         "additionalProperties": true,
                         "type": "object"
@@ -7016,6 +7170,34 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Only records of this check, for example record-retention.",
+            "in": "query",
+            "name": "control",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The id of the last record you have. Returns the ones after it, which are older.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many records to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -7023,12 +7205,35 @@
             "content": {
               "application/json": {
                 "example": {
+                  "checks": [],
+                  "has_more": false,
+                  "outstanding": [],
                   "records": [],
                   "total_count": 0
                 },
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "checks": {
+                      "description": "How many of the matching records each check has, and its newest.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "has_more": {
+                      "description": "Whether there are older records to ask for with before.",
+                      "type": "boolean"
+                    },
+                    "outstanding": {
+                      "description": "On the first page, every older record that still needs somebody to close it.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "records": {
                       "items": {
                         "additionalProperties": true,
@@ -7044,7 +7249,10 @@
                   },
                   "required": [
                     "total_count",
-                    "records"
+                    "records",
+                    "has_more",
+                    "outstanding",
+                    "checks"
                   ],
                   "type": "object"
                 }
@@ -7572,6 +7780,88 @@
       }
     },
     "/api/compliant/wine/export/consignments": {
+      "get": {
+        "operationId": "compliant_compliant_wine_get_older_consignments",
+        "parameters": [
+          {
+            "description": "The id of the last consignment you have. Returns the ones after it, which shipped earlier.",
+            "in": "query",
+            "name": "before",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many consignments to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "consignments": [],
+                  "has_more": false
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "consignments": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "has_more": {
+                      "description": "Whether any are left after these.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "consignments",
+                    "has_more"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The consignments, latest to ship first."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Older wine export consignments",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.view",
+          "schema_status": "documented"
+        }
+      },
       "post": {
         "operationId": "compliant_compliant_wine_add_consignment",
         "parameters": [],

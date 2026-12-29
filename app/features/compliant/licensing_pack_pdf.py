@@ -12,9 +12,13 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, TableStyle
+
+from app.features.compliant.pdf_rows import table_of_text
 
 _INK = colors.HexColor("#123f3a")
+_MARGIN = 12 * mm
+_PAGE_HEIGHT = landscape(A4)[1] - 2 * _MARGIN - 20  # less the cells' padding and the frame's
 
 
 def _styles() -> dict[str, ParagraphStyle]:
@@ -39,7 +43,7 @@ def _table(story: list, headers: list[str], rows: list[list[Any]], widths: list[
         story.append(_p(empty, st["sub"]))
         return
     data = [[_p(h, st["head"]) for h in headers]] + [[_p(c, st["cell"]) for c in row] for row in rows]
-    table = Table(data, colWidths=[w * mm for w in widths], repeatRows=1)
+    table = table_of_text(data, [w * mm for w in widths], _PAGE_HEIGHT)
     table.setStyle(
         TableStyle(
             [
@@ -55,7 +59,7 @@ def _table(story: list, headers: list[str], rows: list[list[Any]], widths: list[
 def build_licensing_pack_pdf(org_name: str, data: dict, training: list[dict], generated_by: str) -> bytes:
     buf = BytesIO()
     doc = SimpleDocTemplate(
-        buf, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm, topMargin=12 * mm, bottomMargin=12 * mm
+        buf, pagesize=landscape(A4), leftMargin=_MARGIN, rightMargin=_MARGIN, topMargin=_MARGIN, bottomMargin=_MARGIN
     )
     st = _styles()
     story: list = [

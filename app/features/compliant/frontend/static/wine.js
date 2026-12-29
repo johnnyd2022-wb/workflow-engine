@@ -207,6 +207,70 @@
         el('div', { className: 'wine-row__chips' }, [chip(row.current ? 'ok' : 'missing', row.current ? 'Current' : 'Used or expired')]),
       ]));
     });
+    var before = card.querySelector('[data-consignments]');
+    if (before) before.remove();
+    // A server from before this list sends records that aren't shipments too, and no total: show nothing, as it did.
+    if (register.consignment_total !== undefined) card.append(consignmentList(register));
+  }
+
+  var KIND_TEXT = { commercial: 'Commercial', small_trade: 'Small trade', trade_sample: 'Trade sample' };
+  var FEW = 5;
+  var STEP = 50; // consignments added each time older ones are asked for
+
+  // Latest to ship first, more each time. The page starts with the first 100, and asks for the ones after those.
+  function consignmentList(register) {
+    var rows = register.consignments;
+    var total = register.consignment_total;
+    var left = total > rows.length; // whether the server has more than these
+    var shown = FEW;
+    var list = el('ul', { className: 'wine-rows' });
+    var count = el('p', { className: 'wine-note', role: 'status' });
+    var more = el('button', { type: 'button', className: 'workspace-button' });
+    var references = {};
+    register.eligibilities.forEach(function (row) { references[row.id] = row.evidence_reference; });
+
+    function draw() {
+      var visible = rows.slice(0, shown);
+      list.replaceChildren();
+      if (!rows.length) list.append(el('li', { className: 'wine-empty-row', text: 'No consignments recorded yet.' }));
+      visible.forEach(function (row) {
+        var d = row.details;
+        list.append(el('li', { className: 'wine-row' }, [
+          el('div', { className: 'wine-row__main' }, [
+            el('strong', { text: [d.consignee || 'Consignee not recorded', d.market].filter(Boolean).join(', ') }),
+            el('span', { className: 'wine-row__summary', text: num(d.litres, 20) + ' L' + (row.lot_name ? ' of ' + row.lot_name : '') }),
+            el('span', { className: 'wine-row__meta', text: ['Shipped ' + fmtDate(row.period_start),
+              row.evidence_reference ? 'Customs entry ' + row.evidence_reference : null,
+              references[d.eligibility_id] ? 'Eligibility ' + references[d.eligibility_id] : null].filter(Boolean).join(' · ') }),
+          ]),
+          el('div', { className: 'wine-row__chips' }, [chip('unknown', KIND_TEXT[d.kind] || 'Consignment')]),
+        ]));
+      });
+      count.hidden = more.hidden = total <= FEW;
+      count.textContent = 'Showing ' + visible.length + ' of ' + total + ' consignments.';
+      more.textContent = visible.length >= total ? 'Show the latest ' + FEW
+        : visible.length + STEP >= total ? 'Show all ' + total + ' consignments' : 'Show older consignments';
+    }
+
+    more.addEventListener('click', async function () {
+      if (shown >= rows.length && !left) { shown = FEW; draw(); return; }
+      more.disabled = true;
+      try {
+        // Whether any are left is the server's answer, never a count: somebody may add an earlier shipment meanwhile.
+        while (left && rows.length < shown + STEP) {
+          var older = await api('/api/compliant/wine/export/consignments?limit=' + STEP + '&before=' + encodeURIComponent(rows[rows.length - 1].id));
+          rows = rows.concat(older.consignments);
+          left = older.has_more;
+          total = left ? Math.max(total, rows.length + 1) : rows.length;
+        }
+        shown += STEP;
+        draw();
+      } catch (e) { count.textContent = e.message; }
+      more.disabled = false;
+    });
+    draw();
+    return el('section', { className: 'wine-consignments', 'data-consignments': '', 'aria-labelledby': 'wine-consignments-title' },
+      [el('h3', { id: 'wine-consignments-title', text: 'Consignments' }), list, count, more]);
   }
 
   function openPlan(root, plan, flags) {

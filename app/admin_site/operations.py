@@ -22,6 +22,7 @@ from app.admin_site.models import AdminOrgDocument, AdminOrgNote
 from app.core.db import SessionLocal
 from app.core.db.models.audit_log import AuditLog
 from app.core.db.models.feature_subscription import FeatureSubscription
+from app.core.db.models.org_role import OrgRole
 from app.core.db.models.organisation import Organisation, OrganisationStatus
 from app.core.db.models.site import Site
 from app.core.db.models.trusted_device import TrustedDevice
@@ -33,17 +34,23 @@ from app.core.db.repositories.feature_subscription_repo import FeatureSubscripti
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.trusted_device_repo import TrustedDeviceRepository
 from app.core.db.repositories.user_repo import EmailConflictError, UserRepository
+from app.core.security.access_policy import ROLE_LABELS
 from app.core.security.auth_service import AuthService
 from app.core.security.org_access import end_org_sessions
 from app.core.security.org_manager import OrgManager
 from app.core.security.people import (
+    CUSTOM_PREFIX,
     PeopleError,
     active_admins,
     issue_invite,
     parse_access_expiry,
+    role_value,
     validate_new_password,
 )
+from app.core.security.role_edits import check_person_edit
 from app.core.security.tenant_scope import tenant_scope, unscoped
+from app.core.utils.seen_edits import ChangedElsewhereError
+from app.core.utils.time import nz_day
 from app.features.passkeys.repositories.passkey_repo import PasskeyRepository
 from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
 from app.observability import get_logger
@@ -752,17 +759,38 @@ def reset_two_factor(db: Session, org_id, user_id, *, actor: str) -> User:
     return user
 
 
-def set_access_expiry(db: Session, org_id, user_id, until, *, actor: str) -> User:
+def role_names(db: Session, org_id: UUID) -> dict[str, str]:
+    """Every role in the organisation, its own ones included, by the value ``role_value`` gives."""
+    names = {role.value: label for role, label in ROLE_LABELS.items()}
+    with unscoped():
+        own = db.query(OrgRole.id, OrgRole.name).filter(OrgRole.org_id == org_id).all()
+    return names | {f"{CUSTOM_PREFIX}{role_id}": name for role_id, name in own}
+
+
+def set_access_expiry(db: Session, org_id, user_id, until, *, actor: str, page: dict | None = None) -> User:
     """Give someone's access an end date, or extend it: ``until`` is a date (YYYY-MM-DD, to
-    the end of that day in New Zealand). Empty removes the limit, which an auditor cannot have."""
+    the end of that day in New Zealand). Empty removes the limit, which an auditor cannot have.
+
+    ``page`` is given for a change made on the site: its ``seen`` holds the role and end date the page showed, so it
+    can't undo what somebody else set meanwhile (``role_edits.py``). The command line has no page to be out of date."""
     org = get_organisation(db, org_id)
     with unscoped():
         user = _user_in_org(db, org, user_id=user_id)
+        # The organisation's own admins hold this row too when they change either.
+        db.refresh(user, ["role", "custom_role_id", "access_expires_at"], with_for_update={"key_share": True})
+        before = user.access_expires_at
+        shown = ((page or {}).get("seen") or {}).get("access_expires_at")
+        if shown and until == nz_day(datetime.fromisoformat(shown)):
+            # The page shows only the day. Saving it untouched would move an earlier cutoff to the end of that day.
+            db.commit()
+            return user
         try:
             expires = parse_access_expiry(until, user.role)
-        except PeopleError as exc:
+            if page is not None:
+                now = {"role": role_value(user), "access_expires_at": before}
+                check_person_edit(now, {**page, "access_expires_at": until}, role_names(db, org.id), expires=expires)
+        except (PeopleError, ChangedElsewhereError) as exc:
             raise AdminOperationError(str(exc)) from None
-        before = user.access_expires_at
         user.access_expires_at = expires
         db.commit()
     _audit(

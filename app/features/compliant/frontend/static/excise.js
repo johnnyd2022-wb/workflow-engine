@@ -9,6 +9,7 @@
   var SETTINGS = '/compliant/nz-alcohol/customs/settings';
   var TRANSFERS = '/compliant/nz-alcohol/customs/transfers';
   var MATCHING = '/crm/matching';
+  var PREMISES = '/compliant/nz-alcohol/premises';
   var WINDOW = 3; // periods shown before "Earlier": the current one and the two before it
 
   // The SPA shell can swap page content in with HTMX, replacing this section after the
@@ -261,6 +262,35 @@
     return box;
   }
 
+  // Sales no licence covered the stock for that day: on no entry at all, so the duty would go unpaid unnoticed
+  // (EXCISE-SALE-BEFORE-LICENCE). A warning, not a block: only a person can say which licence answers for them.
+  function noEntryWhat(rows) {
+    return U.plural(rows.length, rows.every(function (r) { return r.kind === 'sale'; }) ? 'sale' : 'removal');
+  }
+
+  function noEntryDuty(rows) {
+    var known = rows.filter(function (r) { return r.duty != null; });
+    if (!known.length) return 'The duty can’t be worked out yet.';
+    return money(known.reduce(function (n, r) { return n + Number(r.duty); }, 0)) + ' duty isn’t in these totals' + (known.length < rows.length ? ', and some can’t be worked out yet.' : '.');
+  }
+
+  function noEntryPiece(d) {
+    var rows = d.on_no_entry || [];
+    if (!rows.length) return null;
+    var one = rows.length === 1;
+    var box = el('div', { className: 'customs-attention customs-attention--duty', role: 'note', 'data-excise-no-entry': '' });
+    box.append(el('strong', { text: noEntryWhat(rows) + (one ? ' is' : ' are') + ' on no excise entry' }),
+      el('p', { text: 'No CCA licence covered the stock on the day it left. ' + noEntryDuty(rows) + ((d.ccas || []).length > 1 ? ' Every licence’s entry shows this, because biz-e can’t tell which one it belongs to.' : '') }));
+    var ul = el('ul');
+    rows.forEach(function (r) {
+      ul.append(el('li', { text: U.displayReference(r.reference) + ' on ' + fmtDate(r.date) + ' · ' + r.product + ' · ' + U.amount(r.quantity, r.unit) + (r.site ? ' · ' + r.site : '') + ' · ' + (r.duty != null ? money(r.duty) + ' duty' : r.reason) }));
+    });
+    box.append(ul,
+      el('p', { text: 'If a licence did cover ' + (one ? 'it' : 'them') + ', add that licence or its area with the right dates, and the duty then goes on an entry by itself. (Dates already on the register can’t be changed in biz-e yet.) If the duty was paid another way, there is nothing to do. Otherwise, ask Customs how to pay it before you lodge.' }),
+      el('a', { href: PREMISES, text: 'Open licences and areas' }));
+    return box;
+  }
+
   function creditedLodgeText(waiting) {
     var gone = waiting.filter(function (w) { return w.went_out != null; }).length;
     var asked = waiting.length - gone;
@@ -359,6 +389,10 @@
       if (d.open) return el('p', { className: 'customs-empty', text: 'Nothing has left the licensed area yet this period.' });
       // Late removals are listed below, so this isn't a nil return.
       if ((d.adjustments || []).length) return el('p', { className: 'customs-empty', text: 'Nothing was removed this period.' });
+      // Something did leave, on no licence's entry (noEntryPiece): not the time to suggest a nil return.
+      if ((d.on_no_entry || []).some(function (r) { return r.date >= d.period_start; })) {
+        return el('p', { className: 'customs-empty', text: 'Nothing is on this entry. Stock did leave this period: settle the warning above before you lodge a nil return.' });
+      }
       if ((d.to_check || []).length) return el('p', { className: 'customs-empty', text: 'Nothing else was removed this period. Check the ' + (d.to_check.length === 1 ? 'sale' : 'sales') + ' below before you lodge: if duty is owed, this isn’t a nil return.' });
       return el('div', { className: 'customs-empty customs-empty--nil' }, [
         el('strong', { text: 'Nothing was removed this period.' }),
@@ -741,6 +775,9 @@
         el('a', { href: MATCHING, text: 'Open Batch matching' }),
       ]));
     }
+    if ((d.on_no_entry || []).length) {
+      form.append(el('p', { className: 'customs-lodge__warning', 'data-excise-no-entry-lodge': '', text: noEntryWhat(d.on_no_entry) + (d.on_no_entry.length === 1 ? ' isn’t' : ' aren’t') + ' on this entry or any other. ' + noEntryDuty(d.on_no_entry) + ' See the warning at the top.' }));
+    }
     form.append(ref, on, btn);
     form.addEventListener('submit', async function (e) {
       e.preventDefault(); fail(''); btn.disabled = true;
@@ -758,7 +795,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), toCheckPiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), weakPiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), noEntryPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), toCheckPiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), weakPiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------
@@ -794,14 +831,18 @@
       el('p', { text: 'No entry left to lodge can show ' + (one ? 'it' : 'them') + '. If duty is owed, sort it out with Customs directly.' }));
     var ul = el('ul');
     rows.forEach(function (a) {
-      var li = el('li', {}, [el('span', { text: lateLine(a) + (a.licence ? ' · ' + a.licence : '') + (a.still === 'to_check'
+      var li = el('li', {}, [el('span', { text: lateLine(a) + (a.licence ? ' · ' + a.licence : '') + (a.still === 'no_licence'
+        ? (a.duty == null && a.reason ? ' · ' + a.reason : '') + '. No CCA licence covered it that day: add the licence or area that did, or correct its dates.'
+        : a.still === 'to_check'
         ? '. It may already be on your ' + a.belongs_to_label + ' entry under an older invoice number: look for it there.'
         : '. It belongs to ' + a.belongs_to_label + ', and its duty is still owed.') })]);
-      var check = a.still === 'to_check';
-      var ask = el('button', { type: 'button', className: 'customs-link-button', text: check ? 'I’ve checked' : 'Paid another way',
-        'aria-label': (check ? 'I’ve checked ' : 'Paid another way: ') + U.displayReference(a.reference) + ', ' + a.product });
-      ask.addEventListener('click', function () { (check ? askChecked : askLeaveOut)(null, a); });
-      li.append(' ', ask);
+      if (a.still !== 'no_licence') {
+        var check = a.still === 'to_check';
+        var ask = el('button', { type: 'button', className: 'customs-link-button', text: check ? 'I’ve checked' : 'Paid another way',
+          'aria-label': (check ? 'I’ve checked ' : 'Paid another way: ') + U.displayReference(a.reference) + ', ' + a.product });
+        ask.addEventListener('click', function () { (check ? askChecked : askLeaveOut)(null, a); });
+        li.append(' ', ask);
+      }
       ul.append(li);
     });
     box.append(ul);
