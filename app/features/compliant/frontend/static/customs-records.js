@@ -54,9 +54,10 @@
       if (control.state === 'attention') return { key: 'bad', text: 'Needs attention' };
       return { key: 'warn', text: 'Needs evidence' };
     }
-    // How many records a check has, and its newest.
+    // How many records a check has, and its newest. Null when the server didn't say, which isn't the same as none.
     function kept(id) {
-      return (state.answer.checks || []).find(function (c) { return c.control_id === id; }) || { count: 0, latest: null };
+      if (state.answer.incomplete) return null;
+      return state.answer.checks.find(function (c) { return c.control_id === id; }) || { count: 0, latest: null };
     }
     function periodText(r) {
       if (!r.period_start) return '';
@@ -224,13 +225,14 @@
       ]);
       var auto = AUTOMATIC[control.control_id];
       if (auto) about.append(el('p', { className: 'customs-note' }, [document.createTextNode(auto[0] + ' '), el('a', { href: auto[1], text: auto[2] + ' →' })]));
-      var latest = mine.latest;
       var evidence = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'Evidence we have' })]);
       var facts = el('dl', { className: 'customs-rec-facts' });
       function fact(k, v) { facts.append(el('dt', { text: k }), el('dd', { text: v })); }
       fact('Status', st.text + (control.reason ? ' · ' + control.reason : ''));
-      if (!state.answer.incomplete) fact('Latest', latest ? latest.title + ' · ' + added(latest) : 'Nothing recorded yet');
-      if (!state.answer.incomplete) fact('Records', U.plural(mine.count, 'record'));
+      if (mine) {
+        fact('Latest', mine.latest ? mine.latest.title + ' · ' + added(mine.latest) : 'Nothing recorded yet');
+        fact('Records', U.plural(mine.count, 'record'));
+      }
       evidence.append(facts);
       var record = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'Record evidence' }), evidenceForm(control, onSaved)]);
       var history = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'History' })]);
@@ -274,13 +276,14 @@
     }
 
     // A server from before checks loaded one at a time (a deploy being rolled back) ignores what was asked for and sends
-    // the newest records of every check. Those must never be listed, or offered to close, under this one.
+    // the newest records of every check. Those must never be listed, or offered to close, under this one. Nor does it
+    // send all that this page reads, so what's missing is left out rather than shown as none.
     var OTHER_SERVER = 'biz-e is being updated, so some records may be missing here. Reload the page in a minute.';
     function onlyFor(id, answer) {
-      function mine(r) { return r.control_id === id; }
+      function mine(r) { return !id || r.control_id === id; }
       var records = answer.records || [];
-      var ok = typeof answer.has_more === 'boolean' && records.every(mine);
-      if (ok) return answer;
+      if (Array.isArray(answer.records) && Array.isArray(answer.outstanding) && Array.isArray(answer.checks)
+        && typeof answer.has_more === 'boolean' && typeof answer.total_count === 'number' && records.every(mine)) return answer;
       return Object.assign({}, answer, { records: records.filter(mine), outstanding: [], has_more: false, incomplete: true });
     }
 
@@ -293,7 +296,7 @@
       var fw = (overview.frameworks || []).find(function (f) { return f.slug === FRAMEWORK; }) || { controls: [] };
       state.controls = fw.controls || [];
       var answer = await api('GET', recordsUrl(id, id ? PAGE : 1)); // the list only needs each check's count and newest
-      state.answer = id ? onlyFor(id, answer) : answer;
+      state.answer = onlyFor(id, answer);
     }
 
     // --- the check's own page ----------------------------------------------------------------
@@ -319,11 +322,11 @@
 
     function checkRow(control) {
       var mine = kept(control.control_id);
-      var latest = mine.latest;
-      var line = latest ? 'Latest: ' + latest.title + ' · ' + added(latest) : (control.reason || 'Nothing recorded yet');
+      var latest = mine && mine.latest;
+      var line = !mine ? (control.reason || '') : latest ? 'Latest: ' + latest.title + ' · ' + added(latest) : (control.reason || 'Nothing recorded yet');
       return el('a', { className: 'customs-rec-check', href: BASE + '/' + encodeURIComponent(control.control_id), 'data-control-id': control.control_id }, [
         el('span', { className: 'customs-rec-check__main' }, [el('strong', { text: name(control.control_id) }), el('span', { text: line })]),
-        el('span', { className: 'customs-rec-check__count', text: AUTOMATIC[control.control_id] && !mine.count ? 'Automatic' : U.plural(mine.count, 'record') }),
+        el('span', { className: 'customs-rec-check__count', text: !mine ? '' : AUTOMATIC[control.control_id] && !mine.count ? 'Automatic' : U.plural(mine.count, 'record') }),
         tag(status(control)),
       ]);
     }
@@ -337,8 +340,10 @@
       }
       var current = state.controls.filter(function (c) { return c.state === 'compliant'; }).length;
       summaryEl.removeAttribute('data-loading');
-      summaryEl.textContent = current + ' of ' + state.controls.length + ' checks have current proof · ' + U.plural(state.answer.total_count, 'record') + ' kept';
+      summaryEl.textContent = current + ' of ' + state.controls.length + ' checks have current proof'
+        + (state.answer.incomplete ? '' : ' · ' + U.plural(state.answer.total_count, 'record') + ' kept');
       checksEl.replaceChildren.apply(checksEl, state.controls.map(checkRow));
+      if (state.answer.incomplete) fail(OTHER_SERVER);
     }
 
     load().then(render).catch(function (err) { fail(err.message); }).finally(function () { page.setAttribute('aria-busy', 'false'); });
