@@ -1127,7 +1127,8 @@ def leave_out_late_sale():
     """Leave one late sale out of an entry not yet lodged, because its duty was paid another way (say why).
 
     Its units count as declared from then on. Undo it with the matching DELETE. It also answers a sale in the entry's
-    `to_check`: an earlier entry has it already, or with `owed` it doesn't and its duty is charged."""
+    `to_check`: an earlier entry has it already, or with `owed` it doesn't and its duty is charged. Without
+    `period_start` it is about a sale in the position's `on_no_entry`, and `draft` is null."""
     from app.features.compliant.modules.nz_alcohol import late_removals
 
     excise, cfg = _excise_cfg()
@@ -1158,6 +1159,8 @@ def leave_out_late_sale():
         db_session.rollback()
         return jsonify({"error": str(exc)}), 400
     log_action("create", "excise_left_out_removal", row_id, details)
+    if data.period_start is None:
+        return jsonify({"draft": None}), 201
     current = excise.draft(db_session, _org_id(), data.period_start, cfg["frequency"], licence_id=data.cca)
     return jsonify({"draft": _as_shown(current)}), 201
 
@@ -1224,6 +1227,7 @@ def list_excise_rates():
         .order_by(ExciseRate.tariff_item.asc(), ExciseRate.effective_from.desc())
         .all()
     )
+    kept = product_setup_history.changes(db_session, _org_id()) if rows else {}
     return jsonify(
         {
             "rates": [
@@ -1234,6 +1238,9 @@ def list_excise_rates():
                     "rate_per_lal": f"{Decimal(str(r.rate_per_lal)).normalize():f}",
                     "basis": excise_tariff.basis_for_item(r.tariff_item),
                     "effective_from": r.effective_from.isoformat(),
+                    "added_at": r.created_at.isoformat(),
+                    # Null for one added before this was recorded (WB EXCISE-RATE-NO-WHO).
+                    "added_by": next((change["by"] for change in kept.get(r.id, [])), None),
                 }
                 for r in rows
             ]
@@ -1250,16 +1257,18 @@ def add_excise_rate():
         data = read_json(ExciseRateInput)
     except InvalidInputError as exc:
         return exc.response()
-    db_session.add(
-        ExciseRate(
-            org_id=_org_id(),
-            tariff_item=excise_tariff.item_code(data.tariff_item),
-            rate_per_lal=data.rate_per_lal,
-            effective_from=data.effective_from,
-            description=data.description or None,
-        )
+    rate = ExciseRate(
+        org_id=_org_id(),
+        tariff_item=excise_tariff.item_code(data.tariff_item),
+        rate_per_lal=data.rate_per_lal,
+        effective_from=data.effective_from,
+        description=data.description or None,
     )
+    db_session.add(rate)
     try:
+        db_session.flush()
+        added = {"rate": {"before": "", "after": str(data.rate_per_lal)}}
+        product_setup_history.record(db_session, rate.org_id, rate.id, added)
         db_session.commit()
     except IntegrityError:
         db_session.rollback()

@@ -1509,7 +1509,7 @@ def _in_force(licence, start: date, end: date) -> bool:
 
 @dataclass
 class _Unsettled:
-    """What earlier periods leave for one entry. Anything ``open`` keeps an entry there for it, whoever's it is."""
+    """What earlier periods leave for one entry."""
 
     owed: list[dict]
     credits: list[dict]
@@ -1517,14 +1517,10 @@ class _Unsettled:
     duty_paid: list[dict]
     to_check: list[dict]
 
-    @property
-    def open(self) -> bool:
-        return bool(self.owed or self.to_check)
-
 
 def unsettled(session: Session, org_id: UUID, start: date, licence_id: UUID | None, paid) -> _Unsettled:
     """What is still to charge or to check on the entry from ``start``: the one place that says so. A draft shows it,
-    and whether an ended licence still has an entry at all depends on it (``_closing_period``)."""
+    and what no draft can show is listed by ``not_on_an_entry``."""
     late = _late_adjustments(session, org_id, start, licence_id, paid)
     return _Unsettled(*late, _to_check(paid, licence_id, start))
 
@@ -1534,16 +1530,55 @@ def _is_nil(entry: dict) -> bool:
     return not any(entry[part] for part in ("lines", "adjustments", "problems", "to_check"))
 
 
+def not_on_an_entry(session: Session, org_id: UUID, frequency: str, today: date, paid) -> list[dict]:
+    """Everything still to charge or to check, for the whole business, less what the entries people can open show. So
+    nothing is known here and seen nowhere, whichever entries a licence happens to have. An entry shows what belongs
+    to a period before its own (``unsettled``): what no entry still to lodge comes after is left."""
+    waiting, licences = [], paid.licences or [None]
+    for licence_id in licences:
+        late = unsettled(session, org_id, date.max, licence_id, paid)
+        waiting += [(licence_id, row, "to_charge") for row in late.owed]
+        waiting += [(licence_id, row, "to_check") for row in late.to_check]
+    if not waiting:
+        return []
+    last: dict[UUID | None, date] = {}
+    oldest = date.fromisoformat(min(row["belongs_to"] for _licence, row, _still in waiting))
+    window, closing = period_for(today, frequency)[0], closing_periods(session, org_id, frequency, paid)
+    to_lodge = [(start, licence) for start, _end, licence in closing if start <= today]
+    while True:
+        for start, _end, licence_id, entry in entry_periods(session, org_id, window, frequency, paid):
+            # With no licence registered there is only a draft that says to: it shows nothing.
+            if entry is None and start <= today and licence_id in paid.licences:
+                to_lodge.append((start, licence_id))
+        if window <= oldest:
+            break
+        window = previous_period(window, frequency)[0]
+    for start, licence_id in to_lodge:
+        last[licence_id] = max(start, last.get(licence_id, start))
+    numbers = {licence.id: licence.number for licence in paid.register}
+    left = [
+        {
+            **row,
+            "still": still,
+            "licence": numbers.get(licence_id),
+            "licence_id": str(licence_id) if licence_id else None,
+        }
+        for licence_id, row, still in waiting
+        if licence_id not in last or row["belongs_to"] >= last[licence_id].isoformat()
+    ]
+    return sorted(left, key=lambda row: (row["date"], row["reference"], row["record"] or ""))
+
+
 def _closing_period(session: Session, org_id: UUID, licence, frequency: str, paid) -> tuple[date, date] | None:
     """Where an ended licence settles sales recorded after its last entry was lodged: the period straight after that
-    entry, whether that is an ordinary unfiled entry or an extra one after expiry. None when there is nothing to charge
-    or to check."""
+    entry, whether that is an ordinary unfiled entry or an extra one after expiry. None when nothing is owed: what is
+    only to check needs no entry of its own (``not_on_an_entry``)."""
     lodged = _lodged_for(paid, licence.id)
     if licence.valid_until is None or not lodged:
         return None
     start = max(entry.period_end for entry in lodged) + timedelta(days=1)
     # This can be an ordinary unfiled entry. Keep it reachable just like an extra closing entry.
-    if not unsettled(session, org_id, start, licence.id, paid).open:
+    if not unsettled(session, org_id, start, licence.id, paid).owed:
         return None
     return entry_period(start, frequency, lodged)[:2]
 
@@ -2462,7 +2497,7 @@ def lodge(
         period_end=date.fromisoformat(current["period_end"]),
         lodged_on=lodged_on,
         entry_reference=(entry_reference or "").strip()[:100] or None,
-        nil_return=not current["lines"] and not current["adjustments"],
+        nil_return=_is_nil(current),
         snapshot=snapshot,
         lodged_by_user_id=user_id,
     )
@@ -2733,6 +2768,7 @@ def position(session: Session, org_id: UUID, profile, today: date | None = None)
         },
         "unlodged_periods": unlodged,
         "overdue_periods": overdue,
+        "on_no_entry": not_on_an_entry(session, org_id, frequency, today, paid),
         "year": {
             "from": year_ago.isoformat(),
             "duty": _money(year_duty),
@@ -2804,8 +2840,22 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         draft(session, org_id, start, frequency, today=today, licence_id=licence, paid=paid)
         for start, _end, licence in sorted(closing) + periods
     ]
+    nowhere = not_on_an_entry(session, org_id, frequency, today, paid)
+    count = f"{len(nowhere)} sale{' is' if len(nowhere) == 1 else 's are'} on no excise entry"
+    also = f" {count}: the Customs page says what to do." if nowhere else ""
     if not waiting:
-        return None
+        if not nowhere:
+            return None
+        return {
+            "id": "excise-on-no-entry",
+            "title": count,
+            "description": "Duty may still be owed on "
+            f"{'it' if len(nowhere) == 1 else 'them'}. The Customs page says what to do.",
+            "due_date": today.isoformat(),
+            "href": "/compliant/nz-alcohol/customs",
+            "action_label": "See what to check",
+            "overdue": False,
+        }
     current = waiting[0]
     due = date.fromisoformat(current["due"])
     cca = current.get("cca")
@@ -2815,7 +2865,7 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         return {
             "id": f"excise-lodgement-{current['period_start']}",
             "title": f"Excise for {current['label']}: register your CCA licences",
-            "description": "With several sites each CCA licence lodges its own entry. Register the licences first.",
+            "description": f"With several sites each CCA licence lodges its own entry. Register the licences first.{also}",
             "due_date": due.isoformat(),
             "href": "/compliant/nz-alcohol/premises",
             "action_label": "Register CCA licences",
@@ -2835,6 +2885,7 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         if len(waiting) > 1
         else ""
     )
+    more += also
     if doubtful := len(current["to_check"]):
         more = f" Check {doubtful} sale{'' if doubtful == 1 else 's'} an earlier entry may already have.{more}"
     unanswered = sum(w["went_out"] is None for w in current["credited_waiting"])

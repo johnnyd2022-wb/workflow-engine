@@ -60,6 +60,14 @@ operations:
           frequency: {type: string}
           unlodged_periods: {type: integer}
           overdue_periods: {type: integer}
+          on_no_entry:
+            type: array
+            description: >-
+              Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no
+              entry left to lodge can show, for example because the CCA licence they left has ended. In no total.
+              `licence` is that licence's number and `belongs_to_label` the period each belongs to.
+              `licence_id` is its id.
+            items: {type: object, additionalProperties: true}
           remissions: {type: array, items: {type: object, additionalProperties: true}}
           year:
             type: object
@@ -120,7 +128,8 @@ operations:
       app_page: /compliant/nz-alcohol/customs
       kind: calculation
       mcp: true
-      outside_text: []
+      outside_text:
+        - {path: "on_no_entry[].reference", origin: xero}
       concepts: [compliance.excise_position, compliance.excise_periods]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_period, stocktake_get_stocktake_reconciliation]
   compliant_compliant_api_list_excise_periods:
@@ -479,13 +488,13 @@ operations:
     errors: [400, 409]
     response:
       status: 201
-      description: The entry without that sale, as `compliant_compliant_api_get_excise_period` returns it.
+      description: The entry without that sale, as `compliant_compliant_api_get_excise_period` returns it; null without `period_start`.
       schema:
         type: object
         additionalProperties: false
         required: [draft]
         properties:
-          draft: {type: object, additionalProperties: true}
+          draft: {type: [object, "null"], additionalProperties: true}
       example:
         draft: {label: November 2026, status: draft, total_duty: "0", adjustments: [], left_out: [{reference: INV-1019, quantity: "2", duty: "39.49", reason: Amended October with Customs}]}
   compliant_compliant_api_answer_excise_credit:

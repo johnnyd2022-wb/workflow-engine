@@ -6,7 +6,8 @@ the other. It isn't an ``entity_events`` row, because those feed Home and the ac
 from before this existed shows every kind of event it doesn't know to people who can't open the Customs pages.
 
 Whoever writes a setup records it, holding the setup's row: ``values`` before the change and ``record_change`` after,
-or ``record`` for the "Not alcohol" mark, which has its own table. ``tests/test_excise_setup_history.py`` fails if a
+or ``record`` for the "Not alcohol" mark and an org's own duty rate, which have their own tables. A rate can only be
+added, and is kept under its own id. ``tests/test_excise_setup_history.py`` fails if a
 function in ``app`` or ``bize_mcp`` writes one and doesn't.
 
 Changes from before this existed can't be recovered. A lodged entry keeps its own figures and is never read here.
@@ -65,7 +66,8 @@ def record_change(session: Session | scoped_session, profile: AlcoholProductProf
 def record(
     session: Session | scoped_session, org_id: UUID, key: UUID, diff: dict[str, dict], user_id: UUID | None = None
 ) -> None:
-    """Write one change. ``key`` is the product: its output's id, or its setup's own id until it is linked."""
+    """Write one change. ``key`` is the product: its output's id, or its setup's own id until it is linked.
+    For a duty rate it is the rate's id."""
     if user_id is None and has_request_context():
         user_id = getattr(g.get("current_user"), "id", None)
     session.add(

@@ -158,7 +158,8 @@
 
   // --- the pieces the entry is built from ----------------------------------------------
 
-  function isNil(d) { return !(d.lines || []).length && !(d.adjustments || []).length; }
+  // Not while a sale is to check: if its duty is owed, what is lodged is no nil return.
+  function isNil(d) { return !(d.lines || []).length && !(d.adjustments || []).length && !(d.to_check || []).length; }
 
   function headPiece(d) {
     var st = d.status === 'lodged' ? periodStatus({ status: 'lodged', lodged_on: d.lodged_on, nil_return: d.nil_return }) : periodStatus({ open: d.open, due: d.due, status: d.status, period_end: d.period_end });
@@ -358,6 +359,7 @@
       if (d.open) return el('p', { className: 'customs-empty', text: 'Nothing has left the licensed area yet this period.' });
       // Late removals are listed below, so this isn't a nil return.
       if ((d.adjustments || []).length) return el('p', { className: 'customs-empty', text: 'Nothing was removed this period.' });
+      if ((d.to_check || []).length) return el('p', { className: 'customs-empty', text: 'Nothing else was removed this period. Check the ' + (d.to_check.length === 1 ? 'sale' : 'sales') + ' below before you lodge: if duty is owed, this isn’t a nil return.' });
       return el('div', { className: 'customs-empty customs-empty--nil' }, [
         el('strong', { text: 'Nothing was removed this period.' }),
         el('span', { text: ' Customs still needs a nil return: lodge 0.000 against your usual excise item, then record it here.' }),
@@ -434,7 +436,8 @@
   }
 
   async function refresh(d) {
-    await loadPeriods(); await loadDraft(d.period_start); loadPosition();
+    // Answered on the summary, the entry being looked at may show the sale now.
+    await loadPeriods(); await loadDraft(d ? d.period_start : state.period); loadPosition();
   }
 
   function listedOnlyPiece(d) {
@@ -472,13 +475,13 @@
   function askLeaveOut(d, a) {
     var warning = el('p', { className: 'customs-sheet__warning', role: 'alert', hidden: '' });
     var reason = el('textarea', { id: 'late-reason', rows: '2', maxlength: '500', required: '', placeholder: 'For example: amended the entry with Customs on 3 December' });
-    var yes = el('button', { type: 'submit', className: 'workspace-button workspace-button--primary', text: 'Leave it out' });
+    var yes = el('button', { type: 'submit', className: 'workspace-button workspace-button--primary', text: d ? 'Leave it out' : 'Yes, it was paid' });
     var no = el('button', { type: 'button', className: 'workspace-button', text: 'Cancel' });
     var form = el('form', {}, [
-      el('h2', { id: 'late-sheet-title', text: 'Leave ' + U.displayReference(a.reference) + ' out of this entry?' }),
+      el('h2', { id: 'late-sheet-title', text: d ? 'Leave ' + U.displayReference(a.reference) + ' out of this entry?' : 'Was the duty on ' + U.displayReference(a.reference) + ' paid another way?' }),
       el('p', { text: lateLine(a) }),
-      el('p', { text: 'Do this only if its duty has been paid another way, such as by amending the ' + a.belongs_to_label + ' entry. biz-e then treats it as declared. You can put it back.' }),
-      el('p', {}, [document.createTextNode('If the sale itself is wrong, correct the invoice, or its batch in '), el('a', { href: MATCHING, text: 'Batch matching' }), document.createTextNode('. This entry follows.')]),
+      el('p', { text: 'Do this only if its duty has been paid another way, such as by amending the ' + a.belongs_to_label + ' entry. biz-e then treats it as declared' + (d ? '. You can put it back.' : ' and stops listing it.') }),
+      el('p', {}, [document.createTextNode('If the sale itself is wrong, correct the invoice, or its batch in '), el('a', { href: MATCHING, text: 'Batch matching' }), document.createTextNode(d ? '. This entry follows.' : '. This list follows.')]),
       el('label', { className: 'customs-sheet__field', for: 'late-reason' }, [document.createTextNode('Why?'), reason]),
       warning,
       el('div', { className: 'customs-sheet__actions' }, [no, yes]),
@@ -489,8 +492,8 @@
     form.addEventListener('submit', async function (e) {
       e.preventDefault(); warning.hidden = true; yes.disabled = true;
       try {
-        var body = { period_start: d.period_start, record: a.record, belongs_to: a.belongs_to, quantity: a.quantity, reason: reason.value };
-        if (d.cca) body.cca = d.cca.id;
+        var body = { period_start: d ? d.period_start : null, record: a.record, belongs_to: a.belongs_to, quantity: a.quantity, reason: reason.value };
+        if (d && d.cca) body.cca = d.cca.id;
         await api('POST', '/api/compliant/nz-alcohol/excise/left-out', body);
       } catch (err) { warning.textContent = err.message; warning.hidden = false; yes.disabled = false; return; }
       sheet.close();
@@ -562,16 +565,16 @@
       el('h2', { id: 'check-sheet-title', text: 'Is ' + name + ' on your ' + a.belongs_to_label + ' entry?' }),
       el('p', { text: lateLine(a) }),
       el('p', { text: 'It may be there under another number. Look for the same product and quantity.' }),
-      el('p', { text: 'If it’s there, nothing more is owed. If not, its duty goes on the entry for its date, or your next one if that is lodged.' }),
+      el('p', { text: 'If it’s there, nothing more is owed. If not, its duty ' + (d ? 'goes on the entry for its date, or your next one if that is lodged.' : 'is still owed. If no entry is left for it to go on, it stays listed here as owed.') }),
       warning,
       el('div', { className: 'customs-sheet__actions' }, [no, owed, there]),
     ]);
     async function answer(isOwed) {
       warning.hidden = true; there.disabled = owed.disabled = true;
       try {
-        var body = { period_start: d.period_start, record: a.record, belongs_to: a.belongs_to, quantity: a.quantity, owed: isOwed,
+        var body = { period_start: d ? d.period_start : null, record: a.record, belongs_to: a.belongs_to, quantity: a.quantity, owed: isOwed,
           reason: (isOwed ? 'Not on the ' : 'Already on the ') + a.belongs_to_label + ' entry' };
-        if (d.cca) body.cca = d.cca.id;
+        if (d && d.cca) body.cca = d.cca.id;
         await api('POST', '/api/compliant/nz-alcohol/excise/left-out', body);
       } catch (err) { warning.textContent = err.message; warning.hidden = false; there.disabled = owed.disabled = false; return; }
       sheet.close();
@@ -778,6 +781,31 @@
     if ((setup.incomplete || []).length) facts.append(U.fact('Setup', U.plural(setup.incomplete.length, 'product') + ' to finish', setup.incomplete.slice(0, 2).join(', '), 'warn'));
 
     positionEl.append(facts);
+    var nowhere = nowherePiece(p.on_no_entry || []);
+    if (nowhere) positionEl.append(nowhere);
+  }
+
+  // What is still to charge or to check that no entry can show, such as when its licence has ended.
+  function nowherePiece(rows) {
+    if (!rows.length) return null;
+    var one = rows.length === 1;
+    var box = el('div', { className: 'customs-attention customs-nowhere', role: 'note', 'data-excise-nowhere': '' });
+    box.append(el('strong', { text: U.plural(rows.length, 'sale') + (one ? ' is' : ' are') + ' on no excise entry' }),
+      el('p', { text: 'No entry left to lodge can show ' + (one ? 'it' : 'them') + '. If duty is owed, sort it out with Customs directly.' }));
+    var ul = el('ul');
+    rows.forEach(function (a) {
+      var li = el('li', {}, [el('span', { text: lateLine(a) + (a.licence ? ' · ' + a.licence : '') + (a.still === 'to_check'
+        ? '. It may already be on your ' + a.belongs_to_label + ' entry under an older invoice number: look for it there.'
+        : '. It belongs to ' + a.belongs_to_label + ', and its duty is still owed.') })]);
+      var check = a.still === 'to_check';
+      var ask = el('button', { type: 'button', className: 'customs-link-button', text: check ? 'I’ve checked' : 'Paid another way',
+        'aria-label': (check ? 'I’ve checked ' : 'Paid another way: ') + U.displayReference(a.reference) + ', ' + a.product });
+      ask.addEventListener('click', function () { (check ? askChecked : askLeaveOut)(null, a); });
+      li.append(' ', ask);
+      ul.append(li);
+    });
+    box.append(ul);
+    return box;
   }
 
   async function loadPosition() {

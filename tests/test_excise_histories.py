@@ -262,6 +262,9 @@ class History:
             for row, what in rows:
                 carried[(licence if self.several else None, what, row["record"], row["belongs_to"])] = row, what
         found += carried.values()
+        # And what the summary lists because no entry can show it.
+        left = excise.not_on_an_entry(self.db, self.org_id, "monthly", date(2026, 12, 1), paid)
+        found += [(row, "to check" if row["still"] == "to_check" else "late") for row in left]
         # After an answer, some of a sale's units can be charged for while the rest are asked about, but never more than
         # it has, and never on the same kind of row twice.
         rows = [(row["record"], what == "to check") for row, what in found if what != "credit"]

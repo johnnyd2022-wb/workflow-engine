@@ -9,7 +9,8 @@ import pytest
 
 from app.core.db.models.audit_log import AuditLog
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
-from app.features.compliant.modules.nz_alcohol import late_removals
+from app.features.compliant.modules.nz_alcohol import excise, late_removals
+from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- shared fixture
 from tests.test_excise import world  # noqa: F401 -- shared fixture
@@ -202,6 +203,56 @@ def test_a_licence_answers_for_an_entry_lodged_as_one_site(switch, owed):
     _answer(switch.db, switch.org_id, AUG, row, owed, TODAY, licence_id=one.id)
     drafts = [switch.draft(month, one) for month in (AUG, SEP)]
     assert [(charged(d), d["to_check"]) for d in drafts] == [(6 if owed else 0, []), (0, [])]
+
+
+@pytest.fixture
+def ended(switch):
+    """The licence ended with July, which was lodged as one site: INV-901 has no entry to be asked about on."""
+    sale = switch.sell(6, JUL, number="INV-900")
+    make_old(switch.lodge(JUL), BATCH)
+    sale.invoice_number, sale.date = "INV-901", date(2026, 7, 20)
+    switch.db.commit()
+    switch.several()
+    switch.licence("CCA-1", switch.main, until="2026-07-31")
+    return switch
+
+
+def _left(books, today=TODAY):
+    paid = DutyPaid(books.db, books.org_id)
+    return excise.not_on_an_entry(books.db, books.org_id, "monthly", today, paid)
+
+
+@ANSWERS
+def test_a_sale_no_entry_can_show_is_answered_on_the_summary(ended, owed):
+    (row,) = _left(ended)
+    assert (row["reference"], row["still"], row["licence"]) == ("INV-901", "to_check", "CCA-1")
+    kept = _answer(ended.db, ended.org_id, None, row, owed, TODAY)
+    assert str(kept.licence_id) == row["licence_id"] and "still" not in kept.removal
+    assert _left(ended) == []
+    if owed:  # which gives the licence one more entry, for it to go on
+        assert charged(ended.draft(AUG, DutyPaid(ended.db, ended.org_id).register[0])) == 6
+
+
+def test_a_late_sale_with_no_licence_registered_is_said_to_be_paid(switch):
+    """Several sites on, no licence yet: there is no entry for a sale July was lodged without."""
+    switch.lodge(JUL)
+    switch.sell(6, JUL, number="INV-LATE")
+    switch.several()
+    (row,) = _left(switch)
+    assert (row["reference"], row["still"], row["licence_id"]) == ("INV-LATE", "to_charge", None)
+    _answer(switch.db, switch.org_id, None, row, None, TODAY)
+    assert _left(switch) == []
+
+
+def test_the_summary_saves_an_answer(ended, world):
+    (row,) = _left(ended, date.today())
+    body = {"reason": "Already on the July 2026 entry", "owed": False}
+    body |= {key: row[key] for key in ("record", "belongs_to", "quantity")}
+    answer = world["client"].post(URL, json=body)
+    assert (answer.status_code, answer.get_json()) == (201, {"draft": None})
+    assert world["client"].post(URL, json=body).status_code == 409
+    ended.db.expire_all()
+    assert _left(ended, date.today()) == []
 
 
 @in_july

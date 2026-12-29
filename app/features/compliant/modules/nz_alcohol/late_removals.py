@@ -189,7 +189,7 @@ def left_out_of_lodged(session: Session, org_id: UUID, snapshot: dict) -> list[d
 def leave_out(
     session: Session,
     org_id: UUID,
-    start: date,
+    start: date | None,
     frequency: str,
     *,
     record: str,
@@ -201,7 +201,8 @@ def leave_out(
     today: date | None = None,
     owed: bool | None = None,
 ) -> ExciseLeftOutRemoval:
-    """Leave one late removal out of the draft starting ``start``. Doesn't commit.
+    """Leave one late removal out of the draft starting ``start``, or, without one, off the summary's list of what is on
+    no entry (``excise.not_on_an_entry``). Doesn't commit.
 
     ``owed`` is the answer about a sale the draft asks to be checked (``to_check``): False, an old entry has it already;
     True, it doesn't, and the sale is charged for like any other. Both are kept, the second as left out and put back.
@@ -213,24 +214,29 @@ def leave_out(
 
     lock(session, org_id)
     paid = DutyPaid(session, org_id)
-    current = excise.draft(session, org_id, start, frequency, today=today, licence_id=licence_id, paid=paid)
-    if current["status"] == "lodged":
-        raise NotOnEntryError(f"{current['label']} is already recorded as lodged, so it can't change.")
+    if start is None:
+        left = excise.not_on_an_entry(session, org_id, frequency, today or date.today(), paid)
+        rows = [row for row in left if row["still"] == ("to_charge" if owed is None else "to_check")]
+    else:
+        current = excise.draft(session, org_id, start, frequency, today=today, licence_id=licence_id, paid=paid)
+        if current["status"] == "lodged":
+            raise NotOnEntryError(f"{current['label']} is already recorded as lodged, so it can't change.")
+        rows = current["adjustments" if owed is None else "to_check"]
+        licence_id = UUID(current["cca"]["id"]) if current.get("cca") else None
     found = next(
-        (
-            a
-            for a in current["adjustments" if owed is None else "to_check"]
-            if a["record"] == record and a["belongs_to"] == belongs_to.isoformat()
-        ),
+        (a for a in rows if a["record"] == record and a["belongs_to"] == belongs_to.isoformat()),
         None,
     )
     if found is None or Decimal(found["quantity"]) != quantity:
         raise NotOnEntryError("This sale has changed since you opened the page. Reload and check it again.")
     if found["lal"] is None:
         raise NotOnEntryError("Finish setting this product up first, so its alcohol can be worked out.")
+    if start is None:
+        licence_id = UUID(found["licence_id"]) if found["licence_id"] else None
+        found = {key: value for key, value in found.items() if key not in ("still", "licence", "licence_id")}
     row = ExciseLeftOutRemoval(
         org_id=org_id,
-        licence_id=UUID(current["cca"]["id"]) if current.get("cca") else None,
+        licence_id=licence_id,
         belongs_to=belongs_to,
         # What is left of the question, so an answer for some of a sale's units says nothing about the others.
         removal={**found, **paid.question(found)},

@@ -7,6 +7,8 @@ import pytest
 from playwright.sync_api import expect
 
 from app.core.db.models.organisation import Organisation
+from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
+from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
 from app.features.compliant.modules.nz_alcohol import excise
 from app.features.crm.models.xero_invoice import XeroInvoice
@@ -44,7 +46,7 @@ def renumbered(two_ccas, db, org):  # noqa: F811
 
 
 @pytest.mark.parametrize("size", [(390, 844), (1280, 800)], ids=["phone", "laptop"])
-def test_a_renumbered_and_redated_sale_is_named_to_check(sales_page, renumbered, size):  # noqa: F811
+def test_a_renumbered_and_redated_sale_is_named_to_check(sales_page, renumbered, db, org, size):  # noqa: F811
     page = sales_page
     page.set_viewport_size({"width": size[0], "height": size[1]})
     page.goto(f"{BASE}/compliant/nz-alcohol/customs?period={_last_month().isoformat()}")
@@ -54,7 +56,41 @@ def test_a_renumbered_and_redated_sale_is_named_to_check(sales_page, renumbered,
     expect(box.locator("li")).to_contain_text("INV-1147")
     expect(box.locator("li")).to_contain_text(f"Look for it on your {renumbered:%B %Y} entry.")
     expect(page.locator("[data-excise-late]")).to_have_count(0)
+    # Nothing else is on this entry, but it is no nil return while that sale may be owed.
+    expect(page.locator(".customs-empty")).to_contain_text("Check the sale below before you lodge")
+    expect(page.locator("[data-excise-draft]")).not_to_contain_text("lodge 0.000")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="Record as lodged").click()
+    expect(page.locator(".customs-entry-head .customs-status")).to_contain_text("Lodged")
+    expect(page.locator("[data-excise-draft]")).not_to_contain_text("Nil return")
+    with_nothing = db.query(ExciseLodgement).filter_by(org_id=org.id, period_start=_last_month()).one()
+    assert with_nothing.nil_return is False
+
+
+@pytest.mark.parametrize("size", [(390, 844), (1280, 800)], ids=["phone", "laptop"])
+def test_a_sale_no_entry_can_show_is_on_the_summary(sales_page, two_ccas, db, org, size):  # noqa: F811
+    """The licence it left ended with the month an old entry has it in."""
+    first, month = two_ccas[0], _last_month()
+    make_old(excise.lodge(db, org.id, month, "monthly", date.today(), None, None, licence_id=first.id), BATCH)
+    end = date.today().replace(day=1) - timedelta(days=1)
+    db.query(CustomsLicence).filter_by(id=first.id).update({"valid_until": end})
+    db.query(CustomsCoverage).filter_by(licence_id=first.id).update({"valid_until": end})
+    sale = db.query(XeroInvoice).filter_by(org_id=org.id).one()
+    sale.invoice_number, sale.date = "INV-1147", month + timedelta(days=6)
+    db.commit()
+    page = sales_page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.goto(f"{BASE}/compliant/nz-alcohol/customs")
+    box = page.locator("[data-excise-nowhere]")
+    expect(box).to_contain_text("1 sale is on no excise entry")
+    expect(box.locator("li")).to_contain_text("INV-1147")
+    expect(box.locator("li")).to_contain_text(f"It may already be on your {month:%B %Y} entry")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="I’ve checked INV-1147").click()
+    page.get_by_role("button", name="Yes, it’s there").click()
+    expect(box).to_have_count(0)
+    db.query(ExciseLeftOutRemoval).filter_by(org_id=org.id).delete()
+    db.commit()
 
 
 @pytest.mark.parametrize(("size", "owed"), [((390, 844), True), ((1280, 800), False)], ids=["phone", "laptop"])

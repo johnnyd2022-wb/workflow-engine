@@ -54,7 +54,7 @@ class ExciseLodgementInput(JsonInput):
 
 
 class ExciseLeaveOutInput(JsonInput):
-    period_start: date
+    period_start: date | None = None  # absent for a sale no entry can show (the position's `on_no_entry`)
     cca: UUID | None = None
     record: str = Field(min_length=1, max_length=100)
     belongs_to: date
