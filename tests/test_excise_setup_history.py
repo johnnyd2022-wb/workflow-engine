@@ -17,6 +17,7 @@ from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.user import UserRole
 from app.features.compliant import product_setup_history as history
 from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
+from app.features.compliant.models.excise import ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise
 from app.features.compliant.product_setup_history import ACTION
 from app.features.tastings.services import tasting_service
@@ -318,3 +319,43 @@ def test_no_version_of_the_app_can_show_it_in_an_activity_feed(gin):  # noqa: F8
     assert gin["client"].put(MARK_API, json={**body, "not_alcohol": False}).status_code == 200
     assert events() == before
     assert len(_kept(gin)) == already + 3
+
+
+RATES_API = "/api/compliant/nz-alcohol/excise/rates"
+
+
+def test_a_duty_rate_says_who_added_it_and_when(gin):  # noqa: F811
+    """EXCISE-RATE-NO-WHO: a rate changes every entry that uses it, and only its date was kept."""
+    client, db, org = gin["client"], gin["db"], gin["org"]
+    older = ExciseRate(org_id=org.id, tariff_item="OLDER", rate_per_lal=50, effective_from=date(2026, 7, 1))
+    db.add(older)
+    db.commit()
+    rate = {"tariff_item": "99.45.35A", "rate_per_lal": "64.1", "effective_from": "2026-07-01"}
+    added = client.post(RATES_API, json=rate)
+    assert added.status_code == 200, added.get_json()
+    for answer in (added, client.get(RATES_API)):
+        rows = {r["tariff_item"]: r for r in answer.get_json()["rates"]}
+        assert rows["99.45.35A"]["added_by"] and rows["99.45.35A"]["added_at"]
+        assert rows["OLDER"]["added_by"] is None and rows["OLDER"]["added_at"]  # from before this was kept
+    last = _kept(gin)[-1]
+    assert last.user_id is not None and str(last.entity_id) == rows["99.45.35A"]["id"]
+    assert last.meta_data["diff"] == {"rate": {"before": "", "after": "64.1"}}
+
+    # The same one again is refused, and leaves no record. Nor does a rate show in a product's own history.
+    before = len(_kept(gin))
+    assert client.post(RATES_API, json=rate).status_code == 409
+    assert len(_kept(gin)) == before
+    assert not any("rate" in words.lower() for change in _said(gin["row"]()) for words in change)
+
+
+def test_a_duty_rate_is_not_added_without_its_record(gin, monkeypatch):  # noqa: F811
+    def fails(*_args, **_kwargs):
+        raise RuntimeError("the record could not be written")
+
+    monkeypatch.setattr(history, "record", fails)
+    rate = {"tariff_item": "99.45.35A", "rate_per_lal": "64.1", "effective_from": "2026-07-01"}
+    monkeypatch.setitem(gin["client"].application.config, "PROPAGATE_EXCEPTIONS", False)
+    monkeypatch.setitem(gin["client"].application.config, "TESTING", False)
+    assert gin["client"].post(RATES_API, json=rate).status_code == 500
+    gin["db"].rollback()
+    assert gin["db"].query(ExciseRate).filter_by(org_id=gin["org"].id, tariff_item="99.45.35A").count() == 0
