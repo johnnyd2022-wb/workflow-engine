@@ -13,6 +13,9 @@
     var categories = null;
     var source = null;
     var guide = null;
+    var rows = [];    // the rows on screen: { product, form, unsaved(), refresh(product), typed() }
+    var asked = 0;
+    var made = 0;     // rows drawn so far, so a kept one never shares an id with a new one
 
     // A rate keeps its decimals: money() would show 3.8999 as $3.90.
     function rateMoney(value) { return '$' + Number(value).toLocaleString('en-NZ', { maximumFractionDigits: 4 }); }
@@ -51,13 +54,45 @@
       ]));
     }
 
+    function sameProduct(a, b) {
+      if ((a.output_id || a.profile_id) && (b.output_id || b.profile_id)) {
+        return Boolean(a.output_id && a.output_id === b.output_id) || Boolean(a.profile_id && a.profile_id === b.profile_id);
+      }
+      // An output from before outputs had ids: its workflow, its name and its place among those that share both.
+      return !a.output_id && !a.profile_id && !b.output_id && !b.profile_id
+        && a.process_id === b.process_id && a.name === b.name && a.twin === b.twin;
+    }
+
+    function chip(p) {
+      var gaps = missing(p);
+      return el('span', { className: 'customs-chip' + (p.not_alcohol ? '' : ' customs-chip--' + (gaps.length ? 'open' : 'complete')), text: p.not_alcohol ? 'Not alcohol' : gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' });
+    }
+
+    function markedBy(p) {
+      var when = new Date(p.not_alcohol.marked_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
+      return 'Marked by ' + (p.not_alcohol.marked_by || 'someone who has left') + ' on ' + when + '.';
+    }
+
+    function undoButton(p) {
+      var undo = el('button', { type: 'button', className: 'workspace-button', text: 'Undo', 'aria-label': 'Undo not alcohol for ' + p.name });
+      undo.addEventListener('click', async function () {
+        fail(''); undo.disabled = true;
+        try { await U.setNotAlcohol(p.output_id, false); await loadProducts(); } catch (err) { fail(err.message); undo.disabled = false; }
+      });
+      return undo;
+    }
+
     async function loadProducts(savedProfileId) {
       if (categories === null) {
         var cat = await api('GET', '/api/compliant/nz-alcohol/excise/categories');
         categories = cat.categories; source = cat.source; guide = cat.guide;
         renderRates();
       }
+      var ask = ++asked;
       var data = await api('GET', '/api/compliant/nz-alcohol/excise/products');
+      if (ask !== asked) return; // a later save asked again, and that answer is newer
+      var before = rows, focused = document.activeElement;
+      rows = [];
       var wrap = page.querySelector('[data-excise-products]'); wrap.replaceChildren();
       var summary = page.querySelector('[data-products-summary]');
       var products = data.products || [];
@@ -66,6 +101,9 @@
         renderRates(products);
         return;
       }
+      products.forEach(function (p, index) {
+        p.twin = products.slice(0, index).filter(function (q) { return q.process_id === p.process_id && q.name === p.name; }).length;
+      });
       // Unfinished first: they are why an entry can't be worked out.
       products.sort(function (a, b) { return (missing(b).length > 0) - (missing(a).length > 0) || a.name.localeCompare(b.name); });
       var todo = products.filter(function (p) { return missing(p).length; }).length;
@@ -74,15 +112,28 @@
       var params = new URLSearchParams(window.location.search);
       var targetProfile = params.get('profile'), targetOutput = params.get('output');
       var target = null;
-      products.forEach(function (p, index) {
-        var id = 'customs-product-' + index;
+      function show(row, p) {
+        rows.push(row);
+        wrap.append(row.form);
+        if (!target && ((targetProfile && p.profile_id === targetProfile) || (targetOutput && p.output_id === targetOutput))) target = row.form;
+      }
+      products.forEach(function (p) {
+        // Saving one product must not lose what was typed for another: its row stays as it is, still comparing
+        // with what it showed when it was opened.
+        var were = before.filter(function (row) { return sameProduct(row.product, p); });
+        var drafts = were.filter(function (row) { return row.unsaved(); });
+        // Linking a setup to its workflow output turns two rows into one, so neither old row fits it. It's drawn
+        // again, with what was typed in either.
+        var linked = drafts.length > 0 && !p.needs_output && were.some(function (row) { return row.product.needs_output; });
+        if (drafts.length && !linked) { drafts[0].product = p; drafts[0].refresh(p); return show(drafts[0], p); }
+        var id = 'customs-product-' + (++made);
         var gaps = missing(p);
         var f = el('form', { className: 'customs-product' + (gaps.length ? ' customs-product--todo' : ''), id: id });
         if (savedProfileId && p.profile_id === savedProfileId) f.classList.add('customs-product--saved');
-        if (!target && ((targetProfile && p.profile_id === targetProfile) || (targetOutput && p.output_id === targetOutput))) target = f;
+        var status = chip(p);
         var head = el('div', { className: 'customs-product__head' }, [
           el('strong', { className: 'customs-product__name', text: p.name }),
-          el('span', { className: 'customs-chip' + (p.not_alcohol ? '' : ' customs-chip--' + (gaps.length ? 'open' : 'complete')), text: p.not_alcohol ? 'Not alcohol' : gaps.length ? 'Needs ' + gaps.join(' and ') : 'Ready' }),
+          status,
         ]);
         // A product is its workflow output, by id (NAMEID-EXCISE). A setup saved before that, with no
         // output, describes no stock until the person picks its "Workflow – Output": never a guess by name.
@@ -98,17 +149,10 @@
           head.append(el('span', { className: 'customs-product__from', text: 'From ' + p.workflow }));
         }
         var who = el('div', { className: 'product-image-heading customs-product__who' }, [U.productImage(p.product_image_url, 'workflow'), head]);
-        if (p.not_alcohol) {
-          var undo = el('button', { type: 'button', className: 'workspace-button', text: 'Undo', 'aria-label': 'Undo not alcohol for ' + p.name });
-          undo.addEventListener('click', async function () {
-            fail(''); undo.disabled = true;
-            try { await U.setNotAlcohol(p.output_id, false); await loadProducts(); } catch (err) { fail(err.message); undo.disabled = false; }
-          });
-          var when = new Date(p.not_alcohol.marked_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' });
-          f.append(who, el('p', { className: 'customs-product__note', text: 'Left out of excise. Marked by ' + (p.not_alcohol.marked_by || 'someone who has left') + ' on ' + when + '.' }), el('div', { className: 'customs-product__actions' }, [undo]));
+        if (p.not_alcohol && !linked) {
+          f.append(who, el('p', { className: 'customs-product__note', text: 'Left out of excise. ' + markedBy(p) }), el('div', { className: 'customs-product__actions' }, [undoButton(p)]));
           addHistory(f, p);
-          wrap.append(f);
-          return;
+          return show({ product: p, form: f, unsaved: function () { return false; } }, p);
         }
         var type = categorySelect(id, p.name, p.excise_category);
         var vol = el('input', { name: 'pack_volume_ml', id: id + '-vol', type: 'number', min: '0.01', max: '100000', step: '0.01', placeholder: '700', 'aria-label': 'Pack size in mL for ' + p.name });
@@ -123,24 +167,66 @@
         if (p.output_id && !p.excise_category) {
           var mark = el('button', { type: 'button', className: 'customs-link-button', text: 'Not alcohol?', 'aria-label': 'Mark ' + p.name + ' as not alcohol' });
           mark.addEventListener('click', function () {
-            U.askNotAlcohol(page, p, function () { return loadProducts().catch(function (err) { fail(err.message); }); });
+            U.askNotAlcohol(page, p, function () { Object.assign(shown, setup()); return loadProducts().catch(function (err) { fail(err.message); }); });
           });
           actions.append(mark);
         }
+        var usual = Array.from(actions.children);
+        var marked = el('p', { className: 'customs-product__note customs-product__note--wide', role: 'status' });
         var said = el('p', { className: 'customs-product__said', role: 'alert', hidden: '' });
         f.append(who, fields, actions, said);
+        // Somebody marked it "Not alcohol" while this had unsaved values: say so and offer Undo, but keep them.
+        function refresh(now) {
+          var fresh = chip(now);
+          status.replaceWith(fresh); status = fresh;
+          f.classList.toggle('customs-product--todo', missing(now).length > 0);
+          marked.remove();
+          if (!now.not_alcohol) { actions.replaceChildren.apply(actions, usual); return; }
+          said.hidden = true;
+          marked.textContent = markedBy(now) + ' It’s left out of excise, so what you typed here isn’t saved. Undo that first if you want to save it.';
+          actions.replaceChildren(undoButton(now));
+          actions.after(marked);
+        }
         addHistory(f, p);
         // A save sends only what was changed here, so it can't undo what somebody else saved meanwhile.
         function setup() {
           return { excise_category: type.value, pack_volume_ml: vol.value, tariff_item: tar.value, abv_fallback: abv.value };
         }
         var shown = window.BizeEdits.open(setup());
+        if (linked) carryOver();
+        // Fills in what was typed in the rows this one replaces, each value still comparing with what its own row
+        // showed. Both rows can have a different value for one field: the setup's is used, and the other is told.
+        function carryOver() {
+          var inputs = { excise_category: type, pack_volume_ml: vol, tariff_item: tar, abv_fallback: abv };
+          var labels = { excise_category: 'product type', pack_volume_ml: 'pack size', tariff_item: 'tariff item override', abv_fallback: 'ABV fallback' };
+          var from = {}, left = [];
+          function words(key, value) {
+            if (value === null) return 'nothing';
+            return key === 'excise_category' ? type.querySelector('option[value="' + CSS.escape(value) + '"]').textContent : value;
+          }
+          drafts.sort(function (a, b) { return Boolean(b.product.needs_output) - Boolean(a.product.needs_output); });
+          drafts.forEach(function (row) {
+            var typed = row.typed() || { seen: {} };
+            Object.keys(typed.seen).forEach(function (key) {
+              var value = typed[key] === null ? '' : typed[key];
+              if (!from[key]) { from[key] = row; inputs[key].value = value; shown[key] = typed.seen[key]; }
+              else if (inputs[key].value !== value) left.push(words(key, typed[key]) + ' for ' + labels[key]);
+            });
+            if (focused && row.form.contains(focused)) focused = (focused.name && f.elements[focused.name]) || focused;
+          });
+          if (!Object.keys(from).length) return; // only an output was picked, and it has one now
+          var note = p.name + ' was linked to its workflow output while you were typing. What you typed is still here. Check it, then save.';
+          if (left.length) note += ' You also typed ' + left.join(' and ') + ' in the other row, which isn’t used.';
+          actions.after(el('p', { className: 'customs-product__note customs-product__note--wide', role: 'status', text: note }));
+        }
+        if (linked) refresh(p);
         function say(words) { said.textContent = words; said.hidden = false; }
         f.addEventListener('submit', async function (e) {
           e.preventDefault(); fail(''); said.hidden = true;
           var selection = madeBy ? p.workflows[madeBy.value] : p;
           var linking = Boolean(madeBy && selection);
           save.disabled = true;
+          var sent = setup();
           var out = await window.BizeEdits.save({
             shown: shown, on: f, name: p.name, leave: 'reload the page',
             // Only linking it to its workflow output is a change too.
@@ -156,10 +242,13 @@
           save.disabled = false;
           if (out.unchanged) return say('You haven\'t changed anything for this product.');
           if (out.error) return say(out.error);
+          Object.assign(shown, sent);
+          if (madeBy) madeBy.value = '';
           loadProducts(out.saved.saved_profile_id).catch(function (err) { fail(err.message); });
         });
-        wrap.append(f);
+        show({ product: p, form: f, refresh: refresh, typed: function () { return window.BizeEdits.changes(shown, setup()); }, unsaved: function () { return Boolean((madeBy && madeBy.value) || window.BizeEdits.changes(shown, setup())); } }, p);
       });
+      if (focused && focused !== document.activeElement && wrap.contains(focused)) focused.focus({ preventScroll: true });
       renderRates(products);
       if (target) {
         target.classList.add('customs-product--focus');
