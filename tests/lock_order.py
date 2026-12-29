@@ -54,28 +54,19 @@ def held_lots(session, org_id) -> set:
 def refuse_out_of_order(monkeypatch) -> None:
     from app.core.db.repositories.inventory_repo import InventoryRepository
 
-    lock_lots, sell = InventoryRepository.lock_lots, InventoryRepository.consume_final_product_fifo
-    selling = []
-
-    # An invoice's lines each lock their own batches, holding the earlier lines'. A known clash, filed as
-    # SALE-LINES-LOCK-ONE-BY-ONE: the change that fixes it takes this exception out.
-    def excused(self, *args, **more):
-        selling.append(True)
-        try:
-            return sell(self, *args, **more)
-        finally:
-            selling.pop()
+    lock_lots = InventoryRepository.lock_lots
 
     def checked(self, org_id, find, **options):
         self.db.flush()
-        if options.get("wait", True) and not selling:
+        if options.get("wait", True):
             held = held_lots(self.db, org_id)
             more = (set(find()) - held) & _seen_by_others(self.db, org_id, _ALL) if held else set()
             if more:
                 raise HeldLotError(
                     f"holds {len(held)} batch(es) and would wait for {len(more)} more: lock them together"
                 )
-        return lock_lots(self, org_id, find, **options)
+            return lock_lots(self, org_id, find, **options)
+        with _looking:  # it never waits, and a look must not make it give up
+            return lock_lots(self, org_id, find, **options)
 
     monkeypatch.setattr(InventoryRepository, "lock_lots", checked)
-    monkeypatch.setattr(InventoryRepository, "consume_final_product_fifo", excused)

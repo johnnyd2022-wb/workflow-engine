@@ -606,42 +606,80 @@ def test_a_sale_an_old_one_site_entry_may_have_is_listed_by_its_licence(two_ccas
     assert (listed(october, "lma"), listed(october, "oss")) == ([("INV-NEW", "16")], [])
 
 
-def test_an_ended_licence_keeps_an_entry_while_a_sale_is_to_check(two_ccas):
-    """Codex on !1074: CCA-1 lodged August and ended with it. INV-MAIN's 10 bottles became INV-NEW's 16, and no entry was
-    left to say so: $119.52 neither charged nor flagged."""
+@pytest.mark.parametrize("switched", [False, True], ids=["by licence", "switched on"])
+def test_a_sale_to_check_no_entry_can_show_is_listed_until_it_is_settled(two_ccas, switched):
+    """Codex on !1074: CCA-1 ended with August, which was lodged by licence or, before several sites, as one. INV-MAIN's
+    10 bottles became INV-NEW's 16, and no entry was left to say so: $119.52 neither charged nor flagged."""
     db, org, lma, later = two_ccas["db"], two_ccas["org"], two_ccas["lma"], date(2026, 11, 5)
-    make_old(excise.lodge(db, org.id, AUG, "monthly", TODAY, None, None, today=TODAY, licence_id=lma.id), LOT)
+    if switched:
+        _lodged_as_one_site(two_ccas, LOT)
+    else:
+        make_old(excise.lodge(db, org.id, AUG, "monthly", TODAY, None, None, today=TODAY, licence_id=lma.id), LOT)
     lma.valid_until = date(2026, 8, 31)
     two_ccas["invoice"].invoice_number = "INV-NEW"
     _resell(two_ccas, date(2026, 8, 10), (two_ccas["source"], 16))
-    september, october = date(2026, 9, 1), date(2026, 10, 1)
-    seen = {e["cca"]["number"]: e for e in excise.entries(db, org.id, september, "monthly", today=later)}
-    assert [(row["reference"], row["quantity"]) for row in seen["CCA-1"]["to_check"]] == [("INV-NEW", "16")]
-    assert (seen["CCA-1"]["adjustments"], seen["CCA-2"]["to_check"]) == ([], [])
     profile = SimpleNamespace(
         settings={"excise_frequency": "monthly", "excise_tracking_from": "2026-08-01"}, created_at=None
     )
-    rows, choices, _licence = excise.period_picker(db, org.id, excise.settings_for(profile), lma.id, later)
-    assert (september, october, None) in rows
-    assert "CCA-1" in [choice["number"] for choice in choices]
-    alert = excise.reminder(db, org.id, profile, today=later)
-    assert (
-        "nil return" not in alert["title"] and "Check 1 sale an earlier entry may already have" in alert["description"]
+    (left,) = excise.position(db, org.id, profile, today=later)["on_no_entry"]
+    assert (left["reference"], left["quantity"], left["still"], left["licence"]) == (
+        "INV-NEW",
+        "16",
+        "to_check",
+        "CCA-1",
     )
+    for month in (AUG, date(2026, 9, 1), date(2026, 10, 1)):
+        for entry in excise.entries(db, org.id, month, "monthly", today=later):
+            assert "INV-NEW" not in [row["reference"] for row in entry["adjustments"]] and not (
+                entry["status"] == "draft" and entry["to_check"]
+            )
+    assert "1 sale is on no excise entry" in excise.reminder(db, org.id, profile, today=later)["description"]
+    # With every other entry lodged, that is all the reminder is for.
+    for month in (AUG, date(2026, 9, 1), date(2026, 10, 1)):
+        for entry in excise.entries(db, org.id, month, "monthly", today=later):
+            if entry["status"] == "draft":
+                excise.lodge(
+                    db, org.id, month, "monthly", later, None, None, today=later, licence_id=UUID(entry["cca"]["id"])
+                )
+    alert = excise.reminder(db, org.id, profile, today=later)
+    assert (alert["id"], alert["title"]) == ("excise-on-no-entry", "1 sale is on no excise entry")
+
+
+def test_a_sale_to_check_is_listed_before_any_licence_is_registered(two_ccas):
+    """Several sites on, no licence yet: the only draft says to register one."""
+    db, org = two_ccas["db"], two_ccas["org"]
+    _lodged_as_one_site(two_ccas, LOT)
+    for model in (CustomsCoverage, CustomsLicence):
+        db.query(model).filter_by(org_id=org.id).delete()
+    two_ccas["invoice"].invoice_number = "INV-NEW"
+    _resell(two_ccas, date(2026, 8, 10), (two_ccas["source"], 16))
+    (left,) = excise.not_on_an_entry(db, org.id, "monthly", date(2026, 11, 5), DutyPaid(db, org.id))
+    assert (left["reference"], left["still"], left["licence"]) == ("INV-NEW", "to_check", None)
+
+
+def test_an_entry_with_only_a_sale_to_check_is_no_nil_return(two_ccas):
+    db, org, lma = two_ccas["db"], two_ccas["org"], two_ccas["lma"]
+    september, later = date(2026, 9, 1), date(2026, 11, 5)
+    make_old(excise.lodge(db, org.id, AUG, "monthly", TODAY, None, None, today=TODAY, licence_id=lma.id), LOT)
+    two_ccas["invoice"].invoice_number = "INV-NEW"
+    _resell(two_ccas, date(2026, 8, 10), (two_ccas["source"], 16))
+    entry = excise.lodge(db, org.id, september, "monthly", later, None, None, today=later, licence_id=lma.id)
+    assert entry.snapshot["to_check"] and not entry.snapshot["lines"] and entry.nil_return is False
 
 
 @pytest.mark.parametrize("switched", [False, True], ids=["by licence", "switched on"])
 @pytest.mark.parametrize("seed", range(int(os.environ.get("EXCISE_HISTORIES", "8"))))
 def test_every_bottle_is_on_an_entry_charged_for_or_asked_about(two_ccas, seed, switched):
     """Sales of old entries are renumbered, resized and moved, and licences end, in a random order. After every step, for
-    every sale and exactly: what left is on an entry, or charged for or to check on one people can still open."""
+    every sale and exactly: what left is on an entry, or charged for or to check on one people can still open, or on the
+    summary's list of what no entry shows. Licences end before, at and after their first separate entry."""
     db, org, rng, later = two_ccas["db"], two_ccas["org"], random.Random(seed), date(2027, 1, 5)
     months = [date(2026, month, 1) for month in (8, 9, 10, 11, 12)]
     lots = {"lma": two_ccas["source"], "oss": two_ccas["destination"]}
-    sales = {two_ccas["invoice"]: ("lma", 10)}
+    sales, early = {two_ccas["invoice"]: ("lma", 10)}, rng.random() < 0.5
     for step in range(3):
         key, units = rng.choice(["lma", "oss"]), rng.randint(1, 9)
-        day = rng.choice(months[:4]).replace(day=rng.randint(1, 28))
+        day = rng.choice(months[:1] if early else months[:4]).replace(day=rng.randint(1, 28))
         sales[two_ccas["sell"](lots[key], str(units), day, f"INV-{step}")] = key, units
     shape = rng.choice([LOT, BATCH, NUMBER])
     declared, told = defaultdict(Decimal), [shape, *((i.invoice_number, i.date, *what) for i, what in sales.items())]
@@ -671,6 +709,11 @@ def test_every_bottle_is_on_an_entry_charged_for_or_asked_about(two_ccas, seed, 
     else:
         for key in lots:
             make_old(lodge(AUG, two_ccas[key].id), shape)
+        db.commit()
+    if early:  # before any separate entry when several sites were switched on since, else right after the first
+        key = rng.choice(["lma", "oss"])
+        two_ccas[key].valid_until = date(2026, 8, 31)
+        told.append(("end", key, two_ccas[key].valid_until))
         db.commit()
     for step in range(10):
         what = rng.choice(["number", "size", "size", "date", "lodge", "end"])
@@ -706,6 +749,9 @@ def test_every_bottle_is_on_an_entry_charged_for_or_asked_about(two_ccas, seed, 
             count(charged, drafts[-1]["adjustments"])
             count(asked, drafts[-1]["to_check"])
             listed += [row["record"] for row in drafts[-1]["to_check"]]
+        for row in excise.not_on_an_entry(db, org.id, "monthly", later, DutyPaid(db, org.id)):
+            count(charged if row["still"] == "to_charge" else asked, [row])
+            listed.append(row["record"])
         assert len(listed) == len(set(listed)), told
         for invoice, (_key, units) in sales.items():
             there, owed, open_ones = (rows[invoice.xero_invoice_id] for rows in (declared, charged, asked))

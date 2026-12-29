@@ -292,6 +292,10 @@ def modules_naming(path: str) -> set[str]:
     return modules
 
 
+# The same list as scripts/select_relevant_tests.py; tests/test_tia.py keeps them equal.
+READ_EVERY_TEST = ("tests/test_midnight.py", "tests/test_no_label_lookups_in_tests.py")
+
+
 def newest_ancestor_run(cur, base: str):
     cur.execute("SELECT id, sha FROM tia.runs WHERE ref = 'main' ORDER BY id DESC LIMIT 50")
     for run_id, sha in cur.fetchall():
@@ -312,12 +316,13 @@ def plan(cur, base: str, head: str) -> dict:
 
     code = [p for p in paths if CODE.match(p)]
     test_modules = [p for p in paths if TEST_MODULE.match(p) and exists_at(head, p)]
+    touched_tests = [p for p in paths if TEST_MODULE.match(p)]  # deleted ones too
     other = [p for p in paths if not (CODE.match(p) or TEST_SUPPORT.match(p) or DOCS.search(p))]
     support = [p for p in paths if TEST_SUPPORT.match(p) and not TEST_MODULE.match(p)]
     if support:
         reasons["full"].extend(f"shared test support: {p}" for p in support)
         return {"decision": "full", "tests": FULL, "reasons": reasons, "paths": paths, "run": None}
-    if not code and not test_modules and not other:
+    if not code and not touched_tests and not other:
         return {
             "decision": "none",
             "tests": [],
@@ -334,6 +339,10 @@ def plan(cur, base: str, head: str) -> dict:
     selected: set[str] = set(test_modules)
     for p in test_modules:
         reasons["changed test module"].append(p)
+    if touched_tests:
+        # No recorded line leads from a changed or deleted test to a test that reads every test file.
+        selected |= {t for t in READ_EVERY_TEST if exists_at(head, t)}
+        reasons["reads every test"].extend(READ_EVERY_TEST)
     for p in other:
         # CI config, shell scripts, Dockerfiles: the tests that read them do so by name.
         named = modules_naming(p)

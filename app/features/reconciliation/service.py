@@ -20,6 +20,7 @@ from app.core.db.models.inventory_item import InventoryType
 from app.core.db.repositories.execution_repo import ExecutionRepository
 from app.core.db.repositories.inventory_repo import InventoryRepository
 from app.core.db.repositories.process_repo import ProcessRepository
+from app.core.domain.recipe_links import RecipeLinkError
 from app.core.utils.inventory_quantity import quantity_to_api_str
 from app.core.utils.unit_conversion import are_units_compatible, convert_to_inventory_unit_decimal
 from app.observability import get_logger
@@ -698,6 +699,9 @@ def reconcile_via_execution(
             "remaining_untracked_balance": remaining_untracked_balance,
             "inventory_created": True,
         }
+    except RecipeLinkError as refused:
+        session.rollback()
+        return {"error": str(refused)}
     except Exception:
         session.rollback()
         raise

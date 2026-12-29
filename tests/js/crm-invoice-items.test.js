@@ -18,6 +18,8 @@ const SRC = fs.readFileSync(
   'utf8'
 );
 
+const SEEN_EDITS = fs.readFileSync(path.join(__dirname, '..', '..', 'app', 'ui', 'shared', 'seen-edits.js'), 'utf8');
+
 function makePage(overrides = {}) {
   const calls = { created: [], updated: [], deleted: [] };
   const CRMAPI = {
@@ -40,6 +42,8 @@ function makePage(overrides = {}) {
     ...overrides.api,
   };
   const context = vm.createContext({ CRMAPI, window: {}, document: { getElementById: () => null }, console });
+  vm.runInContext(SEEN_EDITS, context);
+  context.BizeEdits = context.window.BizeEdits;
   vm.runInContext(SRC, context);
   const page = context.crmConfiguration();
   page.$nextTick = (fn) => fn();
@@ -96,6 +100,72 @@ test('an edit leaves the product out unless it changed, so a product since turne
   page.itemDraft.product_key = '';
   await page.saveItem();
   assert.equal(calls.updated[1][1].product, null);
+});
+
+// ── an edit saves only what changed, and only on the item it was made on (EDIT-FORMS-INVOICE-ITEMS) ──
+function editing(now) {
+  const sent = [];
+  const { page } = makePage({ api: {
+    async updateInvoiceItem(id, body) {
+      sent.push(JSON.parse(JSON.stringify(body)));
+      if (body.seen.updated_at !== now.updated_at) throw Object.assign(new Error('Someone changed it.'), { status: 409, body: { code: 'changed_elsewhere' } });
+      return { item: now };
+    },
+    async getInvoiceItems() { return { items: [now] }; },
+    async getMappingSuggestions() { return { suggestions: [] }; },
+  } });
+  page.items = [{ ...GIN, updated_at: 't1' }];
+  page.openItemDialog(page.items[0]);
+  return { page, sent };
+}
+
+test('an edit sends only what changed and the item it was made on, and nothing when nothing did', async () => {
+  const now = { ...GIN, updated_at: 't1' };
+  const { page, sent } = editing(now);
+  await page.saveItem();
+  assert.deepEqual([sent.length, page.showItemDialog, page.savingItem], [0, false, false]);
+  page.openItemDialog(now);
+  Object.assign(page.itemDraft, { gst: false, product_key: 'o:out-9' });
+  await page.saveItem();
+  assert.deepEqual(sent, [{ gst: false, product: { source_output_id: 'out-9' }, seen: { updated_at: 't1' } }]);
+});
+
+test('changes to different fields are both kept, once the person has seen theirs', async () => {
+  const { page, sent } = editing({ ...GIN, updated_at: 't2', unit_price: '80.00', gst: false });
+  page.itemDraft.description = 'Gin';
+  await page.saveItem();
+  assert.equal(page.itemError, 'Someone changed the price and GST while you had it open. Nothing was saved. What you typed is still here. Check the item, then save again.');
+  assert.deepEqual([page.showItemDialog, page.itemDraft.description, page.itemDraft.unit_price, page.itemDraft.gst], [true, 'Gin', '80.00', false]);
+  await page.saveItem();
+  assert.deepEqual(sent[1], { description: 'Gin', seen: { updated_at: 't2' } });
+  assert.equal(page.showItemDialog, false);
+});
+
+test('a price changed by both is said, and so is an item archived meanwhile', async () => {
+  const { page, sent } = editing({ ...GIN, updated_at: 't2', unit_price: '80.00', archived: true });
+  page.itemDraft.unit_price = '72.00';
+  await page.saveItem();
+  assert.equal(page.itemError, 'Someone changed the price while you had it open. Nothing was saved. Their price is $80.00. '
+    + 'It is archived now, so new invoices can’t use it. Save again to use your price, or cancel to keep theirs.');
+  assert.deepEqual([page.itemDraft.unit_price, page.items[0].unit_price], ['72.00', '80.00']);
+  await page.saveItem();
+  assert.deepEqual(sent[1], { unit_price: '72.00', seen: { updated_at: 't2' } });
+});
+
+test('the product in the form is always one the picker shows', async () => {
+  const { page } = makePage();
+  page.loading = false;
+  const shown = () => [...page.keptProduct, ...page.mappedProducts, ...page.unmappedProducts].filter((p) => p.key === page.itemDraft.product_key).map((p) => p.label);
+  page.mappings = [{ id: 'm1', biz_e_product_name: 'Gin', is_active: false }, { id: 'm6', biz_e_product_name: 'Rum', biz_e_source_output_id: 'out-9', units_per_line: 6 }];
+  page.finalProducts = [{ source_output_id: 'out-9', name: 'Rum' }];
+  page.openItemDialog({ ...GIN, product_mapping_id: 'm1' });
+  assert.deepEqual(shown(), ['Gin (turned off)']);
+  page.itemDraft.product_key = 'o:out-9'; // picked before somebody set it up by the case
+  assert.deepEqual([shown(), page.setUpSince('o:out-9')], [['Rum'], 'o:out-9']);
+  page.mappings.push({ id: 'm9', biz_e_product_name: 'Rum', biz_e_source_output_id: 'out-9', units_per_line: 1 });
+  assert.equal(page.setUpSince('o:out-9'), 'm:m9');
+  page.itemDraft.product_key = '';
+  assert.deepEqual(page.keptProduct.length, 0);
 });
 
 test('an incomplete item cannot be saved', async () => {

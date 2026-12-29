@@ -590,6 +590,10 @@
                   "format": "uuid",
                   "type": "string"
                 },
+                "no_product": {
+                  "description": "true: the line takes no stock, even if its invoice item has a product. Not with product_mapping_id.",
+                  "type": "boolean"
+                },
                 "product_mapping_id": {
                   "description": "The product whose stock the line takes; omit for a free-text line.",
                   "format": "uuid",
@@ -622,6 +626,21 @@
               "string",
               "null"
             ]
+          },
+          "seen": {
+            "additionalProperties": false,
+            "description": "Edit only: the invoice as the page showed it. If either has changed since, nothing is saved (409, `changed_elsewhere`).",
+            "properties": {
+              "gst_registered": {
+                "description": "For a draft, whose GST follows the invoice settings.",
+                "type": "boolean"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
           }
         },
         "type": "object"
@@ -2330,6 +2349,10 @@
           "unit_price": {
             "description": "Ex GST, as a decimal string to the cent or more places.",
             "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "required": [
@@ -2374,6 +2397,17 @@
               "object",
               "null"
             ]
+          },
+          "seen": {
+            "additionalProperties": false,
+            "description": "Edit only: the item as the page showed it. If it has changed since, nothing is saved (409, `changed_elsewhere`).",
+            "properties": {
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "unit_price": {
             "description": "Ex GST, up to 4 decimal places.",
@@ -6427,6 +6461,14 @@
                     "frequency": {
                       "type": "string"
                     },
+                    "on_no_entry": {
+                      "description": "Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no entry left to lodge can show, for example because the CCA licence they left has ended. In no total. `licence` is that licence's number and `belongs_to_label` the period each belongs to.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "overdue_periods": {
                       "type": "integer"
                     },
@@ -6622,7 +6664,12 @@
           "feature": "compliant",
           "kind": "calculation",
           "mcp": true,
-          "outside_text": [],
+          "outside_text": [
+            {
+              "origin": "xero",
+              "path": "on_no_entry[].reference"
+            }
+          ],
           "permission": "compliance.view",
           "related_operations": [
             "compliant_compliant_api_list_excise_periods",
@@ -16655,6 +16702,7 @@
         }
       },
       "put": {
+        "description": "Save what changed of the switch, the roles and contact sharing, with `seen`: all three as the page showed them. If they have changed since, nothing is saved (409). Switching assistants off always works: when the rest of the request is out of date only that is saved, and `notice` says so.",
         "operationId": "mcp_update_settings",
         "parameters": [],
         "responses": {
@@ -19592,6 +19640,75 @@
         }
       }
     },
+    "/api/core/processes/{process_id}/steps/delete": {
+      "post": {
+        "description": "All of them are deleted, or none is: a step another workflow uses, or one a batch has recorded, refuses the whole request and the error says which. Steps that have already gone are left out, so a retry is safe.",
+        "operationId": "core_delete_steps",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "process_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "deleted": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "deleted"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The names of the steps that were deleted."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete several steps of a workflow together",
+        "tags": [
+          "production"
+        ],
+        "x-bize": {
+          "domain": "production",
+          "mcp": false,
+          "permission": "production.design",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/core/processes/{process_id}/steps/reorder": {
       "post": {
         "description": "Preferred payload:\n  { \"orders\": [ { \"id\": \"<uuid>\", \"position\": 1000 }, ... ] }\n\nAlias:\n  - { \"steps\": [ { \"id\": \"<uuid>\", \"position\": ... }, ... ] }",
@@ -21488,11 +21605,20 @@
           "200": {
             "description": "The request succeeded. The response body is not described yet."
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "security": [
@@ -27720,6 +27846,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -27727,6 +27857,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -27994,6 +28125,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28001,6 +28136,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -28256,6 +28392,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "stock_to_put_back": {
+                      "description": "Held Xero sales whose stock the next sync still has to put back.",
+                      "type": "integer"
                     }
                   },
                   "required": [
@@ -28263,6 +28403,7 @@
                     "amounts",
                     "counted_twice",
                     "credit_notes",
+                    "stock_to_put_back",
                     "changed",
                     "earlier"
                   ],
@@ -28523,6 +28664,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28530,6 +28675,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -28799,6 +28945,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28806,6 +28956,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -29961,6 +30112,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -29968,6 +30123,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],

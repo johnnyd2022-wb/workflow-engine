@@ -667,3 +667,4 @@ operations:
     summary: Get stocktake
   stocktake_resolve_stocktake_line:
     summary: Resolve stocktake line
+    errors: [400, 404, 409]
