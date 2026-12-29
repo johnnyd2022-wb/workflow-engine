@@ -22,6 +22,7 @@
     ended: 'muted'
   };
   var LOG_LIMIT = 5;
+  var LOG_STEP = 50; // entries added each time older ones are asked for
 
   function csrfToken() {
     var meta = document.querySelector('meta[name="csrf-token"]');
@@ -94,7 +95,7 @@
     var canManage = root.dataset.canManage === '1';
     var canRecord = root.dataset.canRecord === '1';
     var state = null;
-    var showAllLog = false;
+    var logShown = LOG_LIMIT;
 
     function fail(err) {
       console.error(err);
@@ -336,7 +337,7 @@
       var list = $('[data-licensing-log]');
       list.replaceChildren();
       if (!s.log.length) list.append(el('li', { className: 'lic-empty', text: 'Nothing logged yet. Log every refusal and incident, even small ones.' }));
-      var rows = showAllLog ? s.log : s.log.slice(0, LOG_LIMIT);
+      var rows = s.log.slice(0, logShown);
       rows.forEach(function (e) {
         var where = [e.location, e.staff_name].filter(Boolean).join(' · ');
         list.append(el('li', { className: 'lic-row lic-row--log' }, [
@@ -350,8 +351,31 @@
         ]));
       });
       var more = $('[data-lic-log-more]');
-      more.hidden = s.log.length <= LOG_LIMIT;
-      more.textContent = showAllLog ? 'Show the latest ' + LOG_LIMIT : 'Show all ' + s.log.length + ' entries';
+      more.hidden = s.log_total <= LOG_LIMIT;
+      more.textContent = rows.length >= s.log_total ? 'Show the latest ' + LOG_LIMIT
+        : rows.length + LOG_STEP >= s.log_total ? 'Show all ' + s.log_total + ' entries' : 'Show older entries';
+      logCount.hidden = more.hidden;
+      logCount.textContent = 'Showing ' + rows.length + ' of ' + s.log_total + ' entries.';
+    }
+
+    // Newest first, more each time. The page starts with the newest 200, and asks for the ones before those.
+    async function moreLog(button) {
+      var s = state;
+      if (!s) return;
+      if (logShown >= s.log.length && !s.log_more) { logShown = LOG_LIMIT; renderLog(s); return; }
+      button.disabled = true;
+      try {
+        ok();
+        // Whether any are left is the server's answer, never a count: somebody may add one with an earlier date meanwhile.
+        while (s.log_more && s.log.length < logShown + LOG_STEP) {
+          var older = await api('GET', '/api/compliant/licensing/log?limit=' + LOG_STEP + '&before=' + encodeURIComponent(s.log[s.log.length - 1].id));
+          s.log = s.log.concat(older.log);
+          s.log_more = older.has_more;
+          s.log_total = s.log_more ? Math.max(s.log_total, s.log.length + 1) : s.log.length;
+        }
+        if (s === state) { logShown += LOG_STEP; renderLog(s); }
+      } catch (err) { fail(err); }
+      button.disabled = false;
     }
 
     function tile(label, value, note, tone) {
@@ -397,9 +421,8 @@
       var checks = {
         value: good + ' of ' + s.checks.length + ' current', note: notes.join(', ') || 'Every check has current proof',
         tone: overdue ? 'bad' : (missing || soon ? 'warn' : 'good') };
-      var recent = s.log.filter(function (e) { return (Date.now() - new Date(e.occurred_at).getTime()) <= 90 * 86400000; });
       var log = {
-        value: recent.length ? plural(recent.length, 'entry', 'entries') : 'Nothing logged',
+        value: s.log_recent ? plural(s.log_recent, 'entry', 'entries') : 'Nothing logged',
         note: s.log.length ? 'In the last 90 days · latest ' + new Date(s.log[0].occurred_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' }) : 'Log every refusal and incident',
         tone: 'muted' };
       return { licence: licence, managers: managers, checks: checks, log: log };
@@ -407,6 +430,12 @@
 
     function render(s) {
       state = s;
+      if (s.log_total === undefined) { // an answer from before the server counted them
+        s.log_total = s.log.length;
+        s.log_recent = s.log.filter(function (e) { return (Date.now() - new Date(e.occurred_at).getTime()) <= 90 * 86400000; }).length;
+      }
+      s.log_more = s.log_total > s.log.length;
+      logShown = Math.max(LOG_LIMIT, Math.min(logShown, s.log.length));
       var site = $('[data-licence-site]');
       var previous = site.value;
       site.replaceChildren(el('option', { value: '', text: s.multiple_sites_enabled ? 'Choose site' : 'Not assigned' }));
@@ -447,7 +476,9 @@
       root.setAttribute('aria-busy', 'false');
     }
 
-    $('[data-lic-log-more]').addEventListener('click', function () { showAllLog = !showAllLog; if (state) renderLog(state); });
+    var logCount = el('p', { className: 'lic-footnote', role: 'status', hidden: '' });
+    $('[data-lic-log-more]').before(logCount);
+    $('[data-lic-log-more]').addEventListener('click', function (e) { moreLog(e.currentTarget); });
 
     function syncKind() {
       var special = $('[data-licence-kind]').value === 'special';

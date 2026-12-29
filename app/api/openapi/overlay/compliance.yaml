@@ -598,6 +598,32 @@ operations:
     summary: End manager
   compliant_compliant_licensing_get_licensing:
     summary: Get licensing
+  compliant_compliant_licensing_get_older_log:
+    summary: Older licensing log entries
+    parameters:
+      - name: before
+        in: query
+        required: true
+        description: The id of the last entry you have. Returns the ones after it, which are older.
+        schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        description: How many entries to return.
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    response:
+      description: The entries, newest first.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [log, has_more]
+        properties:
+          has_more: {type: boolean, description: Whether any are left after these.}
+          log:
+            type: array
+            items: {type: object, additionalProperties: true}
+      example:
+        log: []
+        has_more: false
   compliant_compliant_licensing_licence_fee_paid:
     summary: Licence fee paid
   compliant_compliant_licensing_licence_renewed:

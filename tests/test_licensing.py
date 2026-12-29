@@ -260,19 +260,64 @@ def test_log_checks_and_the_inspector_pack(world):
     assert b'href="/compliant/nz-alcohol/licensing" hidden' not in client.get("/compliant/nz-alcohol").data
 
 
-def test_the_inspector_pack_leaves_nothing_out(world, db):
-    """CUSTOMS-HISTORY-200: the pack stopped at the newest 200 log entries, as the page does."""
+def _busy_log(world, db, days_ago=0):
+    """The first refusal, then 205 later ones, two at each time."""
     logged = {"kind": "id_refusal", "description": "The first refusal", "location": "Shop"}
     assert world["client"].post("/api/compliant/licensing/log", json=logged).status_code == 201
     first = db.query(LicensingLogEntry).filter_by(org_id=world["org"].id).one()
+    first.occurred_at -= timedelta(days=days_ago)
     for n in range(1, 206):
         db.add(
             LicensingLogEntry(
                 org_id=first.org_id, kind="id_refusal", description=f"Refusal {n}",
-                occurred_at=first.occurred_at + timedelta(minutes=n),
+                occurred_at=first.occurred_at + timedelta(minutes=(n + 1) // 2),
             )
         )  # fmt: skip
     db.commit()
+
+
+def test_every_log_entry_can_be_reached_from_the_newest(world, db):
+    """LICENSING-WINE-LISTS-CAPPED: nothing past the newest 200 could be seen on the page."""
+    _busy_log(world, db, days_ago=1)
+    client = world["client"]
+    page = client.get("/api/compliant/licensing").get_json()
+    assert (page["log_total"], page["log_recent"]) == (206, 206)  # the page used to count only what it was sent
+    seen = page["log"]
+    # Somebody logs one meanwhile: nothing is skipped or repeated.
+    client.post("/api/compliant/licensing/log", json={"kind": "incident", "description": "Meanwhile"})
+    while True:
+        url = f"/api/compliant/licensing/log?limit=4&before={seen[-1]['id']}"
+        older = client.get(url).get_json()
+        seen = seen + older["log"]
+        if not older["has_more"]:
+            break
+    assert len(seen) == len({e["id"] for e in seen}) == 206
+    assert seen[-1]["description"] == "The first refusal"
+
+
+def test_the_recent_count_leaves_out_what_is_older_than_90_days(world, db):
+    _busy_log(world, db, days_ago=91)
+    page = world["client"].get("/api/compliant/licensing").get_json()
+    assert (page["log_total"], page["log_recent"]) == (206, 0)
+
+
+def test_older_entries_are_refused_without_one_from_this_log(world, db):
+    from app.features.compliant.modules.nz_alcohol.licensing import older_log
+    from tests.factories import OrganisationFactory
+
+    _busy_log(world, db)
+    client, url = world["client"], "/api/compliant/licensing/log"
+    mine = db.query(LicensingLogEntry).filter_by(org_id=world["org"].id).first()
+    for asked in ("", "?before=nonsense", f"?before={world['org'].id}", f"?before={mine.id}&limit=0"):
+        assert client.get(url + asked).status_code == 400, asked
+    other = OrganisationFactory().id
+    with pytest.raises(LookupError):
+        older_log(db, other, mine.id, 50)
+
+
+def test_the_inspector_pack_leaves_nothing_out(world, db):
+    """CUSTOMS-HISTORY-200: the pack stopped at the newest 200 log entries, as the page did."""
+    _busy_log(world, db)
     pack = world["client"].get("/api/compliant/licensing/pack.pdf")
     text = " ".join(page.extract_text() for page in PdfReader(BytesIO(pack.data)).pages)
     assert "The first refusal" in " ".join(text.split())
