@@ -305,8 +305,24 @@
       if (!until) return;
       // The date field can't show a time. Sending the same day would move an earlier cutoff to the end of that day,
       // and could give back access that has already ended.
-      if (until === endDay(p)) { say(p.display_name + "'s end date is still " + formatDate(p.access_expires_at) + '. Choose another day to change it.', true); return; }
+      if (until === endDay(p)) return sayEndDate(p);
       await savePerson(p, { role: p.role, access_expires_at: until }, function (user) { return ' has access until ' + formatDate(user.access_expires_at) + '.'; });
+    }
+
+    // Nothing was picked, so nothing is sent. Another admin may have moved the date since, so it's read again first.
+    async function sayEndDate(p) {
+      var now;
+      try {
+        now = ((await api('GET', '/org/users')).users || []).find(function (x) { return x.id === p.id; });
+      } catch (_) { /* said below */ }
+      if (!now) { say('Nothing was changed for ' + p.display_name + '. Choose another day to change their end date.', false); return; }
+      replacePerson(now);
+      if (now.access_expires_at === p.access_expires_at && now.role === p.role) {
+        say(p.display_name + "'s end date is still " + formatDate(p.access_expires_at) + '. Choose another day to change it.', true);
+      } else {
+        var ends = now.access_expires_at ? 'their access ends ' + formatDate(now.access_expires_at) : 'their access has no end date';
+        say(p.display_name + ' was changed while you had this open: they are ' + roleLabel(now.role) + ' and ' + ends + '. Nothing was saved.', false);
+      }
     }
 
     // Sends what this page showed with the change, so an old page can't undo what another admin did meanwhile.
