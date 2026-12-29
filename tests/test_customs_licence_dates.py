@@ -23,7 +23,7 @@ from tests.test_excise import world  # noqa: F401 -- shared fixture
 from tests.test_excise_duty_paid import charged
 from tests.test_excise_no_licence import named, tracked
 from tests.test_excise_per_cca import _dispatch_for_home_consumption, two_ccas  # noqa: F401 -- shared fixture
-from tests.test_excise_site_switch import AUG, JUL, OCT, SEP, TODAY, switch  # noqa: F401 -- shared fixture
+from tests.test_excise_site_switch import AUG, JUL, OCT, SEP, TODAY, resize, switch  # noqa: F401 -- shared fixture
 
 WHY = "Typed the day we registered it"
 API = "/api/compliant/nz-alcohol"
@@ -126,6 +126,28 @@ def test_cover_taken_from_a_lodged_sale_is_refused(books):
         books.db.rollback()
     # Up to that day is fine.
     assert look(books, licence, "2026-07-10")["uncovered"]["count"] == 0
+
+
+@pytest.mark.parametrize("units", [4, 2])
+def test_an_edited_sale_keeps_the_cover_it_was_lodged_under(books, units):
+    """Codex on !1082: the edit took the stock again in a new record, so the 3 bottles July declared lost their licence."""
+    licence = books.licence("CCA-1", books.main)
+    sale = books.sell(3, JUL, number="INV-7")
+    books.lodge(JUL, licence)
+    resize(books, sale, units)
+    with pytest.raises(licence_dates.LodgedCoverError, match=r"INV-7 on 10 Jul 2026 is on a lodged entry \(July"):
+        look(books, licence, "2026-07-15")
+    books.db.rollback()
+
+
+def test_an_edited_sale_no_entry_has_can_lose_its_cover(books):
+    """July was lodged without it, and a mistaken correction then brought it under the licence."""
+    licence = books.licence("CCA-1", books.main, since="2026-07-15")
+    sale = books.sell(3, JUL)
+    books.lodge(JUL, licence)
+    correct(books, licence, "2026-01-01")
+    resize(books, sale, 4)
+    assert correct(books, licence, "2026-07-15")["uncovered"]["count"] == 1
 
 
 def test_a_late_sale_carried_by_another_months_entry_cannot_lose_its_cover(books):

@@ -347,7 +347,8 @@ def _entry_changes(before: dict, after: dict) -> list[dict]:
 
 
 def _refuse_lodged(moved, paid) -> None:
-    """A lodged entry named these under a licence: new dates can't say no licence, or another, covered them."""
+    """A lodged entry named these under a licence: new dates can't say no licence, or another, covered them. An edited
+    invoice's stock is taken again in a new record, so a sale is also looked up by its invoice and product."""
     named = {
         row.get("record")
         for entry in paid.entries
@@ -355,6 +356,8 @@ def _refuse_lodged(moved, paid) -> None:
         if row.get("record")
     }
     for removal, before, _now in moved:
+        sale = (before, removal.invoice_id, removal.item.source_output_id)
+        declared = paid.sales.declared_under.get(sale) if removal.kind == "sale" and removal.invoice_id else None
         for entry in paid.entries:
             if entry.licence_id is None or entry.licence_id != before:
                 continue
@@ -363,7 +366,8 @@ def _refuse_lodged(moved, paid) -> None:
                 # Not one a mistaken correction brought under the licence since: no entry has that yet.
                 before in paid.place.covering_at(removal, entry.created_at)
             )
-            if removal.record in named or (inside and had_it):
+            declared_here = declared and entry.period_start <= date.fromisoformat(declared) <= entry.period_end
+            if removal.record in named or declared_here or (inside and had_it):
                 label = excise.period_label(entry.period_start, entry.period_end + timedelta(days=1))
                 raise LodgedCoverError(
                     f"{removal.reference} on {_day(removal.occurred_on)} is on a lodged entry ({label}), and these dates "
