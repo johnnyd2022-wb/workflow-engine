@@ -1367,15 +1367,44 @@ def _in_force(licence, start: date, end: date) -> bool:
     return licence.valid_from < end and (licence.valid_until is None or licence.valid_until >= start)
 
 
+@dataclass
+class _Unsettled:
+    """What earlier periods leave for one entry. Anything ``open`` keeps an entry there for it, whoever's it is."""
+
+    owed: list[dict]
+    credits: list[dict]
+    left_out: list[dict]
+    duty_paid: list[dict]
+    to_check: list[dict]
+
+    @property
+    def open(self) -> bool:
+        return bool(self.owed or self.to_check)
+
+
+def unsettled(session: Session, org_id: UUID, start: date, licence_id: UUID | None, paid) -> _Unsettled:
+    """What is still to charge or to check on the entry from ``start``: the one place that says so. A draft shows it,
+    and whether an ended licence still has an entry at all depends on it (``_closing_period``)."""
+    late = _late_adjustments(session, org_id, start, licence_id, paid)
+    to_check = [row for row in paid.to_check(licence_id) if row["belongs_to"] < start.isoformat()]
+    return _Unsettled(*late, to_check)
+
+
+def _is_nil(entry: dict) -> bool:
+    """Whether there is nothing to charge or to check on a draft."""
+    return not any(entry[part] for part in ("lines", "adjustments", "problems", "to_check"))
+
+
 def _closing_period(session: Session, org_id: UUID, licence, frequency: str, paid) -> tuple[date, date] | None:
-    """Where an ended licence declares sales recorded after its last entry was lodged: the period straight after that
-    entry, whether that is an ordinary unfiled entry or an extra one after expiry. None when nothing is owed."""
+    """Where an ended licence settles sales recorded after its last entry was lodged: the period straight after that
+    entry, whether that is an ordinary unfiled entry or an extra one after expiry. None when there is nothing to charge
+    or to check."""
     lodged = _lodged_for(paid, licence.id)
     if licence.valid_until is None or not lodged:
         return None
     start = max(entry.period_end for entry in lodged) + timedelta(days=1)
     # This can be an ordinary unfiled entry. Keep it reachable just like an extra closing entry.
-    if not _late_adjustments(session, org_id, start, licence.id, paid)[0]:
+    if not unsettled(session, org_id, start, licence.id, paid).open:
         return None
     return entry_period(start, frequency, lodged)[:2]
 
@@ -1626,7 +1655,8 @@ def draft(
     current = compute_lines(session, org_id, removals, start)
     # Rates are taken at the period's start; a lodged snapshot above keeps the rates it was filed with.
     base["rates_guide"] = excise_tariff.guide_status(start)
-    adjustments, credits, late_left_out, late_paid = _late_adjustments(session, org_id, start, licence_id, paid)
+    late = unsettled(session, org_id, start, licence_id, paid)
+    adjustments, credits, late_left_out, late_paid = late.owed, late.credits, late.left_out, late.duty_paid
     current["returns"] = paid.describe(current["returns"] + credits)
     current["not_alcohol"] = _join_left_out(current["not_alcohol"], late_left_out)
     late_removals.add_to_totals(current, adjustments)
@@ -1646,7 +1676,7 @@ def draft(
         "status": "draft",
         "adjustments": adjustments,
         "left_out": late_removals.left_out_of_draft(session, org_id, start, licence_id),
-        "to_check": [row for row in paid.to_check(licence_id) if row["belongs_to"] < start.isoformat()],
+        "to_check": late.to_check,
         "declared_elsewhere": elsewhere,
         "duty_paid": duty_paid + late_paid,
     }
@@ -2444,7 +2474,7 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
             "action_label": "Register CCA licences",
             "overdue": today > due,
         }
-    nil = not current["lines"] and not current["adjustments"] and not current["problems"]
+    nil = _is_nil(current)
     entry = current.get("entry") or {}
     if nil:
         what = "nil return"
@@ -2458,6 +2488,8 @@ def reminder(session: Session, org_id: UUID, profile, today: date | None = None)
         if len(waiting) > 1
         else ""
     )
+    if doubtful := len(current["to_check"]):
+        more = f" Check {doubtful} sale{'' if doubtful == 1 else 's'} an earlier entry may already have.{more}"
     unanswered = sum(w["went_out"] is None for w in current["credited_waiting"])
     unmatched = len(current["credited_waiting"]) - unanswered
     if unmatched:
