@@ -7,7 +7,9 @@ Written before the implementation. Reuses the margins world (sales, mapping, alc
 
 from __future__ import annotations
 
-from tests.costing_helpers import D, complete, output_defs, price, produced_lots, workflow
+from app.core.db.models.step import Step
+from app.core.db.repositories.execution_repo import ExecutionRepository
+from tests.costing_helpers import D, complete, price, produced_lots
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 from tests.test_costing_margins import GIN, _row, world  # noqa: F401 -- fixture re-export
 
@@ -22,15 +24,18 @@ def _bottled_batch(world, db):
     org, client = world["org"], world["client"]
     spirit = lot(db, org.id, "Neutral spirit", 10, "L")
     price(db, org.id, spirit.id, 90, 10)
-    # It bottles the mapped product: the world's gin output, by identity (NAMEID-EXCISE).
+    # It bottles the mapped product, by identity (NAMEID-EXCISE): a batch of the workflow that makes the world's gin.
     gin = str(output_for(db, org.id, GIN))
-    execution, (step,) = workflow(db, org.id, [[{"id": gin, "name": GIN, "unit": "bottles"}]])
+    maker = next(s for s in db.query(Step).filter(Step.org_id == org.id) if gin in [o["id"] for o in s.outputs or []])
+    execution = ExecutionRepository(db).create_execution(org_id=org.id, process_id=maker.process_id)
+    db.commit()
+    (step,) = execution.execution_steps
     complete(
         client,
         execution,
         step,
         [(spirit, 10, "L")],
-        [{"name": GIN, "quantity": 10, "unit": "bottles", "output_id": output_defs(step)[0]["id"]}],
+        [{"name": GIN, "quantity": 10, "unit": "bottles", "output_id": gin}],
     )
     (bottles,) = produced_lots(db, org.id, step.id)
     return bottles
