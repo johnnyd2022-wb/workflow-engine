@@ -4,6 +4,7 @@ closed it, when and why; someone who can only read is never offered it."""
 # ruff: noqa: F811 -- re-exported pytest fixtures
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import pytest
 from playwright.sync_api import expect
@@ -105,6 +106,50 @@ def test_an_old_open_customs_record_is_never_out_of_reach(visit, client, db):
     expect(waiting).to_have_count(0)
     page.get_by_role("button", name="Show older records").click()
     expect(history.last).to_contain_text("by Ana Smith: Moved to NZ")
+
+
+@pytest.mark.parametrize("when", ["opening the page", "asking for older records", "after closing one"])
+def test_an_older_server_never_lists_another_checks_records_here(visit, client, db, monkeypatch, when):
+    """Codex on !1091: during a rollback the server ignores the check asked for, so another's could be closed here."""
+    from flask import jsonify, request
+
+    from app.features.compliant.models import ComplianceRecord
+    from app.features.compliant.service import ComplianceService
+
+    many_customs(client, db, 60, control="record-retention")
+    _customs(client, status="open", title="Offshore backup")
+    other = db.get(ComplianceRecord, UUID(_customs(client, status="open", title="Dispatch")))
+    other.control_id = "movement-evidence"
+    db.commit()
+    new = client.application.view_functions["compliant.compliant_api.list_records"]
+
+    def answer():
+        if "control" not in request.args:
+            return new()
+        service = ComplianceService(db)
+        records = service.serialised_records(service.records(client.org_id, "customs-alcohol"))
+        return jsonify({"records": records[:200], "total_count": len(records)})
+
+    def roll_back():
+        monkeypatch.setitem(client.application.view_functions, "compliant.compliant_api.list_records", answer)
+
+    if when == "opening the page":
+        roll_back()
+    page = visit(CUSTOMS_PAGE)
+    offshore = page.locator(".customs-rec-row", has_text="Offshore backup")
+    expect(offshore).to_have_count(1)
+    if when == "asking for older records":
+        roll_back()
+        page.get_by_role("button", name="Show older records").click()
+    if when == "after closing one":
+        roll_back()
+        offshore.get_by_text("Close this record").click()
+        offshore.get_by_label("What was done").fill("Moved to NZ")
+        offshore.get_by_role("button", name="Close record").click()
+        expect(offshore).to_contain_text("Moved to NZ")
+    expect(page.get_by_text("biz-e is being updated")).to_be_visible()
+    expect(page.get_by_text("Dispatch")).to_have_count(0)
+    expect(offshore).to_have_count(1)
 
 
 def test_a_reported_wine_problem(visit, client):
