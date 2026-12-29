@@ -253,7 +253,7 @@ def test_each_licence_left_to_lodge_opens_from_the_whole_business_entry(sales_pa
         sales_page.set_viewport_size({"width": width, "height": height})
         sales_page.goto(f"{BASE}/compliant/nz-alcohol/customs?period={this.isoformat()}")
         pressed = sales_page.locator(".excise-cca[aria-pressed='true']")
-        for number in ("CCA-2", "CCA-3", "CCA-2"):
+        for number in ("CCA-2", "CCA-2", "CCA-3", "CCA-2"):  # the same one twice, then another
             button = sales_page.locator(".excise-cca", has_text=number)
             expect(button).to_be_visible()
             expect(pressed).to_have_count(0)

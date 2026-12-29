@@ -8,10 +8,13 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 
+from app.core.db.models.inventory_item import InventoryItem
 from app.core.db.models.inventory_movement import InventoryMovement
 from app.core.db.models.organisation import Organisation
 from app.core.db.models.site import Site
+from app.core.db.models.site_transfer import SiteStockReceipt, SiteStockTransfer
 from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.user import User
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
@@ -19,8 +22,10 @@ from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
 from app.features.compliant.modules.nz_alcohol import excise, late_removals, premises
 from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
+from app.features.compliant.platform.stock_movements import evaluate_stock_movement, prepare_stock_movement
 from app.features.crm.models.crm_task import CRMTask
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
+from app.features.site_transfers import service as site_transfers
 from app.features.sites.service import ensure_default
 from app.features.tastings.models import Tasting, TastingAllocation, TastingStockLot
 from app.features.tastings.services import tasting_service
@@ -31,6 +36,7 @@ from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
 from tests.test_excise_duty_paid import charged
 from tests.test_excise_old_rows import BATCH, LOT, make_old
+from tests.test_excise_per_cca import HOME_CONSUMPTION
 from tests.test_tastings import payload
 
 JUL, AUG, SEP, OCT, NOV = (date(2026, month, 1) for month in (7, 8, 9, 10, 11))
@@ -151,6 +157,14 @@ def switch(world):
     yield made
     db, org_id = made.db, made.org_id
     db.rollback()
+    # Test-only evidence purge, as tests/test_site_transfers.py does: receipt proof is immutable.
+    db.execute(text("SELECT set_config('app.migration_mode','1',true)"))
+    arrived = db.query(InventoryItem).filter(
+        InventoryItem.org_id == org_id, InventoryItem.transfer_receipt_id.isnot(None)
+    )
+    arrived.update({"transfer_receipt_id": None, "supplier_batch_number": None}, synchronize_session=False)
+    for model in (SiteStockReceipt, SiteStockTransfer):
+        db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     for model in (TastingAllocation, TastingStockLot, Tasting, CRMTask, InventoryMovement):
         db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     for model in (ExciseLeftOutRemoval, ExciseLodgement, CustomsCoverage, CustomsLicence):
@@ -202,6 +216,71 @@ def test_a_registered_area_still_counts_back_at_one_site(switch):
     switch.sell(3, JUL, lot=lot)  # late, in the month its licence lodged
     assert charged(switch.lodge(AUG).snapshot) == 7
     assert charged(switch.draft(SEP)) == 0
+
+
+@pytest.fixture
+def sent_home(switch):
+    """July lodged with nothing as one site, then a bond store under CCA-2; the main site is under no licence. Six
+    bottles go from the bond to the main site as a removal on 20 July, and four of them are sold there on the 22nd."""
+    switch.lodge(JUL)
+    switch.several()
+    bond = switch.second_site()
+    switch.bond_licence = switch.licence("CCA-2", bond, kind="oss")
+    transfer = dispatch(switch, switch.second_lot(bond), switch.main, HOME_CONSUMPTION)
+    arrived = receive(switch, transfer)
+    switch.world["sell"](arrived, "4", date(2026, 7, 22), "INV-HOME")
+    return switch
+
+
+def dispatch(switch, lot, to, approval, units="6", on="2026-07-20"):
+    actor = switch.db.query(User).filter_by(org_id=switch.org_id).first()
+    data = {
+        "source_item_id": str(lot.id),
+        "destination_site_id": str(to.id),
+        "destination_location_id": None,
+        "quantity": units,
+        "carrier": "Own van",
+        "consignment_reference": "MV-1",
+        "occurred_on": on,
+        "approval": {**approval, "measured_on": on},
+    }
+    sent, _ = site_transfers.dispatch(
+        switch.db, switch.org_id, actor.id, str(uuid4()), data, evaluate_stock_movement, prepare_stock_movement
+    )
+    switch.db.commit()
+    return sent
+
+
+def receive(switch, sent, on="2026-07-21"):
+    data = {"quantity": str(sent.quantity), "occurred_on": on}
+    receipt, _ = site_transfers.receive(
+        switch.db, switch.org_id, sent.created_by_user_id, sent.id, str(uuid4()), data, evaluate_stock_movement
+    )
+    switch.db.commit()
+    lots = switch.db.query(InventoryItem).filter_by(org_id=switch.org_id, transfer_receipt_id=receipt.id)
+    return lots.one()
+
+
+def test_bottles_sent_out_as_a_removal_owe_nothing_when_sold(sent_home):
+    """Codex on !1058: August charged for the dispatch and for selling the same bottles."""
+    licence = sent_home.bond_licence
+    assert charged(sent_home.draft(AUG, licence)) == 6
+    sent_home.lodge(AUG, licence)
+    assert charged(sent_home.draft(SEP, licence)) == 0
+
+
+def test_bottles_sent_out_as_a_removal_pay_once_back_at_one_site(sent_home):
+    """In a month still to lodge, and late in one lodged before."""
+    sent_home.lodge(AUG, sent_home.bond_licence)
+    bond = sent_home.db.query(Site).filter_by(org_id=sent_home.org_id, name="Bond store").one()
+    sent = dispatch(
+        sent_home, sent_home.second_lot(bond, "BOND-9"), sent_home.main, HOME_CONSUMPTION, "5", "2026-09-04"
+    )
+    sent_home.world["sell"](receive(sent_home, sent, "2026-09-05"), "3", date(2026, 9, 6), "INV-SEP")
+    sent_home.several(False)
+    assert charged(sent_home.draft(SEP)) == 5
+    sent_home.lodge(SEP)
+    assert charged(sent_home.draft(OCT)) == 0
 
 
 def test_every_licence_with_an_entry_to_lodge_has_its_link(switch):

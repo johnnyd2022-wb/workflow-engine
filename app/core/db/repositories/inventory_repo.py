@@ -5,6 +5,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
 from sqlalchemy import Numeric, and_, case, exists, func, or_, text, true
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.backend.event_writer import EventWriter
@@ -511,6 +512,21 @@ class InventoryRepository:
             _ = item.updated_at
             return item
 
+    def sellable_lots(self, org_id: UUID, source_output_ids):
+        """The ids of the lots a sale of these workflow outputs could take from now, as a query."""
+        from app.core.services.lot_holds import held_lot_ids_subquery
+
+        return self.db.query(InventoryItem.id).filter(
+            InventoryItem.org_id == org_id,
+            InventoryItem.source_output_id.in_(source_output_ids),
+            InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
+            producer_goods_predicate(),
+            physical_stock_predicate(),
+            InventoryItem.quantity > 0,
+            # GL-P02: a lot on quality hold is never matched to a sale; the next lot is.
+            InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
+        )
+
     def consume_final_product_fifo(
         self,
         org_id: UUID,
@@ -522,6 +538,7 @@ class InventoryRepository:
         correlation_id: UUID | None = None,
         site_id: UUID | None = None,
         label: str | None = None,
+        within: set[UUID] | None = None,
     ) -> list[dict]:
         """Consume `quantity` units of the FINAL_PRODUCT lots made from workflow output
         `source_output_id` (`steps.outputs[].id`, wb NAMEID-FIFO), draining
@@ -539,6 +556,9 @@ class InventoryRepository:
         each make a "Gin 700ml", and either can be renamed. A lot with no output id (stock
         entered before outputs were linked) is never drawn here. `label` is display text for
         error messages only.
+
+        `within` is the lots the caller locked before it changed any stock, when it takes for several
+        sale lines: one that turned up since isn't used, because locking it now could deadlock.
         """
         if not isinstance(source_output_id, UUID):
             raise ValueError("Say which product (workflow output) to take stock from")
@@ -547,7 +567,6 @@ class InventoryRepository:
         if needed is None or not needed.is_finite() or needed <= 0:
             raise ValueError("quantity must be a positive finite number")
         from app.core.db.site_operations import resolve_site
-        from app.core.services.lot_holds import held_lot_ids_subquery
 
         selected_site = resolve_site(self.db, org_id, site_id)
 
@@ -563,24 +582,13 @@ class InventoryRepository:
             # 20261226001, must not stop every sale from matching. The rest follow, oldest first.
             batch_number = InventoryItem.extra_data["batch_number"].astext
             batch_number_sort = case((batch_number.op("~")(r"^-?[0-9]+$"), batch_number.cast(Numeric)))
-            matching = (
-                self.db.query(InventoryItem.id)
-                .filter(
-                    InventoryItem.org_id == org_id,
-                    InventoryItem.source_output_id == source_output_id,
-                    InventoryItem.inventory_type == InventoryType.FINAL_PRODUCT.value,
-                    producer_goods_predicate(),
-                    physical_stock_predicate(),
-                    InventoryItem.quantity > 0,
-                    # GL-P02: a lot on quality hold is never matched to a sale; the next lot is.
-                    InventoryItem.id.not_in(held_lot_ids_subquery(org_id)),
-                )
-                .order_by(
-                    batch_number_sort.asc().nulls_last(),
-                    InventoryItem.purchase_date.asc().nulls_last(),
-                    InventoryItem.created_at.asc(),
-                )
+            matching = self.sellable_lots(org_id, [source_output_id]).order_by(
+                batch_number_sort.asc().nulls_last(),
+                InventoryItem.purchase_date.asc().nulls_last(),
+                InventoryItem.created_at.asc(),
             )
+            if within is not None:
+                matching = matching.filter(InventoryItem.id.in_(within))
             if selected_site is not None:
                 matching = matching.filter(InventoryItem.site_id == selected_site)
             items = self.lock_lots(org_id, lambda: [lot_id for (lot_id,) in matching])
@@ -738,33 +746,43 @@ class InventoryRepository:
             self.db.commit()
         return {"inventory_item_id": str(item.id), "quantity_consumed": str(amount), "unit": item.unit}
 
-    def lock_lots(self, org_id: UUID, find) -> list[InventoryItem]:
+    def lock_lots(self, org_id: UUID, find, *, wait: bool = True) -> list[InventoryItem] | None:
         """Lock the lots whose ids ``find()`` returns and read them again, in the order it returns them. A sale may
         have changed one since it was loaded.
 
         Lots are locked by id everywhere, so two requests that need the same ones can't each hold what the other is
         waiting for. Which lots those are can change while this waits, so ``find`` is asked again once they are held.
         If it names others, everything taken here is let go (the savepoint) and it starts over with those as well.
+        One that isn't this business's, or doesn't exist, is left out of the answer.
 
         The transaction must hold no other lot yet, or the order means nothing: lock everything it needs in one call.
         Tests refuse it otherwise (``tests/lock_order.py``).
+
+        ``wait=False`` returns None when somebody else holds one: for a caller that has already written stock events,
+        which hold a lock that whoever has the lot may be waiting for.
         """
         self.db.flush()
         wanted = set(find())
         while True:
             savepoint = self.db.begin_nested()
-            lots = {
-                lot.id: lot
-                for lot in self.db.query(InventoryItem)
-                .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(wanted))
-                .order_by(InventoryItem.id)
-                .with_for_update()
-                .populate_existing()
-            }
+            try:
+                lots = {
+                    lot.id: lot
+                    for lot in self.db.query(InventoryItem)
+                    .filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(wanted))
+                    .order_by(InventoryItem.id)
+                    .with_for_update(nowait=not wait)
+                    .populate_existing()
+                }
+            except OperationalError as exc:
+                if wait or getattr(exc.orig, "pgcode", None) != "55P03":  # lock_not_available
+                    raise
+                savepoint.rollback()
+                return None
             found = find()
             if wanted.issuperset(found):
                 savepoint.commit()
-                return [lots[lot_id] for lot_id in found]
+                return [lots[lot_id] for lot_id in found if lot_id in lots]
             savepoint.rollback()
             wanted.update(found)
 
@@ -1014,6 +1032,7 @@ class InventoryRepository:
             created_by_user_id=user_id,
         )
         self.db.add(transfer)
+        self.db.flush()  # gives the transfer the id its event names
         EventWriter(self.db, org_id).emit(
             event_type="inventory_item.quantity_adjusted",
             entity_type="inventory_item",
@@ -1025,6 +1044,7 @@ class InventoryRepository:
                 "delta": str(-amount),
                 "reason": "stock_transfer",
                 "reference": f"moved to {new_item.id}",
+                "transfer_id": str(transfer.id),
             },
             diff={"quantity": {"before": quantity_before, "after": str(item.quantity)}},
         )
