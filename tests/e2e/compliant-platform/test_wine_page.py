@@ -66,7 +66,7 @@ def _add_shipments(org_id, days_back):
             sample = n in (1, 106)
             details = {
                 "kind": "trade_sample" if sample else "commercial",
-                "litres": "12.5" if sample else "450",
+                "litres": "0.375" if sample else "450",
                 "market": "GB",
                 "consignee": "The First Buyer" if n == 106 else f"Harbour Wines & Spirits {n}",
             }
@@ -100,6 +100,7 @@ def test_the_consignments_on_record_can_all_be_read(admin_page: Page, size):
     expect(rows.nth(0)).to_contain_text("450 L")
     expect(rows.nth(0)).to_contain_text("Shipped 20 Dec 2026 · Customs entry TSW-0")
     expect(rows.nth(1)).to_contain_text("Trade sample")
+    expect(rows.nth(1)).to_contain_text("0.375 L")
     expect(shipments).to_contain_text("Showing 5 of 107 consignments.")
     # Somebody records more meanwhile, shipped between the oldest two: the oldest must still be reached.
     _add_shipments(org_id, [105] * 50)

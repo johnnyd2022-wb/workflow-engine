@@ -236,8 +236,8 @@
         var d = row.details;
         list.append(el('li', { className: 'wine-row' }, [
           el('div', { className: 'wine-row__main' }, [
-            el('strong', { text: d.consignee + ', ' + d.market }),
-            el('span', { className: 'wine-row__summary', text: num(d.litres, 2) + ' L' + (row.lot_name ? ' of ' + row.lot_name : '') }),
+            el('strong', { text: [d.consignee || 'Consignee not recorded', d.market].filter(Boolean).join(', ') }),
+            el('span', { className: 'wine-row__summary', text: num(d.litres, 20) + ' L' + (row.lot_name ? ' of ' + row.lot_name : '') }),
             el('span', { className: 'wine-row__meta', text: ['Shipped ' + fmtDate(row.period_start),
               row.evidence_reference ? 'Customs entry ' + row.evidence_reference : null,
               references[d.eligibility_id] ? 'Eligibility ' + references[d.eligibility_id] : null].filter(Boolean).join(' · ') }),

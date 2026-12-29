@@ -471,6 +471,49 @@ def test_every_consignment_can_be_reached_from_the_latest_to_ship(db, wine_org):
     assert seen[-1]["lot_name"] == lot.name
 
 
+def test_only_shipments_are_listed_among_other_customs_records(db, wine_org):
+    """Codex on !1096: a ticked check was listed as a shipment to nobody, and an odd lot id broke the whole page."""
+    from app.features.compliant.models import ComplianceRecord
+
+    org, client = wine_org
+    lot = _bottled_org(db, client, org.id)
+    _exporting(client)
+    ticked = {"framework": "wine-export", "control": "customs-export-clearance", "title": "Checked Customs paperwork"}
+    assert client.post("/api/compliant/wine/records", json=ticked).status_code == 201
+    _consignments(db, org.id, lot, count=3)
+
+    def add(details, days_ago):
+        db.add(
+            ComplianceRecord(
+                org_id=org.id, framework_slug="wine-export", control_id="customs-export-clearance",
+                record_type="lodgement", status="complete", title="Added another way",
+                period_start=date.today() - timedelta(days=days_ago), details=details,
+            )
+        )  # fmt: skip
+        db.commit()
+
+    sent = {"kind": "commercial", "litres": "2", "market": "AU", "consignee": "Odd lot"}
+    add({"lot_id": "LOT-42"}, 0)
+    add({"eligibility_id": ["not", "text"], "kind": 7, "litres": "lots"}, 0)
+    add({**sent, "lot_id": "LOT-42"}, 0)  # on the first page
+    add({**sent, "lot_id": ["LOT-42"], "litres": "0.375", "consignee": None}, 30)  # on the next one
+
+    register = client.get("/api/compliant/wine").get_json()["export"]
+    assert register["consignment_total"] == len(register["consignments"]) == 5
+    since = date.fromisoformat(register["levy"]["year_start"])
+    shipments = ((0, 1), (0, 1), (0, 2), (30, 0.375))  # the third of the first three is a sample
+    this_year = sum(litres for days, litres in shipments if date.today() - timedelta(days=days) >= since)
+    assert register["levy"]["litres_exported"] == this_year
+    first = next(r for r in register["consignments"] if r["details"]["consignee"] == "Odd lot")
+    assert (first["lot_name"], first["details"]["lot_id"]) == (None, None)
+    url = f"/api/compliant/wine/export/consignments?limit=1&before={register['consignments'][3]['id']}"
+    page = client.get(url)
+    assert page.status_code == 200, page.get_json()
+    (last,) = page.get_json()["consignments"]
+    assert last["details"]["litres"] == "0.375" and last["details"]["consignee"] is None
+    assert page.get_json()["has_more"] is False
+
+
 def test_older_consignments_are_refused_without_one_of_yours(db, wine_org):
     from app.features.compliant.modules.nz_alcohol.wine.register import older_consignments
 

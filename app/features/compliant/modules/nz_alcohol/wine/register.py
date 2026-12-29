@@ -366,37 +366,72 @@ def _levy_year(day: date) -> tuple[date, date]:
     return start, date(start.year + 1, 6, 30)
 
 
-def _consignments(session: Session, org_id: UUID) -> list[ComplianceRecord]:
-    """Every shipment on record, the latest to ship first."""
+def _shipment(row: ComplianceRecord) -> dict:
+    """What a record under this check says about a shipment. Its details can be anything: a ticked checklist item has
+    none, and a record added another way can hold whatever it was sent. What can't be read is None."""
+    details = row.details if isinstance(row.details, dict) else {}
+
+    def words(key):
+        value = details.get(key)
+        return value.strip() or None if isinstance(value, str) else None
+
+    try:
+        lot_id = UUID(words("lot_id") or "")
+    except ValueError:
+        lot_id = None
+    return {
+        "kind": words("kind"),
+        "litres": _stored(details.get("litres")),
+        "market": words("market"),
+        "consignee": words("consignee"),
+        "eligibility_id": words("eligibility_id"),
+        "lot_id": lot_id,
+    }
+
+
+def _clearances(session: Session, org_id: UUID) -> list[tuple[ComplianceRecord, dict]]:
+    """Every record of Customs clearance with its ``_shipment``, the latest to ship first."""
     rows = [
         r
         for r in _records(session, org_id, "wine-export", "customs-export-clearance")
         if r.status != "superseded" and not is_closing(r)
     ]
-    return sorted(rows, key=lambda r: (r.period_start or date.min, r.created_at, r.id), reverse=True)
+    rows.sort(key=lambda r: (r.period_start or date.min, r.created_at, r.id), reverse=True)
+    return [(r, _shipment(r)) for r in rows]
 
 
-def _with_lot_names(session: Session, org_id: UUID, rows: list[ComplianceRecord]) -> list[dict]:
-    lots = {UUID((r.details or {})["lot_id"]) for r in rows if (r.details or {}).get("lot_id")}
+def _consignments(clearances: list[tuple[ComplianceRecord, dict]]) -> list[tuple[ComplianceRecord, dict]]:
+    """The ones that are shipments, not proof that the check was done."""
+    return [(row, sent) for row, sent in clearances if sent["kind"] in CONSIGNMENT_KINDS and sent["litres"] > 0]
+
+
+def _consignment_dicts(session: Session, org_id: UUID, rows: list[tuple[ComplianceRecord, dict]]) -> list[dict]:
+    lots = {sent["lot_id"] for _row, sent in rows if sent["lot_id"]}
     names = {}
     if lots:
         found = session.query(InventoryItem.id, InventoryItem.name)
         names = dict(found.filter(InventoryItem.org_id == org_id, InventoryItem.id.in_(lots)).tuples())
     return [
         {
-            **record_dict(r),
-            "lot_name": names.get(UUID(r.details["lot_id"])) if (r.details or {}).get("lot_id") else None,
+            **record_dict(row),
+            "details": {
+                **sent,
+                "litres": format(sent["litres"], "f"),
+                "lot_id": str(sent["lot_id"]) if sent["lot_id"] else None,
+            },
+            "lot_name": names.get(sent["lot_id"]),
         }
-        for r in rows
+        for row, sent in rows
     ]
 
 
 def older_consignments(session: Session, org_id: UUID, before: UUID, limit: int) -> dict:
-    """The shipments after ``before`` in that order, and whether any are left after those. Raises ``LookupError`` when it isn't one of them."""
-    rows = _consignments(session, org_id)
-    for index, row in enumerate(rows, start=1):
+    """The shipments after ``before`` in that order, and whether any are left after those.
+    Raises ``LookupError`` when it isn't one of them."""
+    rows = _consignments(_clearances(session, org_id))
+    for index, (row, _sent) in enumerate(rows, start=1):
         if row.id == before:
-            page = _with_lot_names(session, org_id, rows[index : index + limit])
+            page = _consignment_dicts(session, org_id, rows[index : index + limit])
             return {"consignments": page, "has_more": index + limit < len(rows)}
     raise LookupError("There is no such consignment")
 
@@ -407,12 +442,13 @@ def export_register(session: Session, org_id: UUID, today: date) -> dict:
         for r in _records(session, org_id, "wine-export", "batch-eligibility")
         if r.status != "superseded" and not is_closing(r)
     ]
-    consignments = _consignments(session, org_id)
+    clearances = _clearances(session, org_id)
+    consignments = _consignments(clearances)
     shipped: dict[str, Decimal] = {}
-    for row in consignments:
-        key = (row.details or {}).get("eligibility_id")
-        if key and (row.details or {}).get("kind") != "trade_sample":
-            shipped[key] = shipped.get(key, Decimal(0)) + _stored((row.details or {}).get("litres"))
+    for _row, sent in clearances:
+        key = sent["eligibility_id"]
+        if key and sent["kind"] != "trade_sample":
+            shipped[key] = shipped.get(key, Decimal(0)) + sent["litres"]
     rows = []
     for row in eligibilities:
         d = row.details or {}
@@ -434,16 +470,16 @@ def export_register(session: Session, org_id: UUID, today: date) -> dict:
     start, end = _levy_year(today)
     year_l = sum(
         (
-            _stored((r.details or {}).get("litres"))
-            for r in consignments
-            if r.period_start and start <= r.period_start <= end and (r.details or {}).get("kind") == "commercial"
+            sent["litres"]
+            for row, sent in clearances
+            if row.period_start and start <= row.period_start <= end and sent["kind"] == "commercial"
         ),
         Decimal(0),
     )
     levy = max(Decimal(0), year_l - EXPORT_LEVY_FREE_L) * EXPORT_LEVY_PER_L
     return {
         "eligibilities": rows,
-        "consignments": _with_lot_names(session, org_id, consignments[:100]),
+        "consignments": _consignment_dicts(session, org_id, consignments[:100]),
         "consignment_total": len(consignments),
         "levy": {
             "year_start": start.isoformat(),
