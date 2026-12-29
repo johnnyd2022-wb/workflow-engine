@@ -386,6 +386,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("core.add_step", None, "production.design"),
     ("core.update_step", None, "production.design"),
     ("core.delete_step", None, "production.design"),
+    ("core.delete_steps", None, "production.design"),
     ("core.reorder_steps", None, "production.design"),
     ("core.flows_create*", None, "production.design"),
     ("core.process_docs_upload", None, "production.design"),

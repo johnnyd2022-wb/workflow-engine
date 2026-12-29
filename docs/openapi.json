@@ -19600,6 +19600,75 @@
         }
       }
     },
+    "/api/core/processes/{process_id}/steps/delete": {
+      "post": {
+        "description": "All of them are deleted, or none is: a step another workflow uses, or one a batch has recorded, refuses the whole request and the error says which. Steps that have already gone are left out, so a retry is safe.",
+        "operationId": "core_delete_steps",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "process_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "deleted": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "deleted"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The names of the steps that were deleted."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete several steps of a workflow together",
+        "tags": [
+          "production"
+        ],
+        "x-bize": {
+          "domain": "production",
+          "mcp": false,
+          "permission": "production.design",
+          "schema_status": "documented"
+        }
+      }
+    },
     "/api/core/processes/{process_id}/steps/reorder": {
       "post": {
         "description": "Preferred payload:\n  { \"orders\": [ { \"id\": \"<uuid>\", \"position\": 1000 }, ... ] }\n\nAlias:\n  - { \"steps\": [ { \"id\": \"<uuid>\", \"position\": ... }, ... ] }",

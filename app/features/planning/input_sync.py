@@ -24,6 +24,7 @@ from uuid import UUID
 from app.core.db.models.execution import Execution
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.step import Step
+from app.core.domain.recipe_links import output_key
 from app.core.utils.unit_conversion import convert_quantity_decimal, is_count_unit
 from app.features.planning.batch_models import PlanningBatch
 from app.features.planning.demand_service import MAX_QUANTITY, output_catalog
@@ -93,7 +94,7 @@ def _needed(db, org_id: UUID, dismissed: dict[str, set]) -> dict[str, dict]:
     uses: dict[UUID, set[UUID]] = {}
     for process_id, rows in inputs.items():
         for _step, item in rows:
-            output = catalog.get(str(item["source_output_id"]))
+            output = catalog.get(output_key(item["source_output_id"]))
             if output is not None:
                 uses.setdefault(process_id, set()).add(UUID(output["process_id"]))
     circular = circular_outputs(uses, {UUID(row["id"]): UUID(row["process_id"]) for row in catalog.values()})
@@ -101,7 +102,7 @@ def _needed(db, org_id: UUID, dismissed: dict[str, set]) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for batch in batches:
         for step, item in inputs[batch.process_id]:
-            output = catalog.get(str(item["source_output_id"]))
+            output = catalog.get(output_key(item["source_output_id"]))
             if output is None or UUID(output["id"]) in circular or (batch.execution_id, step.id) in taken:
                 continue
             if str(batch.id) in dismissed.get(output["id"], ()):

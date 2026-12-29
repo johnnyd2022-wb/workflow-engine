@@ -368,6 +368,7 @@ class ExecutionRepository:
             execution = execution_step.execution
             if execution_id is not None and execution.id != execution_id:
                 raise ValueError("Step does not belong to this execution")
+            from app.core.db.repositories.process_repo import ProcessRepository
             from app.core.db.site_operations import validate_execution_inputs
             from app.features.contract_manufacturing.services.materials import (
                 resolve_execution_material_scope,
@@ -377,6 +378,7 @@ class ExecutionRepository:
             resolve_execution_material_scope(self.db, org_id, execution.id)
             validate_execution_inputs(self.db, execution, actual_inputs, actual_outputs)
             validate_execution_materials(self.db, org_id, execution.id, actual_inputs, actual_outputs)
+            ProcessRepository(self.db).refuse_recording_shared_outputs(org_id, execution_step.step)
             if span is not None:
                 span.set_attribute("execution_id", str(execution.id))
                 span.set_attribute("step_number", execution_step.step_number)
