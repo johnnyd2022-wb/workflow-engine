@@ -275,6 +275,10 @@ FULL_SUITE_PATTERNS = (
     "tests/e2e/conftest.py",
 )
 
+# These read every test file, so adding, changing or deleting any test can fail them, and no source file leads to
+# them. scripts/tia.py adds them too.
+READ_EVERY_TEST = ("tests/test_midnight.py", "tests/test_no_label_lookups_in_tests.py")
+
 # These checks inspect frontend assets or use pure utility code. Keeping this allow-list
 # small means a new or misclassified test still gets a database by default.
 DATABASE_FREE_TESTS = frozenset(
@@ -285,6 +289,7 @@ DATABASE_FREE_TESTS = frozenset(
         "tests/test_ui_shared_access_denied.py",
         FAST_TEST,
         *FAST_TOOLING.values(),
+        *READ_EVERY_TEST,
     }
 )
 NODE_TESTS = frozenset({"tests/test_execution_shared_utils_js.py"})
@@ -296,6 +301,11 @@ def _matches(path: str, patterns: tuple[str, ...]) -> bool:
 
 def _existing_test(path: str) -> bool:
     return (REPO_ROOT / path).is_file()
+
+
+def _is_test(path: str) -> bool:
+    """A test file, whether or not it is still there."""
+    return path.startswith("tests/") and Path(path).name.startswith("test_") and path.endswith(".py")
 
 
 def _configured_test_paths() -> set[str]:
@@ -396,6 +406,9 @@ def fast_plan(paths: list[str], base: str, head: str) -> dict[str, Any] | None:
     if workspace:
         for test in FAST_AGENT_WORKSPACE_TESTS:
             reasons.setdefault(test, []).append(f"ci::fast: agent workspace change ({workspace[0]})")
+    for path in filter(_is_test, paths):
+        for test in READ_EVERY_TEST:
+            reasons.setdefault(test, []).append(f"ci::fast: reads every test, {path} included")
     tests = sorted(reasons)
     if any(not _existing_test(test) for test in tests):
         return None
@@ -433,6 +446,9 @@ def select(paths: list[str]) -> dict[str, Any]:
         if _matches(path, FULL_SUITE_PATTERNS):
             full_suite_reasons.append(path)
             continue
+        if _is_test(path):
+            for test in READ_EVERY_TEST:
+                selected.setdefault(test, set()).add(f"reads every test: {path}")
         if path.startswith("tests/") and path.endswith(".py") and _existing_test(path):
             selected.setdefault(path, set()).add(f"changed test: {path}")
             continue

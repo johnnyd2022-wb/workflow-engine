@@ -113,6 +113,23 @@ def test_global_inputs_run_everything_and_docs_run_nothing(repo):
     assert full["reasons"]["full"] == ["global input: app/core/db/migrations/versions/add_column_001.py"]
 
 
+def test_a_changed_test_also_runs_the_tests_that_read_every_test(repo):
+    from scripts.select_relevant_tests import READ_EVERY_TEST
+
+    assert tia.READ_EVERY_TEST == READ_EVERY_TEST
+    assert all((ROOT / test).is_file() for test in READ_EVERY_TEST)
+    for test in READ_EVERY_TEST:
+        base = commit(repo, test, "def test_reads_them_all(): pass\n")
+    head = commit(repo, "tests/test_stock.py", "def test_a(): pass\n")
+    plan = tia.plan(Cursor(base, {}), base, head)
+    assert plan["tests"] == sorted([*READ_EVERY_TEST, "tests/test_stock.py"])
+
+    git(repo, "rm", "-q", "tests/test_stock.py")
+    git(repo, "commit", "-qm", "delete a test")
+    plan = tia.plan(Cursor(head, {}), head, git(repo, "rev-parse", "HEAD"))
+    assert plan["tests"] == sorted(READ_EVERY_TEST), "test_midnight names tests that must still be there"
+
+
 def test_a_changed_test_module_runs_itself(repo):
     base = git(repo, "rev-parse", "HEAD")
     head = commit(repo, "tests/test_board_js.py", "def test_runs_node():\n    assert True\n")
