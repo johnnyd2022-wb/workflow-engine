@@ -105,6 +105,7 @@ def test_unmapped_application_code_falls_back_to_the_full_suite():
 def test_a_changed_test_runs_the_tests_that_read_every_test_without_a_database(monkeypatch, fast):
     """With test-impact analysis or without it, and never turning a fast change into one that waits for a database."""
     changed = "tests/test_check_main_pipeline.py"
+    monkeypatch.delenv("CI_MERGE_REQUEST_LABELS", raising=False)  # the MR running this test may be ci::fast itself
     if fast:
         _request_fast(monkeypatch)
     rules = selector.fast_plan([changed], "base", "head") or selector.select([changed])
