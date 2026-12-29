@@ -430,6 +430,9 @@
 
   function renderGlance() {
     var all = scoped();
+    root.querySelectorAll('[data-home-metric]').forEach(function (node) {
+      node.textContent = all.filter(function (item) { return item.inventory_type === node.dataset.homeMetric; }).length;
+    });
     els.glance.replaceChildren();
     Object.keys(STATUSES).forEach(function (key) {
       var def = STATUSES[key];

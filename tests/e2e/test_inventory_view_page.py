@@ -77,7 +77,7 @@ def test_stock_loads_again_after_leaving_and_returning_by_boosted_links(stocked_
         page.get_by_role("link", name="Live inventory", exact=True).click()
         expect(page.locator(".workspace-header h1")).to_have_text("Live inventory")
         page.get_by_role("link", name="Back to inventory", exact=True).click()
-        expect(page.locator(".workspace-header h1")).to_have_text("Inventory")
+        expect(page.get_by_role("heading", level=1)).to_have_text("Stock")
         expect(_rows(page)).to_have_count(4)
         expect(page.locator("#inv-view-count")).to_have_text("4 lines on hand")
     assert_clean_page(page)
@@ -245,3 +245,19 @@ def test_the_edit_sheet_follows_the_dark_theme(stocked_page, width, height):
         assert [part for part in surfaces if (part["back"] < 0.2) is not (theme == "dark")] == []
         assert theme == "light" or [part for part in parts if part["ratio"] < 4.5] == []
     assert_clean_page(page)
+
+
+def test_stock_shortcut_focuses_search_and_keeps_tabs_on_one_line(stocked_page):
+    page = stocked_page
+    page.set_viewport_size({"width": 320, "height": 740})
+    page.goto("/core/inventory/view")
+    expect(page.locator("[data-home-metric]")).to_have_text(["3", "0", "1"])
+    tabs = page.locator(".section-tabs [role=tab]:visible")
+    expect(tabs).to_have_text(["Today", "Production", "Stock"])
+    expect(tabs.last).to_have_attribute("aria-selected", "true")
+    expect(page.locator(".production-tools")).to_have_count(0)
+    boxes = [tab.bounding_box() for tab in tabs.all()]
+    assert len({round(box["y"]) for box in boxes}) == 1
+    assert boxes[0]["x"] >= 0 and boxes[-1]["x"] + boxes[-1]["width"] <= 320
+    page.get_by_role("link", name="Find stock", exact=True).click()
+    expect(page.get_by_role("searchbox", name="Search inventory")).to_be_focused()

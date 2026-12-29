@@ -213,7 +213,7 @@ The app lives under `/core/*`. The legacy `/workflow-engine/settings` URL redire
 Vanilla JS SPA — no React/Vue. HTML templates live alongside their feature blueprints (`app/core/frontend/`, `app/features/*/frontend/`). Shared JS/CSS is in `app/ui/shared/`.
 
 The Glass navigation uses **Home / Compliance / Sales / Settings** in a bottom dock.
-Home opens on Overview and includes Production and the entitled Producer Hub.
+Home opens on Today alongside Production and Stock. Planner and Workflows sit inside Production. Producer Hub stays available to entitled users.
 The compact side rail is optional on larger screens.
 "Core" and "Compliant" are plan names for pricing, never tab labels.
 

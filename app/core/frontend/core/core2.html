@@ -47,6 +47,14 @@
           {# Health, next steps and workspace links belong to the overview only; the pages behind
              the tabs open straight onto their own content. #}
           {% if core2_focus_mode == '' %}
+          {% if request.path == '/core' and not request.args.get('tab') %}
+          {% from "shared/home_metrics.html" import metrics %}
+          {{ metrics("Production at a glance", [
+            ("pending", "Pending batches", "M5 3h14M5 21h14M7 3v4l5 5-5 5v4M17 3v4l-5 5 5 5v4"),
+            ("running", "In progress", "M5 4v16l14-8z"),
+            ("finished", "Finished · last 7 days", "M4 12l5 5L20 6")
+          ]) }}
+          {% endif %}
           <div class="prod-v2" data-production-root>
           <div class="production-overview__start" data-core2-overview-only{% if request.path == '/core/tasks' %} hidden{% endif %}>
             <section class="workspace-card production-health" aria-labelledby="production-health-title">

@@ -302,11 +302,26 @@ def nav_context() -> dict:
         else {}
     )
     primary_key = _primary_key(section, tab_key, tabs)
+    # Keep the registry groups for permissions, breadcrumbs and secondary links.
+    # Only fold them into Production when this user can open its landing page.
+    tools = []
+    if group == "production" and any(tab.key == "overview" for tab in tabs):
+        nested = {"planner", "workflows", "contracts"}
+        if primary_key in nested:
+            primary_key = "overview"
+        if section == "production" and primary_key == "overview":
+            tools = [tab for tab in tabs if tab.key in nested]
+        tabs = [tab for tab in tabs if tab.key not in nested]
+    section_label = SECTION_LABELS.get(section or "", "")
+    if section == "production" and primary_key == "inventory" and request.path != "/core":
+        section_label = "Stock"
     items = []
     for tab in tabs:
         label = tab.label
         if group == "production" and tab.key == "overview":
             label = "Production"
+        if group == "production" and tab.key == "inventory":
+            label = "Stock"
         if tab.key == "np3" and conditions.get("programme"):
             label = conditions["programme"].upper()
         items.append(
@@ -323,8 +338,9 @@ def nav_context() -> dict:
         "active_section": section,
         "active_tab": tab_key,
         "section_tabs": items,
+        "production_tools": tools,
         "workspace_links": _workspace_links(section, tab_key, user, conditions),
-        "section_label": SECTION_LABELS.get(section or ""),
+        "section_label": section_label,
         "section_home": lambda name: section_home(name, user),
         "nav_breadcrumbs": lambda leaf=None, extra=None: breadcrumbs(request.path, leaf, extra),
     }

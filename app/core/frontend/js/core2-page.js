@@ -1630,6 +1630,11 @@
       }
 
       var movement = inv.movement_24h || {};
+      var summary = { pending: wf.pending, running: ov?.metrics?.active_executions, finished: wf.completed_7d };
+      Object.entries(summary).forEach(function ([key, value]) {
+        var node = document.querySelector('.production-overview [data-home-metric="' + key + '"]');
+        if (node) node.textContent = value ?? '–';
+      });
       [['[data-production-finished-week]', wf.completed_7d], ['[data-production-movements]', movement.events]].forEach(function (pair) {
         var el = document.querySelector(pair[0]);
         if (el) el.textContent = String(Number(pair[1] || 0));

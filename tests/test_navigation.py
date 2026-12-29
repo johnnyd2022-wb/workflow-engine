@@ -87,8 +87,8 @@ def test_admin_sees_exactly_four_main_tabs_and_the_production_sub_nav(db, flask_
         assert 'href="/core/planner"' in html  # a sub-nav tab, not a sidebar item
         assert 'class="nav-link active" data-nav-section="dashboard"' in html
         tabs = _tabs(html)
-        assert [key for key, _ in tabs] == ["home", "overview", "planner", "workflows", "inventory"]
-        assert [key for key, active in tabs if active] == ["planner"]
+        assert [key for key, _ in tabs] == ["home", "overview", "inventory"]
+        assert [key for key, active in tabs if active] == ["overview"]
     finally:
         db.query(Organisation).filter(Organisation.id == org.id).delete(synchronize_session=False)
         db.commit()
@@ -104,7 +104,9 @@ def test_sub_nav_shows_only_the_tabs_a_role_may_open(db, flask_app):  # noqa: F8
         assert 'href="/core/flows/create/start"' not in dashboard
         assert "Home" in _sidebar_labels(html) and "Production" not in _sidebar_labels(html)
         keys = [key for key, _ in _tabs(html)]
-        assert "contracts" in keys and "inventory" in keys
+        assert keys == ["home", "overview", "inventory"]
+        assert 'href="/core/contracts"' in html
+        assert 'href="/core/planner"' not in html and 'href="/core/processes"' not in html
         assert not {"planner", "batches", "workflows"} & set(keys)  # need production.view
         assert [key for key, _ in _tabs(client.get("/crm").get_data(as_text=True))] == [
             "overview",
@@ -151,7 +153,7 @@ def test_sub_nav_follows_the_organisation_setup_and_hides_unconfigured_tabs(db, 
         db.commit()
 
 
-def test_dashboard_opens_on_overview_and_focused_flows_have_no_sub_nav(db, flask_app):  # noqa: F811
+def test_dashboard_opens_on_today_and_focused_flows_have_no_sub_nav(db, flask_app):  # noqa: F811
     org, client = _client(flask_app, db, UserRole.ADMIN)
     try:
         html = client.get("/core/dashboard").get_data(as_text=True)
@@ -261,7 +263,7 @@ def test_secondary_pages_select_their_primary_parent_and_keep_a_trail(db, flask_
     org, client = _client(flask_app, db, UserRole.ADMIN)
     try:
         for path, parent in [
-            ("/core/contracts", "planner"),
+            ("/core/contracts", "overview"),
             ("/core/suppliers", "inventory"),
             ("/compliant/tools", "overview"),
             ("/crm/matching", "analytics"),
@@ -338,7 +340,5 @@ def test_home_and_production_offer_purchases_without_inventory_access(flask_app,
             tabs = navigation.nav_context()["section_tabs"]
             assert [tab["key"] for tab in tabs if not tab["hidden"]] == [
                 "overview",
-                "planner",
-                "workflows",
                 "purchases",
             ]

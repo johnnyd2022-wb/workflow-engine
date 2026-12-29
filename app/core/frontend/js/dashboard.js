@@ -406,6 +406,9 @@
         var operatorActions = data.operator_actions || {};
         var auditLog = data.audit_log || {};
         var insightSeries = data.insight_series || {};
+        setText(root, '[data-home-metric="attention"]', actionBoard.critical_actions_total ?? '–');
+        setText(root, '[data-home-metric="entries"]', auditLog.day?.total ?? '–');
+        setText(root, '[data-home-metric="planned"]', data.planned_work?.total ?? '–');
 
         var now = new Date();
         var hour = now.getHours();

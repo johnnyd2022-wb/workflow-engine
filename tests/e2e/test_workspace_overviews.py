@@ -61,7 +61,7 @@ def test_ac1_ac4_ac5_four_primary_destinations_and_context_actions(browser, app_
         )
         assert saved.ok, saved.text()
         for name, path, labels, secondary in [
-            ("production", "/core", ["Overview", "Production", "Planner", "Workflows", "Inventory"], "Contract orders"),
+            ("production", "/core", ["Today", "Production", "Stock"], "Contract orders"),
             ("compliance", "/compliant/nz-alcohol", ["Overview", "NP3", "Customs", "Licensing"], "Tools"),
             ("sales", "/crm", ["Overview", "Customers", "Sales tasks", "Analytics"], "Batch matching"),
         ]:
@@ -76,7 +76,7 @@ def test_ac1_ac4_ac5_four_primary_destinations_and_context_actions(browser, app_
             _capture(page, f"after-{name}", width)
             actions.get_by_role("link", name=secondary).click()
             expect(page.get_by_role("navigation", name=f"{name.title()} sections", exact=True)).to_be_visible()
-            parent = {"production": "Planner", "compliance": "Overview", "sales": "Analytics"}[name]
+            parent = {"production": "Production", "compliance": "Overview", "sales": "Analytics"}[name]
             expect(page.get_by_role("tab", name=parent, exact=True)).to_have_attribute("aria-selected", "true")
         page.evaluate("localStorage.setItem('spa-theme', 'dark')")
         for name, path in [("production", "/core"), ("compliance", "/compliant/nz-alcohol"), ("sales", "/crm")]:
@@ -87,7 +87,7 @@ def test_ac1_ac4_ac5_four_primary_destinations_and_context_actions(browser, app_
         page.evaluate("localStorage.removeItem('spa-theme')")
         page.goto("/core?tab=inventory")
         expect(page.get_by_role("region", name="Inventory workspace", exact=True)).to_be_visible()
-        expect(page.get_by_role("tab", name="Inventory", exact=True)).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_role("tab", name="Stock", exact=True)).to_have_attribute("aria-selected", "true")
         page.get_by_role("link", name="Back to overview").click()
         expect(page.get_by_role("heading", name="Production", exact=True)).to_be_visible()
         expect(page.get_by_role("tablist", name="Production pages")).to_have_count(1)
@@ -202,7 +202,7 @@ def test_production_overview_reads_health_first_and_offers_each_batch_its_next_s
         page.goto("/core")
         tabs = page.get_by_role("navigation", name="Production sections", exact=True).get_by_role("tab")
         # The section tabs sit under the title, and only the current page is marked.
-        expect(tabs).to_have_text(["Overview", "Production", "Planner", "Workflows", "Inventory"])
+        expect(tabs).to_have_text(["Today", "Production", "Stock"])
         expect(tabs.nth(1)).to_have_attribute("aria-selected", "true")
         weights = tabs.evaluate_all("tabs => tabs.map(tab => Number(getComputedStyle(tab).fontWeight))")
         assert weights[1] > max(weights[:1] + weights[2:]), "only the current page is emphasised"

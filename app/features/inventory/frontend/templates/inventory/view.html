@@ -1,6 +1,7 @@
 {% extends "shared/base_spa.html" %}
 
-{% block title %}View inventory{% endblock %}
+{% set section_head_is_page_title = not limited_to_sites %}
+{% block title %}Stock{% endblock %}
 
 {% block head_extras %}
   <link rel="stylesheet" href="{{ url_for('core.serve_core_css', filename='product-image.css') }}">
@@ -13,14 +14,21 @@
 {% block content %}
   <div class="max-content workspace-overview workspace-page inv-view-page" data-inventory-view data-can-adjust="{{ 'true' if can('inventory.adjust') else 'false' }}" data-limited="{{ 'true' if limited_to_sites else 'false' }}" data-can-release="{{ 'true' if can('compliance.manage') else 'false' }}">
     <header class="workspace-header">
-      <div><h1>Inventory</h1><p>{% if limited_to_sites %}What is on hand at your sites.{% else %}Everything on hand, with where it came from and where it has been used.{% endif %}</p></div>
+      <div>{% if limited_to_sites %}<h1>Inventory</h1>{% endif %}<p>{% if limited_to_sites %}What is on hand at your sites.{% else %}See what you have, where it came from and where you’ve used it.{% endif %}</p></div>
       <div class="workspace-header__actions">
+        <a class="workspace-button" href="#inv-filter-search" hx-boost="false">Find stock</a>
         {% if limited_to_sites and can('production.record') %}<a class="workspace-button" href="{{ url_for('record_step.record_page') }}">Record production</a>{% endif %}
         {% if limited_to_sites %}<a class="workspace-button" href="{{ url_for('stocktake.stocktake_page') }}">Stocktake</a>
         <a class="workspace-button" href="{{ url_for('site_transfers.page') }}">Stock transfers</a>{% else %}<a class="workspace-button" href="/core/inventory/live">Live inventory</a>{% endif %}
         {% if can('inventory.adjust') %}<a class="workspace-button workspace-button--primary" href="/core/inventory/add{% if limited_to_sites %}/manual{% endif %}">Add to inventory</a>{% endif %}
       </div>
     </header>
+    {% from "shared/home_metrics.html" import metrics %}
+    {{ metrics("Stock lines by type", [
+      ("raw_material", "Raw materials", "M4 19C2 9 10 5 20 4c0 10-4 18-16 15zM3 21l11-11"),
+      ("work_in_progress", "In progress", "M9 3h6M10 3v7l-6 10h16l-6-10V3M8 14h8"),
+      ("final_product", "Finished goods", "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10")
+    ]) }}
     <div class="inv-moved" role="status" aria-live="polite" data-inv-moved hidden></div>
     <div class="workspace-stack">
       <section class="workspace-card" aria-labelledby="inv-view-glance-title">

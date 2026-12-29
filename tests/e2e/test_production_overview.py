@@ -85,6 +85,7 @@ def test_each_batch_shows_its_step_progress_and_age_longest_running_first(produc
     _serve(page, BATCHES)
     active = _open(page)
 
+    expect(page.locator('[data-home-metric="running"]')).to_have_text("4")
     expect(active).to_contain_text("4 batches under way, longest running first.")
     rows = active.locator("[data-execution-id]")
     expect(rows).to_have_count(4)
@@ -181,7 +182,7 @@ def test_the_page_opens_with_its_title_then_the_tabs_then_the_board(production_p
     expect(title).to_be_visible()
     expect(page.locator("#page-content h1:visible")).to_have_count(1)
     expect(page.locator("#core2-hub-caption")).to_be_hidden()
-    expect(tabs.get_by_role("tab")).to_have_text(["Overview", "Production", "Planner", "Workflows", "Inventory"])
+    expect(tabs.get_by_role("tab")).to_have_text(["Today", "Production", "Stock"])
     health = page.get_by_role("region", name="Production health", exact=True)
     tops = [title.bounding_box()["y"], tabs.bounding_box()["y"], health.bounding_box()["y"]]
     assert tops == sorted(tops)
@@ -192,6 +193,7 @@ def test_the_page_opens_with_its_title_then_the_tabs_then_the_board(production_p
     boxes = [main.bounding_box(), work.get_by_role("link", name="Trace and recall").bounding_box()]
     boxes.append(work.get_by_role("button", name="Add to inventory, choose how").bounding_box())
     tab_boxes = [tab.bounding_box() for tab in tabs.get_by_role("tab").all()]
+    assert len({round(box["y"]) for box in tab_boxes}) == 1
     for index, one in enumerate(boxes + tab_boxes):
         for other in (boxes + tab_boxes)[index + 1 :]:
             apart = (
@@ -222,7 +224,7 @@ def test_the_current_tab_is_marked_by_colour_weight_and_a_filled_pill(production
     _open(page)
     _title, tabs, row = _head(page)
     current = tabs.get_by_role("tab", name="Production", exact=True)
-    other = tabs.get_by_role("tab", name="Planner", exact=True)
+    other = tabs.get_by_role("tab", name="Stock", exact=True)
 
     def style(tab, prop):
         return tab.evaluate("(el, prop) => getComputedStyle(el)[prop]", prop)
@@ -237,7 +239,7 @@ def test_the_current_tab_is_marked_by_colour_weight_and_a_filled_pill(production
     boxes = [tab.bounding_box() for tab in tabs.get_by_role("tab").all()]
     for left, right in zip(boxes, boxes[1:], strict=False):
         assert left["x"] + left["width"] <= right["x"] or left["y"] + left["height"] <= right["y"]
-    expect(tabs.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("href", "/core/dashboard")
+    expect(tabs.get_by_role("tab", name="Today", exact=True)).to_have_attribute("href", "/core/dashboard")
 
 
 def test_other_production_pages_show_the_section_then_the_tabs_then_their_own_title(production_page):
@@ -246,14 +248,17 @@ def test_other_production_pages_show_the_section_then_the_tabs_then_their_own_ti
     _open(page)
     tabs_at = page.get_by_role("tab", name="Production", exact=True).bounding_box()
 
-    page.get_by_role("tab", name="Workflows", exact=True).click()
+    page.locator(".production-tools").get_by_role("link", name="Workflows", exact=True).click()
     page.wait_for_url(re.compile(r"/core/processes"))
     own = page.get_by_role("heading", name="Workflows", exact=True, level=1)
     expect(own).to_be_visible()
     expect(page.locator("#page-content h1:visible")).to_have_count(1)
     name = page.locator(".section-head__title")
     expect(name).to_have_text("Production")
-    current = page.get_by_role("tab", name="Workflows", exact=True)
+    expect(page.locator(".production-tools").get_by_role("link", name="Workflows")).to_have_attribute(
+        "aria-current", "page"
+    )
+    current = page.get_by_role("tab", name="Production", exact=True)
     expect(current).to_have_attribute("aria-selected", "true")
     here = page.get_by_role("tab", name="Production", exact=True).bounding_box()
     # The tabs do not move when the page changes.

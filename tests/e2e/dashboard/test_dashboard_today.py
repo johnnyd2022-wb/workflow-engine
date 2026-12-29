@@ -73,7 +73,7 @@ def test_an_attention_row_is_one_link_to_where_the_problem_is(expired_stock_page
 
     row.click()
     expect(page).to_have_url(re.compile(r"/core/inventory/view$"))
-    expect(page.get_by_role("heading", name="Inventory", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Stock", exact=True)).to_be_visible()
     assert_clean_page(page)
 
 
@@ -324,6 +324,11 @@ def test_every_width_shows_the_whole_business_without_sideways_scrolling(expired
         expect(page.get_by_role("region", name=name, exact=True)).to_be_visible()
     expect(page.locator("[data-compliance-score]")).to_have_text("80")
     expect(page.locator("[data-kpi-open-action-items]")).to_have_text("10")
+    expect(page.locator('[data-home-metric="attention"]')).to_have_text("10")
+    if width >= 1024:
+        actions = page.locator(".home-actions").bounding_box()
+        heading = page.locator("[data-greeting]").bounding_box()
+        assert actions["x"] >= heading["x"] + heading["width"]
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "scrolls sideways"
     # No figure's trend line is drawn over its number.
     overlaps = page.evaluate(
@@ -392,7 +397,7 @@ def test_home_uses_the_recording_queue_and_preserves_the_step_link(expired_stock
     expect(link).to_have_attribute("href", batch["href"])
     expect(link).to_contain_text("My <strong>special</strong> gin")
     expect(link).to_contain_text("Check strength · Step 2 of 3")
-    expect(page.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_role("tab", name="Today", exact=True)).to_have_attribute("aria-selected", "true")
     expect(page.get_by_role("tab", name="Production", exact=True)).to_have_attribute("href", "/core")
 
 

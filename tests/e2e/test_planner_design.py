@@ -159,9 +159,9 @@ def test_planner_loads_again_after_leaving_by_a_tab_and_returning(browser, app_u
     try:
         _open(page)
         page.evaluate("window.__plannerSentinel = true")
-        page.get_by_role("tab", name="Workflows", exact=True).click()
+        page.locator(".production-tools").get_by_role("link", name="Workflows", exact=True).click()
         expect(page.locator(".workspace-header h1")).to_have_text("Workflows")
-        page.get_by_role("tab", name="Planner", exact=True).click()
+        page.locator(".production-tools").get_by_role("link", name="Planner", exact=True).click()
         expect(page.locator("[data-demand-list] .planner-row")).to_have_count(4)
         expect(page.locator("[data-figure-open]")).to_have_text("4")
         assert page.evaluate("window.__plannerSentinel"), "must be an in-app swap, not a full load"

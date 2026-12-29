@@ -1,0 +1,11 @@
+{% macro metrics(title, entries) %}
+<section class="home-metrics" aria-label="{{ title }}">
+  {% for key, label, icon in entries %}
+  <div class="home-metric">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="{{ icon }}"/></svg>
+    <strong data-home-metric="{{ key }}">–</strong>
+    <span>{{ label }}</span>
+  </div>
+  {% endfor %}
+</section>
+{% endmacro %}

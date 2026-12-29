@@ -17,11 +17,13 @@
       <header class="workspace-header" aria-label="Your day">
         <div>
           <div class="home-dateline">
-            <p data-dashboard-today>Your overview</p>
+            <p data-dashboard-today>Today</p>
             <p class="dash-refresh"><span class="dash-live" aria-hidden="true"></span><span>Live · <span data-dashboard-date>just now</span></span></p>
           </div>
           <h1 class="page-title"><span data-greeting>Welcome back</span>{% if g.current_user and g.current_user.first_name %}, <span class="home-name">{{ g.current_user.first_name }}</span>{% endif %}</h1>
           <p><span id="dashboard-page-title">{{ org_name or 'Your workspace' }}</span>{% if can('production.view') %}<span data-home-batches></span>{% endif %}</p>
+        </div>
+        <div class="today-actions">
           {% if can('production.view') %}
           <div class="home-priority">
             {% if can('production.record') %}
@@ -33,19 +35,29 @@
             <a class="home-continue" href="/core/executions/live">View my batches <span aria-hidden="true">→</span></a>
           </div>
           {% endif %}
+          {% macro shortcut(url, title, path) %}
+            <a href="{{ url }}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="{{ path }}"/></svg>{{ title }}</a>
+          {% endmacro %}
+          <nav class="home-actions" aria-label="Your shortcuts">
+            {% if can('production.record') %}{{ shortcut('/core/record', 'Record a step', 'M8 4H5v17h14V4h-3M9 2h6v5H9zM8 14l3 3 5-6') }}{% endif %}
+            {% if can('inventory.adjust') %}{{ shortcut('/core/inventory/add', 'Receive stock', 'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 5l9 5') }}{% endif %}
+            {% if can('production.design') %}{{ shortcut('/core/flows/create/start', 'Create workflow', 'M12 7v10M7 12h10M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0') }}{% endif %}
+            {% if can('inventory.view') %}{{ shortcut('/core/sourcemap', 'Trace and recall', 'M16 16l6 6M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0') }}{% endif %}
+            {% if hub_visible %}<a href="/hub" data-nav-hub>Producer Hub</a>{% endif %}
+          </nav>
         </div>
       </header>
-
-      {% macro shortcut(url, title, path) %}
-        <a href="{{ url }}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="{{ path }}"/></svg>{{ title }}</a>
-      {% endmacro %}
-      <nav class="home-actions" aria-label="Your shortcuts">
-        {% if can('production.record') %}{{ shortcut('/core/record', 'Record a step', 'M8 4H5v17h14V4h-3M9 2h6v5H9zM8 14l3 3 5-6') }}{% endif %}
-        {% if can('inventory.adjust') %}{{ shortcut('/core/inventory/add', 'Receive stock', 'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 5l9 5') }}{% endif %}
-        {% if can('production.design') %}{{ shortcut('/core/flows/create/start', 'Create workflow', 'M12 7v10M7 12h10M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0') }}{% endif %}
-        {% if can('inventory.view') %}{{ shortcut('/core/sourcemap', 'Trace and recall', 'M16 16l6 6M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0') }}{% endif %}
-        {% if hub_visible %}<a href="/hub" data-nav-hub>Producer Hub</a>{% endif %}
-      </nav>
+      {% from "shared/home_metrics.html" import metrics %}
+      {% set today_metrics = [
+        ("attention", "Open items", "M5 3h14v18H5zM9 8h6M9 12h6M9 16h3"),
+        ("entries", "Entries today", "M2 12h5l3-8 4 16 3-8h5")
+      ] %}
+      {% if can('production.view') %}
+        {% set today_metrics = today_metrics + [
+          ("planned", "Planned by today", "M3 5h18v16H3zM7 3v4M17 3v4M3 10h18M8 15l3 3 5-5")
+        ] %}
+      {% endif %}
+      {{ metrics("Today at a glance", today_metrics) }}
       <p class="dash-denied-notice" data-dashboard-denied role="status" hidden>You don't have access to that page with your role. Ask an admin if you need it.</p>
 
       <div class="workspace-stack">
