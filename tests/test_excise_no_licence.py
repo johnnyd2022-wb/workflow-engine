@@ -19,7 +19,7 @@ from tests.test_customs_premises import coverage_data, licence_data
 from tests.test_excise import GIN, world  # noqa: F401 -- shared fixture
 from tests.test_excise_duty_paid import charged
 from tests.test_excise_per_cca import _dispatch_for_home_consumption, two_ccas  # noqa: F401 -- shared fixture
-from tests.test_excise_site_switch import AUG, JUL, SEP, TODAY, resize, switch  # noqa: F401 -- shared fixture
+from tests.test_excise_site_switch import AUG, JUL, SEP, TODAY, resize, retake, switch  # noqa: F401 -- shared fixture
 
 JUN = date(2026, 6, 1)
 
@@ -146,6 +146,22 @@ def test_a_sale_already_declared_at_another_date_is_not_named(switch):
     assert [r[0] for r in named(switch.draft(AUG, licence))] == ["INV-NEW"]
 
 
+def test_lodging_the_covered_part_of_an_invoice_keeps_the_warning_for_the_rest(switch):
+    """Codex on !1064: 5 of a sale are from CCA-1's site and 3 from a site CCA-2 only covers from August. The 5 on
+    July's entry are no answer to the $59.23 on the other 3."""
+    switch.several()
+    first, bond = switch.licence("CCA-1", switch.main), switch.second_site()
+    switch.licence("CCA-2", bond, since="2026-08-01", kind="oss")
+    tracked(switch, "2026-01-01")
+    lot = switch.second_lot(bond)
+    retake(switch, switch.sell(5, JUL, number="INV-SPLIT"), (switch.lot, 5), (lot, 3))
+    warning = [("INV-SPLIT", "2026-07-10", "3", "59.23")]
+    assert named(switch.draft(JUL, first)) == warning
+    assert charged(switch.lodge(JUL, first).snapshot) == 5
+    august = switch.draft(AUG, first)
+    assert (named(august), charged(august), august["returns"]) == (warning, 0, [])
+
+
 def test_what_owes_nothing_is_not_named(switch):
     from app.features.compliant.models.alcohol_product_profile import AlcoholProductProfile
     from app.features.compliant.modules.nz_alcohol import not_alcohol
@@ -183,6 +199,27 @@ def test_earlier_ones_stop_at_the_day_reminders_start(switch):
     switch.sell(2, JUL, number="INV-NEW")
     tracked(switch, "2026-07-01")
     assert [r[0] for r in named(switch.draft(AUG, licence))] == ["INV-NEW"]
+
+
+def test_a_sale_after_the_last_licence_ended_is_on_the_summary(switch):
+    """No later entry is left to warn on. Once a licence covers the day it goes."""
+    switch.several()
+    licence = switch.licence("CCA-1", switch.main, until="2026-07-31")
+    switch.sell(10, SEP, number="INV-AFTER")
+    tracked(switch, "2026-07-01")
+    profile = switch.db.query(ComplianceProfile).filter_by(org_id=switch.org_id).one()
+
+    def left():
+        rows = excise.position(switch.db, switch.org_id, profile, today=TODAY)["on_no_entry"]
+        return [(r["reference"], r["still"]) for r in rows]
+
+    assert left() == [("INV-AFTER", "no_licence")]
+    switch.lodge(JUL, licence)
+    assert left() == [("INV-AFTER", "no_licence")]
+    alert = excise.reminder(switch.db, switch.org_id, profile, today=TODAY)
+    assert "1 sale is on no excise entry" in alert["description"]
+    switch.licence("CCA-2", switch.main, since="2026-08-01")
+    assert left() == []
 
 
 def test_one_site_names_nothing(switch):
@@ -321,3 +358,19 @@ def test_reading_many_days_asks_the_register_once(switch):
             event.remove(engine, "before_cursor_execute", note)
         counts.append(sum("customs_coverage" in s for s in seen))
     assert counts[0] == counts[1] > 0
+
+
+def test_an_unflagged_area_with_no_licence_that_day_is_named_after_one_site(switch):
+    """July was lodged as one site without 4 bottles from an area nobody had ticked as licensed. The register covers it
+    from 15 July, so 10 July is on no licence's entry either: it is named, and what left on 20 July is owed."""
+    tracked(switch, "2026-07-01")
+    switch.lodge(JUL)
+    switch.several()
+    bond = switch.second_site()
+    second = switch.licence("CCA-2", bond, kind="oss")
+    lot = switch.second_lot(bond, place=switch.area(bond, second, since="2026-07-15"))
+    switch.sell(4, JUL, lot=lot, number="INV-GAP")
+    switch.world["sell"](lot, "3", date(2026, 7, 20), "INV-IN")
+    draft = switch.draft(AUG, second)
+    assert [(r[0], r[2]) for r in named(draft)] == [("INV-GAP", "4")]
+    assert charged(draft) == 3

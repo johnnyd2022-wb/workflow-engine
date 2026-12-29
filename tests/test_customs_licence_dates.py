@@ -22,6 +22,7 @@ from tests.test_customs_premises import licence_data
 from tests.test_excise import world  # noqa: F401 -- shared fixture
 from tests.test_excise_duty_paid import charged
 from tests.test_excise_no_licence import named, tracked
+from tests.test_excise_per_cca import _dispatch_for_home_consumption, two_ccas  # noqa: F401 -- shared fixture
 from tests.test_excise_site_switch import AUG, JUL, OCT, SEP, TODAY, switch  # noqa: F401 -- shared fixture
 
 WHY = "Typed the day we registered it"
@@ -134,6 +135,70 @@ def test_a_late_sale_carried_by_another_months_entry_cannot_lose_its_cover(books
     books.lodge(AUG, licence)  # carries July's
     with pytest.raises(licence_dates.LodgedCoverError):
         look(books, licence, "2026-07-15")
+    books.db.rollback()
+
+
+def test_cover_taken_from_a_tasting_is_refused(books):
+    """Its record names the licence for good, so it never showed as losing one. Lodged or not."""
+    licence = books.licence("CCA-1", books.main)
+    books.taste(2, date(2026, 7, 20))
+    for lodged in (False, True):
+        if lodged:
+            books.lodge(JUL, licence)
+        with pytest.raises(licence_dates.LodgedCoverError, match="The tasting of .* on 20 Jul 2026"):
+            look(books, licence, "2026-01-01", "2026-07-19")
+        books.db.rollback()
+    assert look(books, licence, "2026-01-01", "2026-07-20")["uncovered"]["count"] == 0
+
+
+def test_cover_taken_from_a_dispatch_on_a_lodged_entry_is_refused(two_ccas):
+    """Codex on !1082: MV-HOME left the bond store on 20 August, on its licence's lodged August entry."""
+    db, org, oss = two_ccas["db"], two_ccas["org"], two_ccas["oss"]
+    _dispatch_for_home_consumption(two_ccas)
+    excise.lodge(db, org.id, AUG, "monthly", TODAY, None, None, today=TODAY, licence_id=oss.id)
+    db.commit()
+    org_id = org.id
+    start = oss.valid_from.isoformat()
+    with pytest.raises(licence_dates.LodgedCoverError, match="Dispatch MV-HOME on 20 Aug 2026"):
+        licence_dates.preview(db, org_id, "licence", oss.id, ask(oss, start, "2026-08-19"), today=TODAY)
+    db.rollback()
+    licence_dates.preview(db, org_id, "licence", oss.id, ask(oss, start, "2026-08-20"), today=TODAY)
+    db.rollback()
+
+
+def test_a_mistaken_correction_can_be_undone_until_the_sale_is_lodged(books):
+    """Codex on !1082: July was lodged without the sale, so putting the licence back takes nothing off that entry."""
+    licence = books.licence("CCA-1", books.main, since="2026-07-15")
+    books.sell(3, JUL)
+    books.lodge(JUL, licence)
+    correct(books, licence, "2026-01-01")
+    undone = correct(books, licence, "2026-07-15")
+    assert undone["uncovered"]["count"] == 1 and charged(books.draft(AUG, licence)) == 0
+    correct(books, licence, "2026-01-01")
+    books.lodge(AUG, licence)  # carries it
+    with pytest.raises(licence_dates.LodgedCoverError):
+        look(books, licence, "2026-07-15")
+    books.db.rollback()
+
+
+def test_an_entry_a_licence_was_left_with_shows_back_at_one_site(books):
+    """Codex on !1082: CCA-1 lodged July and CCA-2 still owes 5 bottles. Moving CCA-2's start to August drops them."""
+    bond = books.second_site()
+    first, second = books.licence("CCA-1", books.main), books.licence("CCA-2", bond, kind="oss")
+    books.sell(5, JUL, lot=books.second_lot(bond), number="INV-5")
+    another = books.second_lot(bond, "BOND-2")
+    books.lodge(JUL, first)
+    books.several(False)
+    effect = look(books, second, "2026-08-01")
+    (july,) = effect["entries"]
+    assert (july["label"], july["removed"], july["after"]) == ("July 2026 for CCA-2", True, None)
+    assert Decimal(july["before"]) > 0
+    assert (effect["uncovered"]["count"], effect["uncovered"]["rows"][0]["reference"]) == (1, "INV-5")
+    # What is on it can't change between looking and saving.
+    books.sell(2, JUL, lot=another, number="INV-6")
+    data = ask(second, "2026-08-01", effect=effect["effect_id"])
+    with pytest.raises(licence_dates.DatesChangedError):
+        licence_dates.save(books.db, books.org_id, "licence", second.id, data, None, today=TODAY)
     books.db.rollback()
 
 
@@ -314,7 +379,7 @@ def test_every_sale_is_declared_once_or_warned_about_whatever_dates_are_correcte
     declared = sum(Decimal(charged(e.snapshot)) for e in books.db.query(ExciseLodgement).filter_by(org_id=books.org_id))
     paid = DutyPaid(books.db, books.org_id)
     warned = sum(Decimal(r["quantity"]) for r in paid.on_no_entry(date.min, date.max))
-    late = sum(Decimal(row["quantity"]) for row, _removal in paid.owed(licence.id))
+    late = sum(Decimal(row["quantity"]) for row, _removal in paid.late(licence.id).owed)
     assert declared + warned + late == sum(sold.values())
 
 

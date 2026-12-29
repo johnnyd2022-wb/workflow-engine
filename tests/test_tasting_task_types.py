@@ -93,6 +93,31 @@ def test_ac4_invalid_specialized_creation_leaves_no_partial_task(db, world, type
     assert db.query(Tasting).filter(Tasting.org_id == org.id).count() == 0
 
 
+def test_a_stale_edit_never_says_what_a_tasting_holds(db, world, typed_client):
+    from app.features.compliant.models.compliance_profile import ComplianceProfile
+
+    org, rep, item, *_ = world
+    data = typed_client.post("/api/crm/tasks", json={"task_type": "tasting", "tasting": payload(rep, item)}).get_json()
+    url, title = "/api/crm/tasks/" + data["task"]["id"], data["task"]["title"]
+    stale = {"title": "Mine", "seen": {"title": "What this page showed"}}
+
+    # Shown, but edited on its own form.
+    refused = typed_client.put(url, json=stale)
+    assert refused.status_code == 400 and "Edit this tasting at" in refused.get_json()["error"]
+    assert title not in refused.get_data(as_text=True)
+
+    db.query(ComplianceProfile).filter_by(org_id=org.id).one().enabled = False
+    db.commit()
+    for answer in (
+        typed_client.put(url, json=stale),
+        typed_client.put(url, json={"title": "Mine"}),
+        typed_client.delete(url),
+    ):
+        assert answer.status_code == 404
+        assert answer.get_json() == {"error": "Task not found"}
+    assert db.get(CRMTask, UUID(data["task"]["id"])).title == title
+
+
 def test_ac1_lapse_hides_specialized_tasks_from_crm_core_and_direct_read(db, world, typed_client):
     from app.features.compliant.models.compliance_profile import ComplianceProfile
 

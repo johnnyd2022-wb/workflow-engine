@@ -217,10 +217,8 @@
         var steps = processData.steps || [];
         var processName = processData && processData.name ? String(processData.name) : '';
         function stepOrder(s) {
-          var p = s && s.position != null ? Number(s.position) : NaN;
-          if (Number.isFinite(p)) return p;
-          var n = s && s.step_number != null ? Number(s.step_number) : NaN;
-          return Number.isFinite(n) ? n : 0;
+          var position = window.StepPosition.value(s && s.position);
+          return position !== null ? position : (window.StepPosition.value(s && s.step_number) || BigInt(0));
         }
         function norm(s) {
           return String(s || '').trim().toLowerCase();
@@ -229,7 +227,7 @@
           return norm(name) + '|' + norm(unit);
         }
 
-        var maxOrder = 0;
+        var maxOrder = BigInt(0);
         steps.forEach(function (s) {
           var o = stepOrder(s);
           if (o > maxOrder) maxOrder = o;

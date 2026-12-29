@@ -4,7 +4,7 @@ Adds one empty table and changes no rows. Downgrade refuses while the table hold
 can't tell what a licence covered when an entry was lodged, and sales a correction brought in would never be charged.
 
 Revision ID: customs_date_changes_001
-Revises: closure_uploads_001
+Revises: stocktake_other_wastage_001
 """
 
 import sqlalchemy as sa
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "customs_date_changes_001"
-down_revision = "closure_uploads_001"
+down_revision = "stocktake_other_wastage_001"
 branch_labels = None
 depends_on = None
 

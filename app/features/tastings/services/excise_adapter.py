@@ -8,6 +8,7 @@ from app.features.tastings.repositories.tasting_repo import TastingRepository
 
 def legacy_removals(db, org_id, start, end):
     from app.features.compliant.modules.nz_alcohol.excise import Removal
+    from app.features.compliant.product_profiles import as_uuid
 
     result = []
     for lot in TastingRepository(db).removals(org_id, start, end):
@@ -19,6 +20,9 @@ def legacy_removals(db, org_id, start, end):
             extra_data={},
             source_execution_step_id=None,
             id=fact.get("source_item_id"),
+            # Where the stock was when it left, as every other removal's lot says.
+            site_id=as_uuid(fact.get("source_site_id")),
+            location_id=as_uuid(fact.get("source_location_id")),
         )
         result.append(
             Removal(
@@ -89,6 +93,7 @@ def add_frozen_lines(result, removals):
             "line": len(entry["lines"]) + 1,
             "excise_item": fact["tariff_item"],
             "description": fact["product"],
+            "output_id": fact.get("source_output_id"),
             "units": line["units"],
             "unit": line["unit"],
             "supplementary_litres": str(Decimal(fact["litres"]).quantize(Decimal(".001"))),

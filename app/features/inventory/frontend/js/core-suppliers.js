@@ -1,6 +1,6 @@
 /* Supplier add/edit form, shared by the Core inventory tab and the Suppliers page.
    It opens as a bottom sheet with the same chrome as the other Core sheets (system status, lots),
-   and exposes window.CoreSuppliers.openForm(supplier | null, onSaved).
+   and exposes window.CoreSuppliers.openForm(supplier | null, onSaved(supplier, editing, late)); late: the form had already been closed.
    The sheet is built on demand and attached to <body>, so it works on any page, is never left
    behind by an HTMX navigation, and needs no markup in the templates. */
 (function () {
@@ -74,10 +74,15 @@
       body.appendChild(label);
       inputs[field.key] = input;
     });
+    var typed = function () {
+      var values = {};
+      FIELDS.forEach(function (field) { values[field.key] = inputs[field.key].value; });
+      return values;
+    };
+    var shown = window.BizeEdits.open(typed());
     var message = el('p', 'core2-suppliers-form__error');
     message.setAttribute('role', 'alert');
     message.hidden = true;
-    body.appendChild(message);
 
     var footer = el('div', 'core2-health-sheet__footer');
     var cancel = el('button', 'btn btn-secondary', 'Cancel');
@@ -86,25 +91,30 @@
     var save = el('button', 'btn btn-primary', editing ? 'Save changes' : 'Add supplier');
     save.type = 'submit';
     footer.append(cancel, save);
-    form.append(body, footer);
+    form.append(body, message, footer);  // outside the scrolling part, so it is always on screen
 
     form.addEventListener('submit', async function (event) {
       event.preventDefault();
-      var payload = {};
-      FIELDS.forEach(function (field) { payload[field.key] = inputs[field.key].value; });
+      // An edit sends only what changed, so it can't put back what somebody else has just corrected.
       save.disabled = true;
-      try {
-        var result = await window.CoreAPI.request('/suppliers' + (editing ? '/' + encodeURIComponent(supplier.id) : ''), {
-          method: editing ? 'PUT' : 'POST',
-          body: payload,
-        });
-        closeSheet();
-        if (onSaved) onSaved(result.supplier, editing);
-      } catch (err) {
-        message.textContent = err.message;
+      var values = typed();
+      var out = await window.BizeEdits.save({
+        shown: shown, on: overlay, form: editing ? values : undefined, name: values.name,
+        send: function (changes) {
+          return window.CoreAPI.request('/suppliers' + (editing ? '/' + encodeURIComponent(supplier.id) : ''), {
+            method: editing ? 'PUT' : 'POST',
+            body: changes || values,
+          });
+        },
+      });
+      if (!out.late && out.error) {
+        message.textContent = out.error;
         message.hidden = false;
         save.disabled = false;
+        return;
       }
+      if (!out.late) closeSheet();
+      if (out.saved && onSaved) onSaved(out.saved.supplier, editing, out.late);
     });
 
     sheet.append(header, form);

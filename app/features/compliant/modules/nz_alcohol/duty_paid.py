@@ -42,7 +42,7 @@ from app.core.db.models.stock_location import StockTransfer
 from app.core.utils.unit_conversion import convert_to_inventory_unit_decimal
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_credit_answer import ExciseCreditAnswer
-from app.features.compliant.modules.nz_alcohol.declared_sales import CUT, REDUCED, WAITING, cut_record, listing_key
+from app.features.compliant.modules.nz_alcohol.declared_sales import CUT, REDUCED, cut_record, listing_key
 from app.features.compliant.product_profiles import as_uuid
 
 _ZERO = Decimal("0")
@@ -95,6 +95,9 @@ class DutyPaid:
         self.session, self.org_id = session, org_id
         self._late: dict = {}
         self._no_entry: tuple[date, list[dict]] | None = None
+        self._lodged: dict = {}
+        self._accounted: dict = {}
+        self._listings: dict = {}
         self.entries = (
             session.query(ExciseLodgement)
             .filter(ExciseLodgement.org_id == org_id)
@@ -257,70 +260,89 @@ class DutyPaid:
             if self.ledger_of(row, licence) == ledger
         ]
 
-    def declared_elsewhere(self, record: str, but: UUID | None) -> Decimal:
-        """Units of a sale already declared in another ledger, before a switch and at another date."""
-        if not self.switched:
-            return _ZERO
-        lodged_now = but in self.licences and self.licences != [None]
-        others = [x for x in self.ledgers if x != but and not (lodged_now and x is not None)]
-        return sum((self.late(x).declared.get(record, _ZERO) for x in others), _ZERO)
+    # --- what was declared, handed out once -------------------------------------------------------
 
-    def standing_before(self, ledger: UUID | None) -> dict[tuple, dict]:
-        """What is still sold of each sale that ledgers first lodged before this one declared, by lot. A sale can be on
-        entries of both kinds, 10 bottles and then 4 more: each unit still sold keeps only one of them from being a
-        credit, the earliest."""
-        out: dict[tuple, dict] = defaultdict(lambda: defaultdict(lambda: _ZERO))
-        if not self.switched:
-            return out
-        order = list(dict.fromkeys(entry.licence_id for entry in self.entries))
-        for other in order[: order.index(ledger)] if ledger in order else []:
-            for sale, lots in self.late(other).standing.items():
-                for lot, units in lots.items():
-                    out[sale][lot] += units
-        return out
+    @cached_property
+    def sales(self):
+        """``DeclaredSales``: every declared sale against what it is now, for all licences together."""
+        from app.features.compliant.modules.nz_alcohol.declared_sales import DeclaredSales
 
-    def declared_sales(self, removals: list) -> dict[str, Decimal]:
-        """Units of each of these sales, by record, that any entry declared, whatever date the sale had then. Of the
-        same lot first, then of any lot of the same product on the invoice."""
-        sales = defaultdict(list)
-        for removal in removals:
-            if removal.kind == "sale" and removal.invoice_id:
-                sales[(removal.invoice_id, removal.item.source_output_id)].append(removal)
-        units = {sale: defaultdict(lambda: _ZERO) for sale in sales}
-        for ledger in dict.fromkeys(entry.licence_id for entry in self.entries) if sales else []:
-            for sale, lots in self.late(ledger).standing.items():
-                if sale in units:
-                    for lot, standing in lots.items():
-                        units[sale][lot] += standing if lot != WAITING else _ZERO  # those have taken no stock
-        out: dict[str, Decimal] = defaultdict(lambda: _ZERO)
-        for sale, rows in sales.items():
-            left = units[sale]
-            for same_lot in (True, False):
-                for removal in rows:
-                    for lot in [removal.item.id] if same_lot else list(left):
-                        taken = min(left.get(lot, _ZERO), removal.quantity - out[removal.record])
-                        if taken > 0:
-                            left[lot] -= taken
-                            out[removal.record] += taken
-        return out
+        return DeclaredSales(self.session, self.org_id, self)
 
-    def owed(self, ledger: UUID | None) -> list[tuple[dict, object]]:
-        """``late(ledger).owed`` less what another ledger declared of the same sale."""
-        out = []
-        for row, removal in self.late(ledger).owed:
-            elsewhere = self.declared_elsewhere(removal.record, ledger)
-            if elsewhere >= removal.quantity:
-                continue
-            out.append((row, replace(removal, quantity=removal.quantity - elsewhere) if elsewhere else removal))
-        return out
+    @cached_property
+    def _also_lodged(self):
+        from app.features.compliant.modules.nz_alcohol import excise
 
-    def still_open(self, licence_id: UUID | None, removals: list) -> list:
-        """Removals in an open period less the units of each sale that an entry declared at another date."""
-        removals = self.late(licence_id).reconcile(removals)
-        if not self.switched:
-            return removals
-        left = [(r, r.quantity - self.declared_elsewhere(r.record, licence_id)) for r in removals]
-        return [replace(r, quantity=units) if units != r.quantity else r for r, units in left if units > 0]
+        return excise.also_lodged(self.session, self.org_id, self)
+
+    def also_lodged(self, entry, removal: dict) -> bool:
+        """Whether a licence's own entry for that day settles a sale this one, lodged as one site, declared as well."""
+        return entry.licence_id is None and self._also_lodged is not None and self._also_lodged(removal)
+
+    def left_under(self, ledger: UUID | None, removal) -> UUID | None:
+        """The licence a sale left, for the hand-out; None when it is the business's, or no licence covered its place."""
+        return self.place.of(removal) if ledger is None and self.switched else ledger
+
+    def lodged(self, licence_id: UUID | None) -> list:
+        """Each period this licence has lodged, with what left in it (``excise.LodgedPeriod``)."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        if licence_id not in self._lodged:
+            self._lodged[licence_id] = excise.lodged_periods(self.session, self.org_id, licence_id, self)
+        return self._lodged[licence_id]
+
+    def open_sales(self, days: set[date]) -> list[tuple]:
+        """``(sale, licence it left)`` for the sales of these days in periods that licence hasn't lodged."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        found = []
+        for licence_id in self.lodging if days else []:
+            open_days = {day for day in days if self.is_open(licence_id, day)}
+            if open_days:
+                until = max(open_days) + timedelta(days=1)
+                removals = excise.entry_removals(self.session, self.org_id, min(open_days), until, licence_id, self)
+                found += [(r, licence_id) for r in removals if r.kind == "sale" and r.occurred_on in open_days]
+        return found
+
+    def uncovered_sales(self, days: set[date]) -> list:
+        """The sales of these days from a place that only had a licence at other times (``excise.uncovered``)."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        if not days:
+            return []
+        found = excise.uncovered(self.session, self.org_id, min(days), max(days) + timedelta(days=1), self)
+        return [r for r in found if r.kind == "sale" and r.occurred_on in days]
+
+    def accounted(self, licence_id: UUID | None) -> list[dict]:
+        """What this licence's entries declared outside its own period: late removals in the totals of the entry that
+        carried them, those left out because their duty was paid another way, and those lodged as owing none because
+        it was paid before. One an older entry only listed, with no duty in its totals, is still owed."""
+        from app.features.compliant.modules.nz_alcohol import excise
+
+        if licence_id not in self._accounted:
+            rows = excise.declared_facts(self, licence_id)
+            self._accounted[licence_id] = rows + self.dealt_with(licence_id)
+        return self._accounted[licence_id]
+
+    def undeclared(self, licence_id: UUID | None, removals: list, start: date | None = None) -> list:
+        """Removals in a period still to lodge, less what entries declared of them already, and less the sales an old
+        entry may have. ``start``: the period's, when it is one."""
+        from app.features.compliant.modules.nz_alcohol import late_removals
+
+        left, facts = self.sales.left, self.accounted(licence_id)
+        if start is not None:
+            facts = late_removals.belonging_to(start, facts)
+        facts = [fact for fact in facts if id(fact) not in self.sales.counted]
+        known = [replace(r, quantity=left[r.record]) for r in removals if r.record in left]
+        others = late_removals.less_already_declared([r for r in removals if r.record not in left], facts)
+        return [r for r in known + others if r.quantity > 0 and r.record not in self.doubtful]
+
+    @cached_property
+    def doubtful(self) -> set[str]:
+        """The records of sales an old entry may have: listed to check, and charged for by none."""
+        if not self.old_rows.entries:
+            return set()
+        return {row["record"] for ledger in self.ledgers for row, _removal in self.late(ledger).to_check}
 
     def late(self, licence_id: UUID | None):
         """What this licence's lodged periods leave for a later entry (``excise.settle_late``), worked out once."""
@@ -354,7 +376,9 @@ class DutyPaid:
         found = {
             r.record: r
             for licence in self.ledgers
-            for r in excise.returns_between(self.session, self.org_id, date.min, self._returns_until(licence), licence)
+            for r in excise.entry_removals(
+                self.session, self.org_id, date.min, self._returns_until(licence), licence, self, returns_only=True
+            )
         }
         known = self._duty_on_customer_returns([UUID(r[7:]) for r in found if r.startswith("return:")])
         return {
@@ -601,12 +625,14 @@ class DutyPaid:
                 out.append({**row, "quantity": _s(units)})
         return out
 
-    def listings(self, licence_id: UUID | None) -> dict[tuple, list[dict]]:
-        out = defaultdict(list)
-        for licence, row in self.listed.values():
-            if licence == licence_id:
-                out[listing_key(row)].append(row)
-        return out
+    def cut_listings(self, licence_id: UUID | None) -> dict[tuple, list[dict]]:
+        """The credits of cut sales this licence's entries have listed, by ``(invoice, batch)``."""
+        if licence_id not in self._listings:
+            out = self._listings[licence_id] = defaultdict(list)
+            for licence, row in self.listed.values():
+                if licence == licence_id:
+                    out[(row.get("invoice_id"), row.get("item_id"))].append(row)
+        return self._listings[licence_id]
 
     def owed_after_all(self, removal) -> Decimal | None:
         """Units of a removal other than a sale that no entry has covered, when an entry was lodged without some of
@@ -634,16 +660,13 @@ class DutyPaid:
         """The units of each removal still to be lodged that are duty paid, by its record."""
         from app.features.compliant.modules.nz_alcohol import excise
 
-        late, cuts = [], []
-        for ledger in self.ledgers:
-            late += [removal for _row, removal in self.owed(ledger)]
-            cuts += self.late(ledger).cuts
+        late = [removal for ledger in self.ledgers for _row, removal in self.late(ledger).owed]
         credits = [
             replace(credit, units=self._valid(record, len(self.entries)) - self.used.get(record, _ZERO))
             for record, (credit, _known) in self._returned.items()
             if self.state(record) == PAID
         ]
-        credits = [c for c in [*credits, *self._cut_credits(cuts)] if c.units > 0]
+        credits = [c for c in [*credits, *self._cut_credits(self.sales.cuts)] if c.units > 0]
         if not credits:
             return {}
         since = date.min if any(c.apart for c in credits) else min(c.on for c in credits)

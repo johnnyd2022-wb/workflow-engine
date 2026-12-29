@@ -35,6 +35,7 @@ from app.core.security.people import (
     validate_new_password,
 )
 from app.core.security.permissions import requires_auth, requires_org_scope, requires_role
+from app.core.security.role_edits import check_role_edit, role_access
 from app.core.security.staff_site_roles import (
     lock_role_administration,
     replace_site_config,
@@ -44,6 +45,7 @@ from app.core.security.staff_site_roles import (
 )
 from app.core.utils.emit_event import emit_event
 from app.core.utils.log_action import log_action
+from app.core.utils.seen_edits import refuse_if_changed
 from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, read_json
@@ -288,12 +290,23 @@ def update_user(user_id: str):
         if not target:
             return jsonify({"error": "User not found"}), 404
 
-        role, custom = parse_role_choice(data["role"], _custom_roles(db)) if "role" in data else (None, None)
+        customs = _custom_roles(db)
+        role, custom = parse_role_choice(data["role"], customs) if "role" in data else (None, None)
         if "role" in data and target.id == g.current_user.id and str(data["role"]).strip() != role_value(target):
             raise PeopleError("You can't change your own role. Ask another admin.")
         is_active = data.get("is_active")
         if is_active is True and invite_is_pending(target):
             return jsonify({"error": "This person hasn't accepted their invite yet."}), 400
+
+        names = {option["value"]: option["label"] for option in role_options(customs)}
+        refuse_if_changed(
+            "person",
+            {"role": "Their role"},
+            {"role": role_value(target)},
+            data,
+            data.get("seen"),
+            show=lambda _field, value: names.get(value, "a role that was deleted"),
+        )
 
         org_users = UserRepository(db).list_users_for_org(g.current_org_id)
         check_change(g.current_user, target, org_users, role=role, is_active=is_active)
@@ -331,6 +344,9 @@ def update_user(user_id: str):
         )
         return jsonify({"user": after}), 200
 
+    except InvalidInputError as e:
+        db.rollback()
+        return e.response()
     except PeopleError as e:
         db.rollback()
         return jsonify({"error": str(e)}), 400
@@ -530,13 +546,11 @@ def update_role(role_id: str):
     role = _load_role(db, role_id)
     if role is None:
         return jsonify({"error": "Role not found"}), 404
+    now = role_access(role.permissions, role.site_access_mode, role_site_ids(db, g.current_org_id, role.id))
+    before = {"name": role.name, **now}
     try:
         mode, ids = validate_site_config(
-            db,
-            g.current_org_id,
-            data,
-            default_mode=role.site_access_mode,
-            default_ids=[str(x) for x in role_site_ids(db, g.current_org_id, role.id)],
+            db, g.current_org_id, data, default_mode=now["site_access_mode"], default_ids=now["site_ids"]
         )
         others = {r.name.casefold() for r in _custom_roles(db) if r.id != role.id}
         values = validate_custom_role(
@@ -548,22 +562,20 @@ def update_role(role_id: str):
             },
             others,
         )
-        before = {
-            "name": role.name,
-            "permissions": list(role.permissions or []),
-            "site_access_mode": role.site_access_mode,
-            "site_ids": [str(x) for x in role_site_ids(db, g.current_org_id, role.id)],
-        }
-        replace_site_config(db, role, mode, ids)
-        role.name, role.permissions, role.description = values["name"], values["permissions"], values["description"]
+        wanted = role_access(values["permissions"], mode, ids)
+        changes_access = check_role_edit(role, now, wanted, data)
+        if changes_access:
+            replace_site_config(db, role, mode, ids)
+            role.permissions = wanted["permissions"]
+        role.name, role.description = values["name"], values["description"]
         db.commit()
+    except InvalidInputError as e:
+        db.rollback()
+        return e.response()
     except PeopleError as e:
         db.rollback()
         return jsonify({"error": str(e)}), 400
-    if sorted(before["permissions"]) != sorted(role.permissions or []) or (
-        before["site_access_mode"],
-        sorted(before["site_ids"]),
-    ) != (mode, sorted(str(x) for x in ids)):
+    if changes_access:
         # As for a role change on one person: sessions stay (permissions are read per request), but the
         # holders' open Pulse streams were granted topics under the old permissions (SESSION-END-ON-ACCOUNT-CHANGE).
         holders = db.query(User.id).filter(User.org_id == g.current_org_id, User.custom_role_id == role.id).all()
@@ -575,12 +587,7 @@ def update_role(role_id: str):
         role.id,
         {
             "before": before,
-            "after": {
-                "name": role.name,
-                "permissions": role.permissions,
-                "site_access_mode": mode,
-                "site_ids": [str(x) for x in sorted(ids)],
-            },
+            "after": {"name": role.name, **wanted},
         },
         g.current_org_id,
         g.current_user.id,

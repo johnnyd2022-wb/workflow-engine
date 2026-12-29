@@ -54,6 +54,13 @@ def visible_task_filter(db, org_id):
     return and_(CRMTask.task_type != "tasting", ~CRMTask.tasting.any())
 
 
+def hidden_tasting(db, task: CRMTask) -> bool:
+    """The same rule for a task already loaded: a tasting, in an org that no longer runs NZ Alcohol."""
+    from app.features.compliant.service import nz_alcohol_active
+
+    return bool(task.task_type == "tasting" or task.tasting) and not nz_alcohol_active(db, task.org_id)
+
+
 class CRMTaskRepository:
     def __init__(self, db: Session):
         self.db = db
@@ -85,8 +92,13 @@ class CRMTaskRepository:
         self.db.add(task)
         return task
 
-    def get_by_id(self, task_id: UUID, org_id: UUID) -> CRMTask | None:
-        return self.db.query(CRMTask).filter(CRMTask.id == task_id, CRMTask.org_id == org_id).first()
+    def get_by_id(self, task_id: UUID, org_id: UUID, *, lock: bool = False) -> CRMTask | None:
+        """None for a tasting the org can no longer see, as for a task that isn't there."""
+        query = self.db.query(CRMTask).filter(CRMTask.id == task_id, CRMTask.org_id == org_id)
+        if lock:
+            query = query.with_for_update().populate_existing()
+        task = query.first()
+        return None if task is None or hidden_tasting(self.db, task) else task
 
     def list_for_org(
         self,
@@ -149,13 +161,23 @@ class CRMTaskRepository:
             for row in rows
         ]
 
-    def update(self, task: CRMTask, **fields) -> CRMTask:
+    @staticmethod
+    def refuse_tasting(task: CRMTask) -> None:
         if task.tasting:
             raise ValueError("Edit this tasting at /crm/tasks?task_id=" + str(task.id))
+
+    def update(self, task: CRMTask, **fields) -> CRMTask:
+        self.refuse_tasting(task)
+        was = task.status
         for k, v in fields.items():
             setattr(task, k, v)
-        if fields.get("status") == "completed" and not task.completed_at:
-            task.completed_at = utc_now()
+        # Only a change of status touches the date: any other edit, saved from what was read before somebody else
+        # finished the task, would clear theirs.
+        if task.status == "completed":
+            if was != "completed" or not task.completed_at:  # finished again: not the date it was finished before
+                task.completed_at = utc_now()
+        elif was == "completed":
+            task.completed_at = None
         task.updated_at = utc_now()
         return task
 

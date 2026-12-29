@@ -191,8 +191,8 @@ def test_a_return_on_one_invoice_cannot_deadlock_a_sync_voiding_two_invoices_fro
     sync. The sync reverses the first (holding the batch row); a resaleable return against the
     second then starts. Locking per invoice, the return holds the second sale line and waits for
     the batch while the sync holds the batch and waits for that sale line: Postgres aborts one.
-    With the sync's sale lines locked up front, the return waits on the sale line instead, and
-    after the void finds it gone."""
+    A sync now saves each invoice before it locks the next, so the return waits for the batch only
+    until the first void is saved, goes through, and the second void nets it off."""
     _connect(db, org.id)
     (lot_id,) = _batches(db, org.id, 10)
     _fake_xero(monkeypatch, [_sale("xi-race-a", "AUTHORISED", 3), _sale("xi-race-b", "AUTHORISED", 3)])
@@ -244,11 +244,11 @@ def test_a_return_on_one_invoice_cannot_deadlock_a_sync_voiding_two_invoices_fro
 
     assert "error" not in synced, synced
     assert not synced["value"].errors, synced["value"].errors
-    # The return waited for the void, then found the sale gone: refused, not a deadlock.
-    assert isinstance(returned.get("error"), LookupError), returned
+    # The return went through between the two voids, and its unit isn't put back a second time.
+    assert "error" not in returned, returned
     assert _qty(db, lot_id) == Decimal("10")
     assert db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).count() == 0
-    assert db.query(SalesReturn).filter(SalesReturn.org_id == org.id).count() == 0
+    assert db.query(SalesReturn).filter(SalesReturn.org_id == org.id).count() == 1
 
 
 @pytest.mark.parametrize("voided", [("xi-move-b",), ("xi-move-a", "xi-move-b")], ids=["other-sale", "both-sales"])
@@ -259,8 +259,7 @@ def test_reassigning_a_sale_to_its_batch_cannot_deadlock_a_sync_voiding_sales_fr
     sync held A's line and waited for the batch while the reassignment waited on A's line:
     Postgres aborted one. Now the reassignment holds A's line before the batch, and the sync locks
     only B's. When the sync voids A as well, it waits on A's line; the reassignment commits a new
-    sale line the sync never locked, so that void is left for the next sync rather than locked
-    after a batch."""
+    sale line, and the sync, holding no batch yet, locks that one instead and voids it too."""
     _connect(db, org.id)
     (lot_id,) = _batches(db, org.id, 10)
     _fake_xero(monkeypatch, [_sale("xi-move-a", "AUTHORISED", 3), _sale("xi-move-b", "AUTHORISED", 3)])
@@ -303,15 +302,13 @@ def test_reassigning_a_sale_to_its_batch_cannot_deadlock_a_sync_voiding_sales_fr
     assert "error" not in reassigned, reassigned
     assert "error" not in synced, synced
     assert not synced["value"].errors, synced["value"].errors
-    assert _qty(db, lot_id) == Decimal("7")  # A still holds 3; B's 3 came back
     left = db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).all()
-    assert [(a.xero_invoice_id, a.quantity) for a in left] == [("xi-move-a", 3)]
     if "xi-move-a" in voided:
-        # The next sync voids A's new sale line too: every unit is back.
-        SalesTraceabilityService(db).reconcile_org(org.id)
-        db.commit()
-        assert _qty(db, lot_id) == Decimal("10")
-        assert db.query(SalesFifoAllocation).filter(SalesFifoAllocation.org_id == org.id).count() == 0
+        assert _qty(db, lot_id) == Decimal("10")  # A's new sale line was voided with B's: every unit is back
+        assert left == []
+    else:
+        assert _qty(db, lot_id) == Decimal("7")  # A still holds 3; B's 3 came back
+        assert [(a.xero_invoice_id, a.quantity) for a in left] == [("xi-move-a", 3)]
 
 
 def test_a_sync_locks_only_the_sale_lines_it_changes(db, org, monkeypatch):

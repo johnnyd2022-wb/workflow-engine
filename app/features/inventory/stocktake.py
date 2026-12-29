@@ -46,6 +46,10 @@ treatment should be confirmed with Customs. Bulk liquid can have a measurement t
 The expected quantity is taken when each line is counted, not when the stocktake starts,
 so sales made during a count don't show up as variances.
 
+Wastage recorded on a lot after it was counted may be the very shortage the count found, or a new
+loss. Resolving that line shows it and asks which: the same means counting again, and a separate loss is
+remembered on the resolution (``different_wastage_ids``).
+
 Kept in its own blueprint so backend.py doesn't grow.
 """
 
@@ -61,9 +65,11 @@ from uuid import UUID
 from flask import Blueprint, Response, g, jsonify, render_template, request
 from pydantic import Field, StringConstraints
 from sqlalchemy import and_, exists, func, or_
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.exc import IntegrityError
 
 from app.core.db import db_session
+from app.core.db.models.entity_event import EntityEvent
 from app.core.db.models.execution import Execution
 from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.inventory_item import InventoryItem, InventoryType
@@ -73,14 +79,16 @@ from app.core.db.models.organisation import Organisation
 from app.core.db.models.process import Process
 from app.core.db.models.site import Site
 from app.core.db.models.site_transfer import SiteStockTransfer
-from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation
+from app.core.db.models.stock_location import STOCKTAKE_LOSS, STOCKTAKE_REMOVED, StockLocation, StockTransfer
 from app.core.db.models.stocktake import Stocktake, StocktakeLine, StocktakeResolution
+from app.core.db.models.user import User
 from app.core.db.repositories.inventory_repo import InventoryRepository, linked_stock_lots, physical_stock_predicate
 from app.core.db.repositories.wastage_repo import WastageRepository
 from app.core.db.site_guard import SiteScopeError
 from app.core.db.site_operations import resolve_site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_recheck import recheck_this_save
 from app.core.security.staff_site_scope import selected_scope
 from app.core.services.product_identity import output_labels
 from app.core.utils.inventory_quantity import coerce_stored_quantity
@@ -90,7 +98,7 @@ from app.features.compliant.platform import stock_measures
 from app.features.compliant.platform.licensed_areas import licensed_map, register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
 from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count, with_own_places
-from app.features.inventory.site_recording import chosen_site, every_site_still
+from app.features.inventory.site_recording import chosen_site
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
@@ -134,6 +142,18 @@ class StocktakeReason(JsonInput):
 
 class ResolveStockInput(JsonInput):
     reasons: Annotated[list[StocktakeReason], Field(min_length=1, max_length=100)]
+    # The wastage the person was shown and said was a separate loss.
+    different_wastage_ids: Annotated[list[UUID], Field(max_length=1000)] = []
+    # Which count of the line these answers are for (the line's own ``count_ref``).
+    count_ref: Annotated[str, StringConstraints(max_length=20)] | None = None
+
+
+class WastageSinceCountError(ValueError):
+    """Wastage was recorded after the count, and nobody has said whether it is the shortage being resolved."""
+
+    def __init__(self, message: str, wastage: list[dict]):
+        super().__init__(message)
+        self.wastage = wastage
 
 
 class StocktakeSettingsInput(JsonInput):
@@ -445,6 +465,248 @@ def _lock_line(session, org_id: UUID, line: StocktakeLine) -> tuple[Stocktake, S
     return count, current
 
 
+def _corrected_since_counted(session, org_id: UUID, line: StocktakeLine, other: UUID | None = None) -> bool:
+    """Whether someone corrected this line's lot (or the ``other`` one) after the line was counted, so the difference
+    may be explained already.
+
+    A correction is a stocktake's own, or a quantity typed in by hand. Sales, production, moves and wastage are not:
+    they are real changes, and the difference still stands beside them. The lot must be locked, which makes the event
+    order safe: a correction takes the lot first and its ``seq`` after, and ``seq`` is handed out in commit order. A
+    time can't do this, because one transaction can start before a count and finish after it.
+
+    A move saved by the version before this one has no id on its event, so nothing says which reason made it. After the
+    count it is taken for a correction: a recount that wasn't needed is cheap, and a shortage written off twice isn't.
+    """
+    lot, since = other or line.inventory_item_id, line.counted_after_seq
+    adjusted = EntityEvent.event_type == "inventory_item.quantity_adjusted"  # its reason is a code; others hold text
+    pairs = (
+        session.query(StockTransfer.id, StockTransfer.from_item_id, StockTransfer.to_item_id)
+        .filter(StockTransfer.org_id == org_id, or_(StockTransfer.from_item_id == lot, StockTransfer.to_item_id == lot))
+        .all()
+    )
+    events = (
+        session.query(EntityEvent.event_type, EntityEvent.payload, EntityEvent.diff)
+        .filter(
+            EntityEvent.org_id == org_id,
+            EntityEvent.entity_type == "inventory_item",
+            EntityEvent.seq > (since or 0),
+            # A move is an event of the lot it left. Named by id, so the index finds them in a long history.
+            EntityEvent.entity_id.in_({lot, *(left for _, left, _ in pairs)}),
+            or_(
+                EntityEvent.payload["transfer_id"].astext.in_([str(move_id) for move_id, *_ in pairs]),
+                and_(
+                    EntityEvent.entity_id == lot,
+                    or_(
+                        EntityEvent.payload.has_key("wastage_id"),
+                        and_(adjusted, EntityEvent.payload["reason"].astext == "manual_correction"),
+                        EntityEvent.event_type == "inventory_item.updated",
+                    ),
+                ),
+                and_(
+                    adjusted,
+                    EntityEvent.payload["reason"].astext == "stock_transfer",
+                    ~EntityEvent.payload.has_key("transfer_id"),
+                    or_(EntityEvent.entity_id == lot, EntityEvent.payload["reference"].astext == f"moved to {lot}"),
+                ),
+            ),
+        )
+        .all()
+    )
+    for kind, payload, diff in events:
+        if kind == "inventory_item.updated":
+            if payload.get("reason") == "manual_edit" and "quantity" in (diff or {}):
+                return True
+        elif kind == "inventory_item.quantity_adjusted" and "transfer_id" not in payload:
+            if payload["reason"] == "manual_correction" or since is not None:
+                return True
+    corrections = session.query(StocktakeResolution.id).filter(
+        StocktakeResolution.org_id == org_id,
+        StocktakeResolution.line_id != line.id,
+        StocktakeResolution.reason != "investigating",
+    )
+    if since is not None:
+        records = {f"move:{p['transfer_id']}" for _, p, _ in events if "transfer_id" in p}
+        records |= {f"wastage:{p['wastage_id']}" for _, p, _ in events if "wastage_id" in p}
+        corrections = corrections.filter(StocktakeResolution.stock_records.overlap(sorted(records)))
+        return bool(records) and corrections.first() is not None
+    # Counted before the position was kept, so nothing says which came first. Any correction of this lot, or of one
+    # its stock moved to or from, asks for a recount: at worst one that wasn't needed.
+    near = {lot, *(item_id for _, *ends in pairs for item_id in ends)}
+    corrections = corrections.join(StocktakeLine, StocktakeLine.id == StocktakeResolution.line_id)
+    return corrections.filter(StocktakeLine.inventory_item_id.in_(near)).first() is not None
+
+
+def _still_to_explain(session, line: StocktakeLine) -> Decimal:
+    """How much of a counted line's difference nobody has explained yet: below 0 when stock is short."""
+    if line.status not in ("open", "investigating") or line.counted_quantity is None:
+        return Decimal("0")
+    difference = _d(line.counted_quantity) - _d(line.expected_quantity)
+    if line.status == "open":
+        return difference
+    held = (
+        session.query(func.coalesce(func.sum(StocktakeResolution.quantity), 0))
+        .filter(
+            StocktakeResolution.org_id == line.org_id,
+            StocktakeResolution.line_id == line.id,
+            StocktakeResolution.reason == "investigating",
+        )
+        .scalar()
+    )
+    return -_d(held) if difference < 0 else _d(held)
+
+
+def _refuse_explained_twice(session, org_id: UUID, line: StocktakeLine, item, places: dict, lots, cleaned) -> None:
+    """A reason that moves stock between two places changes both, so neither may have had its difference explained.
+
+    Say the car is 1 short and that was written off. Bringing 1 back from the car for a surplus here would take it off
+    the car again, below what was counted there. While the stocktake that explained it is open, a recount here wouldn't
+    help: the car still holds what was counted.
+
+    If only part of the car's difference was explained, the rest can still be this stock. The car's latest count says
+    how much that is.
+    """
+    lots = lots.all()
+    counts = (
+        session.query(StocktakeLine)
+        .join(Stocktake, Stocktake.id == StocktakeLine.stocktake_id)
+        .filter(
+            Stocktake.org_id == org_id,
+            Stocktake.status == "counting",
+            StocktakeLine.id != line.id,
+            StocktakeLine.counted_quantity.isnot(None),
+            StocktakeLine.inventory_item_id.in_([other.id for other in lots]),
+        )
+        .order_by(StocktakeLine.counted_after_seq.asc().nullsfirst(), StocktakeLine.count_number.asc())
+        .populate_existing()
+        .all()
+    )
+    explained = {
+        line_id
+        for (line_id,) in session.query(StocktakeResolution.line_id).filter(
+            StocktakeResolution.org_id == org_id,
+            StocktakeResolution.line_id.in_([counted.id for counted in counts]),
+            StocktakeResolution.reason != "investigating",
+        )
+    }
+    explained = {counted.inventory_item_id for counted in counts if counted.id in explained}
+    latest = {counted.inventory_item_id: counted for counted in counts}
+    # Counts from before they were numbered, with no stock event between them: nothing says which came last.
+    unsure = {
+        counted.inventory_item_id
+        for counted in counts
+        if (last := latest[counted.inventory_item_id]) is not counted
+        and counted.counted_after_seq == last.counted_after_seq
+        and 0 in (counted.count_number, last.count_number)
+    }
+    moves = {}
+    for reason, qty, _, place, _ in cleaned:
+        if reason in ("found_elsewhere", "returned"):
+            moves[place] = moves.get(place, Decimal("0")) + (qty if reason == "found_elsewhere" else -qty)
+    for other in lots:
+        where = places[other.location_id]
+        if other.id in explained:
+            if other.id in unsure:
+                raise ValueError(
+                    f"{item.name} at {where} was counted twice, and nothing says which count came last. Count it again "
+                    "there first"
+                )
+            rest, moved = _still_to_explain(session, latest[other.id]), moves[other.location_id]
+            if rest * moved <= 0 or abs(rest) < abs(moved):
+                raise ValueError(
+                    f"The difference in {item.name} at {where} is already explained in a stocktake that's still open, "
+                    "so it can't be this stock as well. Choose another reason"
+                )
+            if _corrected_since_counted(session, org_id, latest[other.id]):
+                raise ValueError(
+                    f"The stock of {item.name} at {where} was corrected after it was counted there, so its difference "
+                    "may already be explained. Count it again there first"
+                )
+        if _corrected_since_counted(session, org_id, line, other.id):
+            raise ValueError(
+                f"The stock of {item.name} at {where} was corrected after you counted this, so this difference may "
+                "already be explained. Count it again first"
+            )
+
+
+def can_count(count: Stocktake, line: StocktakeLine) -> bool:
+    """Whether the line can be counted, or counted again.
+
+    A finished stocktake still takes a count of a line that was left under investigation, and goes on taking them
+    until that difference is settled: its stock can be corrected again after any of those counts.
+    """
+    if count.status != "done":
+        return line.status != "resolved"
+    return line.status == "investigating" or (line.status == "open" and line.counted_quantity is not None)
+
+
+def count_ref(line: StocktakeLine) -> str:
+    """Names this count of the line, so that an answer given for one count is never used for another.
+
+    Its own number, not ``counted_after_seq``: two counts share that when nothing wrote a stock event in between.
+    """
+    return str(line.count_number)
+
+
+def _wastage_since_counted(session, count: Stocktake, line: StocktakeLine) -> list[InventoryWastage]:
+    """Wastage recorded on this line's lot after it was counted. The lot must be locked, as above.
+
+    It may be a new loss, or the very shortage the count found, and only a person can say. A stocktake's own
+    breakage isn't here (``_corrected_since_counted`` has it), nor is a customer's return written off as it arrived.
+    Wastage with no event, from before the wastage page wrote one, can't be placed, so it is included.
+    """
+    records = (
+        session.query(InventoryWastage)
+        .join(InventoryMovement, InventoryMovement.source_wastage_id == InventoryWastage.id, isouter=True)
+        .filter(
+            InventoryWastage.org_id == line.org_id,
+            InventoryWastage.inventory_item_id == line.inventory_item_id,
+            InventoryWastage.recorded_at >= count.created_at,
+            or_(
+                InventoryMovement.id.is_(None),
+                InventoryMovement.movement_metadata.is_(None),
+                ~InventoryMovement.movement_metadata.has_any(array(["stocktake_line_id", "customer_return"])),
+            ),
+        )
+        .order_by(InventoryWastage.recorded_at.asc(), InventoryWastage.id.asc())
+        .all()
+    )
+    if not records or line.counted_after_seq is None:
+        return records
+    counted_with = {
+        wastage_id
+        for (wastage_id,) in session.query(EntityEvent.payload["wastage_id"].astext).filter(
+            EntityEvent.org_id == line.org_id,
+            EntityEvent.entity_type == "inventory_item",
+            EntityEvent.entity_id == line.inventory_item_id,
+            EntityEvent.seq <= line.counted_after_seq,
+            EntityEvent.payload["wastage_id"].astext.in_([str(record.id) for record in records]),
+        )
+    }
+    return [record for record in records if str(record.id) not in counted_with]
+
+
+def _wastage_rows(session, org_id: UUID, records: list[InventoryWastage]) -> list[dict]:
+    """What the page shows of each: how much, when, who and why."""
+    emails = {record.recorded_by for record in records if record.recorded_by}
+    names = {}
+    if emails:
+        people = session.query(User).filter(User.org_id == org_id, User.email.in_(emails)).all()
+        names = {
+            who.email: " ".join(part for part in (who.first_name, who.last_name) if part).strip() for who in people
+        }
+    return [
+        {
+            "id": str(record.id),
+            "quantity": _s(_d(record.quantity_wasted)),
+            "unit": record.unit,
+            "recorded_at": record.recorded_at.isoformat(),
+            "recorded_by": names.get(record.recorded_by) or record.recorded_by,
+            "reason": record.reason,
+        }
+        for record in records
+    ]
+
+
 def record_count(session, line: StocktakeLine, counted, settings: dict | None = None) -> None:
     """Record a count against what the system holds right now.
 
@@ -452,9 +714,9 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
     is compared with the stock as it stands after any parts already resolved.
     """
     count, line = _lock_line(session, line.org_id, line)
-    if count.status == "done" and line.status != "investigating":
-        raise ValueError("This stocktake is finished")
-    if line.status == "resolved":
+    if not can_count(count, line):
+        if count.status == "done":
+            raise ValueError("This stocktake is finished")
         raise ValueError("This line's difference has already been resolved")
     try:
         value = _d(counted)
@@ -473,9 +735,20 @@ def record_count(session, line: StocktakeLine, counted, settings: dict | None = 
     session.query(StocktakeResolution).filter(
         StocktakeResolution.org_id == line.org_id, StocktakeResolution.line_id == line.id
     ).update({"before_recount": True}, synchronize_session=False)
+    # Held while its quantity and the last event are read, so no correction of it can fall between the two.
+    InventoryRepository(session).lock_lots(line.org_id, lambda: [line.inventory_item_id])
     item = session.get(InventoryItem, line.inventory_item_id)
     line.expected_quantity = item.quantity
+    line.counted_after_seq = (
+        session.query(func.coalesce(func.max(EntityEvent.seq), 0)).filter(EntityEvent.org_id == line.org_id).scalar()
+    )
     line.counted_quantity = value
+    # Under the lot's lock, so every count of it, in any stocktake, has its own number and the last has the highest.
+    line.count_number = 1 + (
+        session.query(func.max(StocktakeLine.count_number))
+        .filter(StocktakeLine.org_id == line.org_id, StocktakeLine.inventory_item_id == line.inventory_item_id)
+        .scalar()
+    )
     expected = _d(line.expected_quantity)
     allowed = expected * _tolerance(line.unit, settings) / 100
     line.status = "matched" if abs(value - expected) <= allowed else "open"
@@ -564,11 +837,31 @@ def _parse_parts(line: StocktakeLine, parts: list[dict], variance: Decimal) -> l
     return cleaned
 
 
-def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], user_id, today: date) -> list:
-    """Apply one or more reasons that together explain the line's difference."""
+def resolve_line(
+    session,
+    org_id: UUID,
+    line: StocktakeLine,
+    parts: list[dict],
+    user_id,
+    today: date,
+    different_wastage_ids=(),
+    seen: dict | None = None,
+) -> list:
+    """Apply one or more reasons that together explain the line's difference.
+
+    Raises ``WastageSinceCountError`` when a shortage's lot had wastage recorded after the count, unless every such
+    record is in ``different_wastage_ids``. Holding the line open changes no stock, so it never asks.
+    ``seen`` is ``{"count_ref": …}``, the count the answers were given for: if the line was counted again since,
+    nothing is saved, even when the difference is the same size.
+    """
     count, line = _lock_line(session, org_id, line)
     if line.counted_quantity is None:
         raise ValueError("Record the count first")
+    if (seen or different_wastage_ids) and (seen or {}).get("count_ref") != count_ref(line):
+        raise ValueError(
+            "This line was counted again after you opened it, so your answer wasn't used. Reload the page to see the "
+            "new count"
+        )
     if line.status != "open":
         raise ValueError("This line has nothing left to resolve")
     variance = _d(line.counted_quantity) - _d(line.expected_quantity)
@@ -577,10 +870,49 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
     cleaned = _parse_parts(line, parts, variance)
     known = _locations(session, org_id)
     item = session.get(InventoryItem, line.inventory_item_id)
+    # Acquire any new system places before stock locks and in the same order in every request.
+    writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
+    writeoff_places = {
+        reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
+        for reason in sorted(writeoff_reasons)
+    }
     siblings: dict = {}
     return_places = {loc_id for reason, _, _, loc_id, _ in cleaned if reason == "returned" and loc_id is not None}
+    repo = InventoryRepository(session)
+
+    def lots_to_change() -> list[UUID]:
+        """This lot and every one the reasons may move stock to or from: all are locked before any is changed."""
+        found = {item.id}
+        if any(reason in ("found_elsewhere", "returned") for reason, *_ in cleaned):
+            found |= linked_stock_lots(session, org_id, item.id)
+        for place in writeoff_places.values():
+            found.update(repo.same_batch_at(item, place.id, stocktake_writeoff=True))
+        return sorted(found)
+
+    linked = {lot.id for lot in repo.lock_lots(org_id, lots_to_change)} - {item.id}
+    if _corrected_since_counted(session, org_id, line):
+        raise ValueError(
+            f"The stock of {item.name} was corrected after you counted it, so this difference may already be "
+            f"explained. It holds {_s(item.quantity)} {item.unit} now. Count it again first"
+        )
+    moves_with = {loc_id for reason, _, _, loc_id, _ in cleaned if reason in ("found_elsewhere", "returned")} & set(
+        known
+    )
+    if moves_with:
+        others = session.query(InventoryItem).filter(
+            InventoryItem.org_id == org_id, InventoryItem.id.in_(linked), InventoryItem.location_id.in_(moves_with)
+        )
+        names = {place: known[place].name for place in moves_with}
+        _refuse_explained_twice(session, org_id, line, item, names, others, cleaned)
+    wasted_since = []
+    if variance < 0 and any(reason != "investigating" for reason, *_ in cleaned):
+        wasted_since = _wastage_since_counted(session, count, line)
+        if {record.id for record in wasted_since} - set(different_wastage_ids):
+            raise WastageSinceCountError(
+                f"Wastage of {item.name} was recorded after you counted it. Say whether it is part of this shortage",
+                _wastage_rows(session, org_id, wasted_since),
+            )
     if return_places:
-        linked = linked_stock_lots(session, org_id, item.id)
         lots = (
             session.query(InventoryItem)
             .filter(
@@ -594,15 +926,8 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
         )
         for lot in lots:
             siblings.setdefault(lot.location_id, []).append(lot)
-    # Acquire any new system places before stock locks and in the same order in every request.
-    writeoff_reasons = {reason for reason, *_ in cleaned if reason in SYSTEM_PLACES}
-    writeoff_places = {
-        reason: _system_place(session, org_id, item.site_id, *SYSTEM_PLACES[reason])
-        for reason in sorted(writeoff_reasons)
-    }
     counted_on = count.counted_on
     by_register = bool(writeoff_reasons) and register_decides(session, org_id)
-    repo = InventoryRepository(session)
     records = []
     investigating = False
     for reason, qty, occurred, loc_id, note in cleaned:
@@ -623,6 +948,7 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             note=note,
             created_by_user_id=user_id,
             stock_records=[],
+            different_wastage_ids=[record.id for record in wasted_since] or None,
         )
         if reason == "found_elsewhere":
             if loc_id is None:
@@ -659,6 +985,8 @@ def resolve_line(session, org_id: UUID, line: StocktakeLine, parts: list[dict], 
             res.dutiable = transfer.direction == "out"
             res.raise_with_customs = reason == "unexplained_loss"
         elif reason == "broken":
+            if _d(item.quantity) < qty:
+                raise ValueError(f"Only {_s(item.quantity)} {item.unit} of {item.name} left. Count it again first")
             wastage = WastageRepository(session).create_wastage_record(
                 org_id=org_id,
                 inventory_item_id=item.id,
@@ -767,6 +1095,15 @@ def serialise(session, stocktake: Stocktake, only_sites=None) -> dict:
             .order_by(StocktakeResolution.created_at.asc())
             .all()
         )
+        separate = {wastage_id for r in found for wastage_id in r.different_wastage_ids or ()}
+        wasted = {}
+        if separate:
+            records = (
+                session.query(InventoryWastage)
+                .filter(InventoryWastage.org_id == stocktake.org_id, InventoryWastage.id.in_(separate))
+                .all()
+            )
+            wasted = {row["id"]: row for row in _wastage_rows(session, stocktake.org_id, records)}
         for r in found:
             resolutions.setdefault(r.line_id, []).append(
                 {
@@ -778,6 +1115,11 @@ def serialise(session, stocktake: Stocktake, only_sites=None) -> dict:
                     "dutiable": r.dutiable,
                     "raise_with_customs": r.raise_with_customs,
                     "note": r.note,
+                    "separate_wastage": [
+                        wasted[str(wastage_id)]
+                        for wastage_id in r.different_wastage_ids or ()
+                        if str(wastage_id) in wasted
+                    ],
                 }
             )
     variances = [
@@ -811,6 +1153,7 @@ def serialise(session, stocktake: Stocktake, only_sites=None) -> dict:
                 "variance_measure": m["measure"] if counted and variance else None,
                 "variance_cost": m["cost"] if counted and variance else None,
                 "status": line.status,
+                "count_ref": count_ref(line) if counted else None,
                 "investigate_until": line.investigate_until.isoformat() if line.investigate_until else None,
                 "resolutions": resolutions.get(line.id, []),
             }
@@ -1211,15 +1554,6 @@ def _settings() -> dict:
     return (profile.settings or {}) if profile is not None else {}
 
 
-@stocktake_bp.before_request
-def _guard_all_sites_writes():
-    """Selected-site writes lock in chosen_site or locked_own_count. Guard the unrestricted path too."""
-    if request.method not in ("GET", "HEAD", "OPTIONS") and not every_site_still(db_session):
-        db_session.rollback()
-        return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
-    return None
-
-
 def _load(stocktake_id: str, *, finishing: bool = False) -> Stocktake | None:
     try:
         sid = UUID(stocktake_id)
@@ -1386,7 +1720,7 @@ def count_stocktake_line(stocktake_id: str, line_id: str):
     line = _line(st, line_id)
     if line is None:
         return jsonify({"error": "Line not found"}), 404
-    if st.status == "done" and line.status != "investigating":
+    if st.status == "done" and not can_count(st, line):
         return jsonify({"error": "This stocktake is finished"}), 409
     try:
         counted = read_json(CountStockInput).counted
@@ -1422,8 +1756,13 @@ def resolve_stocktake_line(stocktake_id: str, line_id: str):
             data.model_dump(mode="json")["reasons"],
             g.current_user.id,
             date.today(),
+            data.different_wastage_ids,
+            data.model_dump(include={"count_ref"}, exclude_unset=True),
         )
         db_session.commit()
+    except WastageSinceCountError as e:
+        db_session.rollback()
+        return jsonify({"error": str(e), "wastage": e.wastage}), 409
     except ValueError as e:
         db_session.rollback()
         return jsonify({"error": str(e)}), 400
@@ -1475,6 +1814,7 @@ def update_stocktake_settings():
         "stocktake_frequency": frequency,
         "stocktake_bulk_tolerance_percent": _s(tolerance),
     }
+    recheck_this_save(db_session)  # the profile belongs to no site, so saving it isn't checked by itself
     service.upsert_profile(_org(), {"settings": settings})
     log_action("update", "compliance_profile", profile.id, {"stocktake_frequency": frequency})
     return jsonify({"schedule": schedule(db_session, _org(), settings, date.today())}), 200

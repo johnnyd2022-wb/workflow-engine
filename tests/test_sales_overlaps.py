@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 from app.core.db import engine
@@ -190,6 +191,7 @@ def test_the_same_sale_counts_once_before_anyone_decides(db, shop, imported):
         "amounts": [{"currency": "NZD", "total": SOLD}],
         "counted_twice": 0,
         "credit_notes": 0,
+        "stock_to_put_back": 0,
         "changed": [],
         "earlier": [],
     }
@@ -559,9 +561,10 @@ def _syncing(shop):
 
 
 @pytest.mark.parametrize("returned", [False, True])
-def test_a_sync_that_holds_one_sale_and_undoes_another_locks_them_in_order(db, shop, xero, sold, returned):
+def test_a_sync_that_holds_one_sale_and_undoes_another_never_waits_on_both(db, shop, xero, sold, returned):
     """One Xero sale is voided and another now matches the biz-e sale. A credit note return across both locks
-    their sale lines in id order; the sync must too, or each waits for the other."""
+    their sale lines in id order. The sync must not hold one while it waits for the other, or each waits for the
+    other: it holds the match, saves that, and only then undoes the voided one."""
     remote = remote_contact("Corner Store")
     xero.contacts.append(remote)
     xero.invoices += [remote_invoice(remote, [remote_line(CODE, 1)], invoice_number=f"INV-{n}") for n in (7, 8)]
@@ -580,9 +583,13 @@ def test_a_sync_that_holds_one_sale_and_undoes_another_locks_them_in_order(db, s
     worker, result = _syncing(shop)
     with Session(engine) as other:
         _lock_line(other, low_id)
+        if returned:
+            _lock_line(other, high_id)
         worker.start()
         _until_blocked_or_done(worker)
-        _lock_line(other, high_id)
+        if not returned:  # saved already, so the return finds its sale line gone instead of waiting for it
+            with pytest.raises(NoResultFound):
+                _lock_line(other, high_id)
         if returned:
             _return_one(db, shop, session=other, allocation_id=high_id)
         other.commit()
@@ -852,6 +859,7 @@ def test_what_is_held_is_told_for_everyone_and_for_one_customer(db, shop, import
         "amounts": [{"currency": "NZD", "total": SOLD}],
         "counted_twice": 0,
         "credit_notes": 0,
+        "stock_to_put_back": 0,
         "changed": [],
         "earlier": [],
     }

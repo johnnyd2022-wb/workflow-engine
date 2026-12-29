@@ -19,7 +19,7 @@ as unreached.
 
 from decimal import Decimal
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -550,7 +550,7 @@ def test_ac9_reorder_rejects_invalid_position_type(authed_client):
     assert resp.status_code == 400
 
 
-def test_a_step_cannot_be_moved_before_the_one_it_uses(authed_client):
+def test_a_step_cannot_be_moved_before_the_one_it_uses(authed_client, db):
     pid = _create_process(authed_client)["id"]
     base, blended = str(uuid4()), str(uuid4())
     steps = {}
@@ -579,8 +579,8 @@ def test_a_step_cannot_be_moved_before_the_one_it_uses(authed_client):
     assert move(Clean=1000, Mix=2000, Blend=3000).status_code == 200
 
     # An order that is already wrong can still be changed, and put right.
-    url = f"/api/core/processes/{pid}/steps/{steps['Mix']}"
-    assert authed_client.put(url, json={"position": 4000}).status_code == 200
+    db.query(Step).filter(Step.id == UUID(steps["Mix"])).update({"position": 4000})
+    db.commit()
     assert move(Blend=1000, Clean=2000, Mix=3000).status_code == 200
     assert move(Mix=1000, Blend=2000, Clean=3000).status_code == 200
     assert order() == ["Mix", "Blend", "Clean"]

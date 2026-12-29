@@ -13,10 +13,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.db.models.site import Site
+from app.core.db.models.site_transfer import SiteStockTransfer
 from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.user import User
 from app.features.compliant.models import ComplianceProfile
@@ -25,6 +26,7 @@ from app.features.compliant.models.customs_premises import CustomsCoverage, Cust
 from app.features.compliant.models.excise import ExciseRate
 from app.features.compliant.modules.nz_alcohol import excise, premises
 from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
+from app.features.compliant.modules.nz_alcohol.excise import as_uuid
 
 LISTED = 50
 _LEAVES = ("sale", "moved_out", "contract_dispatch")
@@ -82,6 +84,7 @@ def _change(session, org_id, kind, row_id, data, user_id, today) -> dict:
         r for since, until in affected for r in excise._removals(session, org_id, since, until, licensed_only=False)
     ]
     was = {r.record: paid.place.of(r) for r in removals if r.record}
+    kept = _kept_under(session, org_id, affected, paid.place)
     entries = _entries(session, org_id, row, frequency, today, paid)
     names = _names(session, org_id, [changed for changed, _dates in changes])
     for name, (changed, (new_from, new_until)) in zip(names, changes, strict=True):
@@ -104,7 +107,13 @@ def _change(session, org_id, kind, row_id, data, user_id, today) -> dict:
     after = DutyPaid(session, org_id)
     moved = [(r, was[r.record], after.place.of(r)) for r in removals if r.record]
     moved = [(r, before, now) for r, before, now in moved if before != now]
-    _refuse_lodged(session, moved, after)
+    _refuse_lodged(moved, after)
+    for reference, day, place, licence_id in kept:
+        if after.place(*place, day) != licence_id:
+            raise LodgedCoverError(
+                f"{reference} on {_day(day)} is recorded as leaving or arriving under a licence, and these dates would "
+                "leave it without that one. Its record can’t change, so keep that day covered."
+            )
     effect = {
         "changes": names,
         **_what_moves(session, org_id, moved, after),
@@ -112,6 +121,36 @@ def _change(session, org_id, kind, row_id, data, user_id, today) -> dict:
     }
     effect["effect_id"] = hashlib.sha256(json.dumps(effect, sort_keys=True).encode()).hexdigest()[:32]
     return effect
+
+
+def _kept_under(session, org_id, affected, place) -> list[tuple]:
+    """``(reference, day, (site, area), licence)`` for each dispatch between sites and each tasting on these days. Its
+    record names the licence for good, so what it says is never worked out again from the register's dates."""
+    from app.features.tastings.models.tasting import TastingStockLot
+
+    if not affected:
+        return []
+    found = []
+    dispatches = session.query(SiteStockTransfer).filter(
+        SiteStockTransfer.org_id == org_id,
+        or_(*(and_(SiteStockTransfer.occurred_on >= a, SiteStockTransfer.occurred_on < b) for a, b in affected)),
+    )
+    for sent in dispatches.order_by(SiteStockTransfer.occurred_on, SiteStockTransfer.id):
+        for end in ("source", "destination"):
+            licence = (sent.decision_snapshot or {}).get(f"{end}_licence") or {}
+            where = getattr(sent, f"{end}_site_id"), getattr(sent, f"{end}_location_id")
+            name = f"Dispatch {sent.consignment_reference}"
+            found.append((name, sent.occurred_on, where, as_uuid(licence.get("id"))))
+    tastings = session.query(TastingStockLot).filter(
+        TastingStockLot.org_id == org_id,
+        or_(*(and_(TastingStockLot.removed_on >= a, TastingStockLot.removed_on < b) for a, b in affected)),
+    )
+    for lot in tastings.order_by(TastingStockLot.removed_on, TastingStockLot.id):
+        fact = lot.snapshot or {}
+        where = as_uuid(fact.get("source_site_id")), as_uuid(fact.get("source_location_id"))
+        name = f"The tasting of {fact.get('product') or 'your stock'}"
+        found.append((name, lot.removed_on, where, as_uuid((fact.get("source_cca") or {}).get("id"))))
+    return [row for row in found if row[3] is not None and place(*row[2], row[1]) == row[3]]
 
 
 def _row(session, org_id, kind, row_id):
@@ -237,24 +276,44 @@ def _names(session, org_id, rows) -> list[dict]:
 def _entries(session, org_id, row, cfg, today, paid) -> dict[str, dict]:
     """This licence's finished and running entries still to lodge, with what each comes to now. Every one of them shows
     what is late, until one is lodged; here only the oldest counts it."""
-    if not excise.per_cca(session, org_id):
-        return {}
     licence_id = row.id if isinstance(row, CustomsLicence) else row.licence_id
-    rows, _choices, _licence = excise.period_picker(session, org_id, cfg, licence_id, today)
     since = date.fromisoformat(cfg["reminders_from"]) if cfg["reminders_from"] else date.min
-    found = {}
-    for start, end, lodged in sorted(rows, key=lambda period: period[0]):
-        if lodged is not None or end <= since:
+    if excise.per_cca(session, org_id):
+        rows, _choices, _licence = excise.period_picker(session, org_id, cfg, licence_id, today)
+        periods = [(start, end, licence_id) for start, end, lodged in rows if lodged is None]
+    elif paid.switched:
+        periods = _one_site_periods(session, org_id, licence_id, cfg["frequency"], today, since, paid)
+    else:
+        return {}
+    numbers = {licence.id: licence.number for licence in paid.register}
+    found, counted = {}, set()
+    for start, end, licence in sorted(periods, key=lambda period: (period[0], str(period[2] or ""))):
+        if end <= since:
             continue
-        entry = excise.draft(session, org_id, start, cfg["frequency"], today=today, licence_id=licence_id, paid=paid)
-        found[start.isoformat()] = {
-            "label": excise.period_label(start, end),
+        entry = excise.draft(session, org_id, start, cfg["frequency"], today=today, licence_id=licence, paid=paid)
+        label = excise.period_label(start, end)
+        if paid.licences == [None]:
+            label += f" for {numbers[licence]}" if licence else " for the whole business"
+        found[(start.isoformat(), str(licence or ""))] = {
+            "label": label,
             "period_end": end.isoformat(),
             "open": entry["open"],
-            "total": _total(entry.get("entry"), with_late=not found),
+            "total": _total(entry.get("entry"), with_late=licence not in counted),
             "needs_attention": bool(entry["problems"]),
         }
+        counted.add(licence)
     return found
+
+
+def _one_site_periods(session, org_id, licence_id, frequency, today, since, paid) -> list[tuple]:
+    """Back at one site: the whole business's entries still to lodge, and any this licence was left with."""
+    found, start, reached = set(), excise.period_for(today, frequency)[0], 0
+    while reached < 12 or (start.year > 1 and since > date.min and start >= excise.period_for(since, frequency)[0]):
+        for a, b, licence, lodged in excise.entry_periods(session, org_id, start, frequency, paid):
+            if lodged is None and licence in (None, licence_id):
+                found.add((a, b, licence))
+        start, reached = excise.previous_period(start, frequency)[0], reached + 1
+    return sorted(found, key=lambda period: (period[0], str(period[2] or "")))
 
 
 def _total(entry: dict | None, with_late: bool) -> str | None:
@@ -274,7 +333,7 @@ def _entry_changes(before: dict, after: dict) -> list[dict]:
         entry = new or old
         out.append(
             {
-                "period_start": start,
+                "period_start": start[0],
                 "label": entry["label"],
                 "open": entry["open"],
                 "before": old["total"] if old else None,
@@ -287,7 +346,7 @@ def _entry_changes(before: dict, after: dict) -> list[dict]:
     return out
 
 
-def _refuse_lodged(session, moved, paid) -> None:
+def _refuse_lodged(moved, paid) -> None:
     """A lodged entry named these under a licence: new dates can't say no licence, or another, covered them."""
     named = {
         row.get("record")
@@ -300,7 +359,10 @@ def _refuse_lodged(session, moved, paid) -> None:
             if entry.licence_id is None or entry.licence_id != before:
                 continue
             inside = entry.period_start <= removal.occurred_on <= entry.period_end
-            had_it = removal.recorded_at is None or removal.recorded_at <= entry.created_at
+            had_it = (removal.recorded_at is None or removal.recorded_at <= entry.created_at) and (
+                # Not one a mistaken correction brought under the licence since: no entry has that yet.
+                before in paid.place.covering_at(removal, entry.created_at)
+            )
             if removal.record in named or (inside and had_it):
                 label = excise.period_label(entry.period_start, entry.period_end + timedelta(days=1))
                 raise LodgedCoverError(
@@ -316,13 +378,12 @@ def _what_moves(session, org_id, moved, paid) -> dict:
     sites = dict(session.query(Site.id, Site.name).filter(Site.org_id == org_id))
     dutiable = [step for step in moved if step[0].kind in _LEAVES and not excise._left_out(session, step[0], profiles)]
     if not excise.per_cca(session, org_id):
-        dutiable = []
-    declared = paid.declared_sales([removal for removal, _before, _now in dutiable])
+        dutiable = _by_the_register(session, org_id, dutiable, paid)
     out = {}
     for key, gains in (("covered", True), ("uncovered", False)):
         rows, duty, unknown, count = [], Decimal("0"), 0, 0
         for removal, _before, now in sorted(dutiable, key=lambda step: (step[0].occurred_on, step[0].record)):
-            left = removal.quantity - declared.get(removal.record, Decimal("0"))
+            left = paid.sales.left.get(removal.record, removal.quantity)
             if (now is not None) != gains or left <= 0:
                 continue
             row = excise._late_row(session, excise.less(removal, left), profiles, rates)
@@ -341,11 +402,27 @@ def _what_moves(session, org_id, moved, paid) -> dict:
                     "unit": removal.item.unit,
                     "site": sites.get(removal.item.site_id),
                     "duty": row.get("duty"),
-                    "late": gains and not paid.is_open(now, removal.occurred_on),
+                    "late": gains and not _is_open(paid, now, removal.occurred_on),
                 }
             )
         out[key] = {"count": count, "duty": f"{duty:.2f}", "unknown": unknown, "rows": rows[:LISTED]}
     return out
+
+
+def _by_the_register(session, org_id, steps, paid) -> list[tuple]:
+    """Those of these a licence's dates still matter for, at one site: on days lodged by licence before, or from an area
+    that only the register says is licensed."""
+    if not paid.switched or not steps:
+        return []
+    days = [removal.occurred_on for removal, _before, _now in steps]
+    flagged = {r.record for r in excise._removals(session, org_id, min(days), max(days) + timedelta(days=1))}
+    return [step for step in steps if paid.by_licence(step[0].occurred_on) or step[0].record not in flagged]
+
+
+def _is_open(paid, licence_id, day: date) -> bool:
+    if paid.licences == [None] and not paid.by_licence(day):
+        licence_id = None  # that day is on the whole business's entry
+    return paid.is_open(licence_id, day)
 
 
 def history(session: Session, org_id: UUID) -> list[dict]:

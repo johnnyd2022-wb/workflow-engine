@@ -25,7 +25,7 @@ from app.core.security.permissions import requires_auth
 from app.core.security.staff_site_scope import selected_scope
 from app.core.utils.log_action import log_action
 from app.features.inventory.site_places import check_place
-from app.features.inventory.site_recording import every_site_still, own_lot
+from app.features.inventory.site_recording import NotTheirLotError, only_own_lots
 from app.utils.request_validation import CleanName, InvalidInputError, JsonInput, read_json
 
 stock_locations_bp = Blueprint("stock_locations", __name__)
@@ -170,17 +170,15 @@ def move_stock(item_id: str):
         return exc.response()
     to_location_id = data.to_location_id or None
     occurred_on = data.occurred_on or date.today()
-    scope = selected_scope()
+    scope, may_move = selected_scope(), None
     try:
         if scope is not None:
-            item = own_lot(db_session, scope, item_uuid)
-            if item is None:
-                db_session.rollback()
-                return jsonify({"error": "Stock not found"}), 404
-            check_place(db_session, item, to_location_id, occurred_on)
-        elif not every_site_still(db_session):
-            db_session.rollback()
-            return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
+            theirs = only_own_lots(db_session, scope)
+
+            def may_move(item):
+                theirs(item)
+                check_place(db_session, item, to_location_id, occurred_on)
+
         new_item, transfer = InventoryRepository(db_session).move_lot(
             _org_id(),
             item_uuid,
@@ -190,8 +188,12 @@ def move_stock(item_id: str):
             data.note,
             user_id=g.current_user.id,
             commit=False,
+            may_move=may_move,
         )
         db_session.commit()
+    except NotTheirLotError:
+        db_session.rollback()
+        return jsonify({"error": "Stock not found"}), 404
     except ValueError as e:
         db_session.rollback()
         return jsonify({"error": str(e)}), 400

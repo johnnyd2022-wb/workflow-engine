@@ -272,10 +272,9 @@ def contact_traces(canary_world):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(rate_limit, "BEARER_REQUESTS_PER_MINUTE", 10_000_000)
         for share in (True, False):
-            saved = admin.put(
-                "/api/core/mcp/settings",
-                json={"enabled": True, "allowed_roles": ["builtin:admin"], "share_customer_contacts": share},
-            )
+            shown = admin.get("/api/core/mcp/settings").get_json()
+            seen = {key: shown[key] for key in ("enabled", "allowed_roles", "share_customer_contacts")}
+            saved = admin.put("/api/core/mcp/settings", json={"share_customer_contacts": share, "seen": seen})
             assert saved.status_code == 200, saved.data
             response = client.get(url, query_string=query, headers=canary_world.token_headers)
             assert response.status_code == 200
@@ -379,6 +378,9 @@ def test_a_path_inside_an_object_the_schema_leaves_open_is_accepted_and_left_to_
 # as well and are reached by neither: each is a promise a reviewer can check at the cited line. A path leaves
 # this list the day the sweep reaches it (the test below fails if it already does).
 UNSEEDED = {
+    "compliant_compliant_api_get_excise_position": {
+        "on_no_entry[].reference": "checked by tests/test_excise_per_cca.py (the same rows)",
+    },
     "compliant_compliant_api_get_excise_period": {
         "draft.lines[].removals[].customer": "checked at the service level by the excise test below (excise.py:663)",
         "draft.lines[].removals[].reference": "checked at the service level by the excise test below (excise.py:662)",

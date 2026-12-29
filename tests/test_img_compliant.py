@@ -305,7 +305,13 @@ def test_ac13_renaming_the_workflow_or_its_output_keeps_the_same_photo(orgs):
     assert rows[row["name"]]["profile_id"] == row["profile_id"]
     saved = client.put(
         PRODUCTS_API,
-        json={"name": row["name"], "profile_id": row["profile_id"], "process_id": pid, "pack_volume_ml": "710"},
+        json={
+            "name": row["name"],
+            "profile_id": row["profile_id"],
+            "process_id": pid,
+            "pack_volume_ml": "710",
+            "seen": {"pack_volume_ml": row["pack_volume_ml"]},
+        },
     )
     assert saved.status_code == 200
     assert next(p for p in _rows(client) if p["profile_id"] == row["profile_id"])["pack_volume_ml"] == "710"

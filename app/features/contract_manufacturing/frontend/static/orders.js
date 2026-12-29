@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+  // Fields that only mean something together (services/orders.py checks the same pairs).
+  const PAIRS = [['quantity', 'unit'], ['duty_responsibility', 'customer_cca_reference']];
   const showError = (message) => {
     const target = document.querySelector('.contract-error');
     if (target) {
@@ -17,7 +19,7 @@
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = response.status === 204 ? {} : await response.json();
-    if (!response.ok) throw new Error(data.error || 'Unable to save. Please try again.');
+    if (!response.ok) throw Object.assign(new Error(data.error || 'Unable to save. Please try again.'), { body: data });
     return data;
   };
   const mapping = (record) => {
@@ -30,33 +32,48 @@
     delete record.product_mapping;
     return record;
   };
+  // What the page showed in each field, whatever has been typed or filled in since.
+  const shownBy = (form) => Object.fromEntries(Array.from(form.elements).filter((field) => field.name).map((field) => {
+    if (!field.options) return [field.name, field.defaultValue];
+    const chosen = Array.from(field.options).find((option) => option.defaultSelected) || field.options[0];
+    return [field.name, chosen ? chosen.value : ''];
+  }));
   // Bound once per form element, so a boosted return (which runs this script again) does not
   // submit twice.
   document.querySelectorAll('form[data-contract-api]').forEach((form) => {
     if (form.dataset.contractBound) return;
     form.dataset.contractBound = 'true';
+    const editing = form.dataset.method === 'PATCH';
+    const shown = window.BizeEdits.open(editing ? shownBy(form) : {});
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = form.querySelector('button[type="submit"]');
       button.disabled = true;
-      try {
-        const body = {};
-        const line = {};
-        new FormData(form).forEach((value, name) => {
-          if (name.startsWith('line.')) line[name.slice(5)] = value;
-          else body[name] = value;
-        });
-        if ('is_active' in body) body.is_active = body.is_active === 'true';
-        if (form.hasAttribute('data-create-order')) body.lines = [mapping(line)];
-        mapping(body);
-        const saved = await request(form.dataset.contractApi, form.dataset.method, body);
-        if (form.hasAttribute('data-create-order')) {
-          window.location.assign('/core/contracts/' + encodeURIComponent(saved.order.id));
-        } else window.location.reload();
-      } catch (error) {
-        showError(error.message);
+      const typed = {};
+      const line = {};
+      new FormData(form).forEach((value, name) => {
+        if (name.startsWith('line.')) line[name.slice(5)] = value;
+        else typed[name] = value;
+      });
+      // An edit sends only what changed, so it can't put back what somebody else has just saved.
+      const out = await window.BizeEdits.save({
+        shown, on: form, form: editing ? typed : undefined, name: typed.reference || typed.product_name || typed.name,
+        leave: 'reload the page', pairs: PAIRS.filter((pair) => pair.every((field) => field in typed)),
+        send: (changes) => {
+          const body = changes || typed;
+          if (body.seen && 'is_active' in body.seen) body.seen.is_active = String(body.seen.is_active) === 'true';
+          if ('is_active' in body) body.is_active = body.is_active === 'true';
+          if (form.hasAttribute('data-create-order')) body.lines = [mapping(line)];
+          return request(form.dataset.contractApi, form.dataset.method, mapping(body));
+        },
+      });
+      if (out.late) return;
+      if (out.error) {
+        showError(out.error);
         button.disabled = false;
-      }
+      } else if (form.hasAttribute('data-create-order')) {
+        window.location.assign('/core/contracts/' + encodeURIComponent(out.saved.order.id));
+      } else window.location.reload();
     });
   });
   document.querySelectorAll('[data-contract-delete]').forEach((button) => {

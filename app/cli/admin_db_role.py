@@ -4,13 +4,15 @@ import os
 
 import click
 
+from app.admin_site.db_role import ROLE, ROLES
+
 
 @click.group(name="admin-db-role")
 def admin_db_role() -> None:
-    """Create and check the admin site's restricted database role (scripts/run_admin.sh runs both)."""
+    """Create, check and switch off the admin site's restricted database logins (scripts/run_admin.sh runs these)."""
 
 
-def _run(step) -> None:
+def _run(step):
     import psycopg2
 
     from app.admin_site.db_role import RoleError
@@ -19,7 +21,7 @@ def _run(step) -> None:
     conn = None
     try:
         conn = engine.raw_connection()
-        step(conn.driver_connection)
+        return step(conn.driver_connection)
     except RoleError as exc:
         raise click.ClickException(str(exc)) from None
     except Exception as exc:
@@ -33,21 +35,31 @@ def _run(step) -> None:
 
 
 @admin_db_role.command(name="apply")
-def apply() -> None:
-    """As the database owner: create the role, set its password from ADMIN_DB_PASSWORD, reset its permissions."""
-    from app.admin_site.db_role import ROLE, apply_role
+@click.option("--role", type=click.Choice(ROLES), default=ROLE, show_default=True)
+def apply(role: str) -> None:
+    """As the database owner: create a login, set its password from ADMIN_DB_PASSWORD, reset its permissions."""
+    from app.admin_site.db_role import apply_role
 
     password = os.getenv("ADMIN_DB_PASSWORD", "")
     if not password:
         raise click.ClickException("Set ADMIN_DB_PASSWORD (scripts/run_admin.sh does).")
-    _run(lambda conn: apply_role(conn, password))
-    click.echo(f"{ROLE} is ready.")
+    _run(lambda conn: apply_role(conn, password, role))
+    click.echo(f"{role} is ready.")
 
 
 @admin_db_role.command(name="check")
 def check() -> None:
     """As the admin site: confirm it signs in as the restricted role with every permission it needs."""
-    from app.admin_site.db_role import ROLE, require_restricted_role
+    from app.admin_site.db_role import require_restricted_role
 
-    _run(require_restricted_role)
-    click.echo(f"Signed in as {ROLE}.")
+    click.echo(f"Signed in as {_run(require_restricted_role)}.")
+
+
+@admin_db_role.command(name="retire")
+@click.option("--role", type=click.Choice(ROLES), required=True)
+def retire(role: str) -> None:
+    """As the database owner: switch off the login the site has moved away from. The site must not be using it."""
+    from app.admin_site.db_role import retire_role
+
+    _run(lambda conn: retire_role(conn, role))
+    click.echo(f"{role} is switched off.")

@@ -18,6 +18,7 @@ from app.core.db.models.core_task_config import CoreTaskConfig
 from app.core.db.models.task_board_lane import TaskBoardLane
 from app.core.db.models.user import User
 from app.core.security.permissions import requires_auth
+from app.core.utils.seen_edits import refuse_blind_reopen, refuse_if_changed
 from app.core.utils.time import utc_now
 from app.observability import get_logger
 from app.utils.request_validation import InvalidInputError, query_text, read_service_json
@@ -181,7 +182,7 @@ def tasks_for_viewer(rows: list[dict[str, Any]], viewer) -> list[dict[str, Any]]
 
 
 def _parse_optional_date(raw: Any) -> date | None:
-    if raw in {None, ""}:
+    if raw in (None, ""):
         return None
     if isinstance(raw, date):
         return raw
@@ -192,7 +193,7 @@ def _parse_optional_date(raw: Any) -> date | None:
 
 
 def _parse_optional_user(session: Session, org_id: UUID, raw: Any) -> UUID | None:
-    if raw in {None, ""}:
+    if raw in (None, ""):
         return None
     try:
         user_id = UUID(str(raw))
@@ -207,8 +208,28 @@ def _parse_optional_user(session: Session, org_id: UUID, raw: Any) -> UUID | Non
     return user_id
 
 
+def board_lane(session: Session, org_id: UUID, board: str, raw: Any) -> UUID | None:
+    """The lane ``raw`` names on this business's ``board``, or None for no lane."""
+    if raw in (None, ""):
+        return None
+    try:
+        lane_id = UUID(str(raw))
+    except ValueError as exc:
+        raise TaskError("board_lane_id must be a UUID") from exc
+    lane = (
+        session.query(TaskBoardLane)
+        .filter(TaskBoardLane.org_id == org_id, TaskBoardLane.board == board, TaskBoardLane.id == lane_id)
+        .first()
+    )
+    if lane is None:
+        raise TaskError("lane not found")
+    return lane_id
+
+
 def _validate_task_fields(session: Session, org_id: UUID, data: dict[str, Any], *, creating: bool) -> dict[str, Any]:
     allowed = {"title", "description", "due_date", "priority", "status", "assigned_to_user_id"}
+    if not creating:
+        allowed.add("board_lane_id")
     unknown = set(data) - allowed
     if unknown:
         raise TaskError("unsupported fields: " + ", ".join(sorted(unknown)))
@@ -245,6 +266,8 @@ def _validate_task_fields(session: Session, org_id: UUID, data: dict[str, Any], 
         fields["status"] = status
     if "assigned_to_user_id" in data:
         fields["assigned_to_user_id"] = _parse_optional_user(session, org_id, data["assigned_to_user_id"])
+    if "board_lane_id" in data:
+        fields["board_lane_id"] = board_lane(session, org_id, "core", data["board_lane_id"])
     return fields
 
 
@@ -257,6 +280,65 @@ def _task_snapshot(task: CoreTask) -> dict[str, Any]:
         "priority": task.priority,
         "assigned_to_user_id": str(task.assigned_to_user_id) if task.assigned_to_user_id else None,
     }
+
+
+TASK_FIELD_LABELS = {
+    "title": "Title",
+    "description": "Notes",
+    "due_date": "Due date",
+    "priority": "Priority",
+    "status": "Status",
+    "assigned_to_user_id": "Assigned to",
+    "contact_id": "Customer",
+    "task_type": "Type",
+    "board_lane_id": "Lane",
+}
+_STATUS_WORDS = {"pending": "To do", "in_progress": "In progress", "completed": "Done", "cancelled": "Cancelled"}
+
+
+def refuse_stale_task_edit(
+    session: Session, org_id: UUID, current: dict[str, Any], data: dict[str, Any], seen: Any
+) -> None:
+    """Shared by system and sales tasks. ``current`` is read from the locked row, with only the fields that kind of
+    task has; ``data`` is what is being saved, already checked."""
+    refuse_blind_reopen(
+        data, seen, is_open=current["status"] in OPEN_STATUSES, opens=data.get("status") in OPEN_STATUSES
+    )
+
+    def show(field: str, value: Any) -> str | None:
+        if field in {"status", "priority", "task_type"}:
+            return _STATUS_WORDS.get(str(value), str(value).capitalize())
+        if field in {"assigned_to_user_id", "contact_id"}:
+            if not value:
+                return "nobody" if field == "assigned_to_user_id" else "no customer"
+            try:
+                row_id = UUID(str(value))
+            except ValueError:
+                return "someone else"
+            if field == "assigned_to_user_id":
+                return _user_names(session, org_id, {row_id}).get(row_id, "someone else")
+            from app.features.crm.models.xero_contact import XeroContact
+
+            found = session.query(XeroContact.name).filter(XeroContact.org_id == org_id, XeroContact.id == row_id)
+            return found.scalar() or "someone else"
+        if field == "board_lane_id":
+            if not value:
+                return "none"
+            try:
+                lane_id = UUID(str(value))
+            except ValueError:
+                return "another lane"
+            title = session.query(TaskBoardLane.title).filter(
+                TaskBoardLane.org_id == org_id, TaskBoardLane.id == lane_id
+            )
+            return title.scalar() or "a deleted lane"
+        if field == "due_date" and value:
+            day = _parse_optional_date(value)
+            return f"{day.day} {day:%b %Y}"
+        return None
+
+    labels = {field: label for field, label in TASK_FIELD_LABELS.items() if field in current}
+    refuse_if_changed("task", labels, current, data, seen, show)
 
 
 def _diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -283,14 +365,23 @@ def create_task(session: Session, org_id: UUID, actor_id: UUID | None, data: dic
 def update_task(
     session: Session, org_id: UUID, actor_id: UUID | None, task_id: UUID, data: dict[str, Any]
 ) -> dict[str, Any] | None:
-    task = session.query(CoreTask).filter(CoreTask.org_id == org_id, CoreTask.id == task_id).first()
+    task = (
+        session.query(CoreTask)
+        .filter(CoreTask.org_id == org_id, CoreTask.id == task_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
     if task is None:
         logger.warning(
             "access_denied", reason="core_task_not_found_or_cross_org", org_id=str(org_id), task_id=str(task_id)
         )
         return None
     before = _task_snapshot(task)
+    data = dict(data)
+    seen = data.pop("seen", None)
     fields = _validate_task_fields(session, org_id, data, creating=False)
+    refuse_stale_task_edit(session, org_id, {**before, "board_lane_id": task.board_lane_id}, fields, seen)
     for key, value in fields.items():
         setattr(task, key, value)
     if fields.get("status") == "completed" and task.completed_at is None:
@@ -299,14 +390,15 @@ def update_task(
         task.completed_at = None
     task.updated_at = utc_now()
     after = _task_snapshot(task)
-    EventWriter(session, org_id).emit(
-        event_type="core_task.updated",
-        entity_type="core_task",
-        entity_id=task.id,
-        payload=after,
-        diff=_diff(before, after),
-        actor_id=actor_id,
-    )
+    if after != before or "board_lane_id" not in fields:  # arranging the board is not a change to the task
+        EventWriter(session, org_id).emit(
+            event_type="core_task.updated",
+            entity_type="core_task",
+            entity_id=task.id,
+            payload=after,
+            diff=_diff(before, after),
+            actor_id=actor_id,
+        )
     session.commit()
     return _serialise_core_task(
         task, _user_names(session, org_id, {task.assigned_to_user_id} if task.assigned_to_user_id else set())
@@ -572,15 +664,7 @@ def assign_task_to_lane(
         return None
     if board == "crm" and task.tasting:
         raise TaskError("Change tasting status at /crm/tasks?task_id=" + str(task.id))
-    if lane_id is not None:
-        lane = (
-            session.query(TaskBoardLane)
-            .filter(TaskBoardLane.org_id == org_id, TaskBoardLane.board == board, TaskBoardLane.id == lane_id)
-            .first()
-        )
-        if lane is None:
-            raise TaskError("lane not found")
-    task.board_lane_id = lane_id
+    task.board_lane_id = board_lane(session, org_id, board, lane_id)
     session.commit()
     return {"id": str(task.id), "board_lane_id": str(lane_id) if lane_id else None}
 
