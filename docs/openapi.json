@@ -4574,11 +4574,16 @@
             "content": {
               "application/json": {
                 "example": {
+                  "has_more": false,
                   "log": []
                 },
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "has_more": {
+                      "description": "Whether any are left after these.",
+                      "type": "boolean"
+                    },
                     "log": {
                       "items": {
                         "additionalProperties": true,
@@ -4588,7 +4593,8 @@
                     }
                   },
                   "required": [
-                    "log"
+                    "log",
+                    "has_more"
                   ],
                   "type": "object"
                 }

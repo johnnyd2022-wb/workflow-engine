@@ -1,12 +1,14 @@
 """The Licensing page in a browser: the four answers up front, dialogs instead of browser
 prompts, the log, and the page's fit at phone, laptop and wall widths."""
 
+import re
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
 
+from app.features.compliant.models.licensing import LicensingLogEntry
 from tests.test_licensing import _busy_log, _licence, flask_app, world  # noqa: F401
 
 pytestmark = pytest.mark.e2e
@@ -138,6 +140,31 @@ def test_the_first_entry_of_a_long_log_can_be_reached(world, db, browser, viewpo
         expect(rows).to_have_count(207)
         log.get_by_role("button", name="Show the latest 5").click()
         expect(rows).to_have_count(5)
+    finally:
+        page.close()
+
+
+def test_an_entry_dated_earlier_meanwhile_does_not_hide_the_oldest(world, db, browser):  # noqa: F811
+    """Codex on !1092: the page stopped at the total it started with, so the oldest dropped off the end."""
+    _busy_log(world, db, days_ago=1)
+    entries = db.query(LicensingLogEntry).filter_by(org_id=world["org"].id).order_by(LicensingLogEntry.occurred_at)
+    oldest = entries.first().occurred_at
+    page = _open(browser, world["client"], viewport=LAPTOP)
+    try:
+        log, rows = page.locator("#lic-log"), page.locator(".lic-row--log")
+        expect(log).to_contain_text("Showing 5 of 206 entries.")
+        for n in range(50):  # as many as one page of older ones, all just after the oldest
+            at = oldest + timedelta(seconds=n + 1)
+            db.add(LicensingLogEntry(org_id=world["org"].id, kind="incident", description=f"Late {n}", occurred_at=at))
+        db.commit()
+        more = log.get_by_role("button", name=re.compile("^Show (older|all)"))
+        for shown in (55, 105, 155, 205, 255):
+            more.click()
+            expect(rows).to_have_count(shown)
+        more.click()
+        expect(rows).to_have_count(256)
+        expect(rows.last).to_contain_text("The first refusal")
+        expect(log).to_contain_text("Showing 256 of 256 entries.")
     finally:
         page.close()
 

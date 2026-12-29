@@ -287,10 +287,10 @@ def test_every_log_entry_can_be_reached_from_the_newest(world, db):
     client.post("/api/compliant/licensing/log", json={"kind": "incident", "description": "Meanwhile"})
     while True:
         url = f"/api/compliant/licensing/log?limit=4&before={seen[-1]['id']}"
-        older = client.get(url).get_json()["log"]
-        if not older:
+        older = client.get(url).get_json()
+        seen = seen + older["log"]
+        if not older["has_more"]:
             break
-        seen = seen + older
     assert len(seen) == len({e["id"] for e in seen}) == 206
     assert seen[-1]["description"] == "The first refusal"
 

@@ -262,7 +262,7 @@ def get_older_log():
     except InvalidInputError as exc:
         return exc.response()
     try:
-        return jsonify({"log": licensing.older_log(db_session, _org_id(), UUID(before or ""), limit)}), 200
+        return jsonify(licensing.older_log(db_session, _org_id(), UUID(before or ""), limit)), 200
     except (LookupError, ValueError):
         return InvalidInputError({"before": "Send the id of an entry in this log."}).response()
 

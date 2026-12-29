@@ -395,13 +395,14 @@ def _log(session: Session, org_id: UUID):
     )
 
 
-def older_log(session: Session, org_id: UUID, before: UUID, limit: int) -> list[dict]:
-    """The log entries after ``before``, which are older. Raises ``LookupError`` when it isn't in this log."""
+def older_log(session: Session, org_id: UUID, before: UUID, limit: int) -> dict:
+    """The log entries after ``before``, which are older, and whether any are left after those. Raises ``LookupError`` when it isn't in this log."""
     last = _log(session, org_id).filter(LicensingLogEntry.id == before).one_or_none()
     if last is None:
         raise LookupError("There is no such log entry")
     older = tuple_(LicensingLogEntry.occurred_at, LicensingLogEntry.id) < (last.occurred_at, last.id)
-    return [log_json(e) for e in _log(session, org_id).filter(older).limit(limit)]
+    rows = _log(session, org_id).filter(older).limit(limit + 1).all()
+    return {"log": [log_json(e) for e in rows[:limit]], "has_more": len(rows) > limit}
 
 
 # --- checks with evidence ----------------------------------------------------------------------

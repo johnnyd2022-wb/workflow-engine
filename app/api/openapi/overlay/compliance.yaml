@@ -615,13 +615,15 @@ operations:
       schema:
         type: object
         additionalProperties: false
-        required: [log]
+        required: [log, has_more]
         properties:
+          has_more: {type: boolean, description: Whether any are left after these.}
           log:
             type: array
             items: {type: object, additionalProperties: true}
       example:
         log: []
+        has_more: false
   compliant_compliant_licensing_licence_fee_paid:
     summary: Licence fee paid
   compliant_compliant_licensing_licence_renewed:

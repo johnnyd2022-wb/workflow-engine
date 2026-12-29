@@ -362,14 +362,16 @@
     async function moreLog(button) {
       var s = state;
       if (!s) return;
-      if (logShown >= s.log_total) { logShown = LOG_LIMIT; renderLog(s); return; }
+      if (logShown >= s.log.length && !s.log_more) { logShown = LOG_LIMIT; renderLog(s); return; }
       button.disabled = true;
       try {
         ok();
-        while (s.log.length < Math.min(logShown + LOG_STEP, s.log_total)) {
-          var older = (await api('GET', '/api/compliant/licensing/log?limit=' + LOG_STEP + '&before=' + encodeURIComponent(s.log[s.log.length - 1].id))).log;
-          if (!older.length) { s.log_total = s.log.length; break; }
-          s.log = s.log.concat(older);
+        // Whether any are left is the server's answer, never a count: somebody may add one with an earlier date meanwhile.
+        while (s.log_more && s.log.length < logShown + LOG_STEP) {
+          var older = await api('GET', '/api/compliant/licensing/log?limit=' + LOG_STEP + '&before=' + encodeURIComponent(s.log[s.log.length - 1].id));
+          s.log = s.log.concat(older.log);
+          s.log_more = older.has_more;
+          s.log_total = s.log_more ? Math.max(s.log_total, s.log.length + 1) : s.log.length;
         }
         if (s === state) { logShown += LOG_STEP; renderLog(s); }
       } catch (err) { fail(err); }
@@ -432,6 +434,7 @@
         s.log_total = s.log.length;
         s.log_recent = s.log.filter(function (e) { return (Date.now() - new Date(e.occurred_at).getTime()) <= 90 * 86400000; }).length;
       }
+      s.log_more = s.log_total > s.log.length;
       logShown = Math.max(LOG_LIMIT, Math.min(logShown, s.log.length));
       var site = $('[data-licence-site]');
       var previous = site.value;
