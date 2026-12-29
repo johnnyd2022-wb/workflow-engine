@@ -229,8 +229,8 @@
       var facts = el('dl', { className: 'customs-rec-facts' });
       function fact(k, v) { facts.append(el('dt', { text: k }), el('dd', { text: v })); }
       fact('Status', st.text + (control.reason ? ' · ' + control.reason : ''));
-      fact('Latest', latest ? latest.title + ' · ' + added(latest) : 'Nothing recorded yet');
-      fact('Records', U.plural(mine.count, 'record'));
+      if (!state.answer.incomplete) fact('Latest', latest ? latest.title + ' · ' + added(latest) : 'Nothing recorded yet');
+      if (!state.answer.incomplete) fact('Records', U.plural(mine.count, 'record'));
       evidence.append(facts);
       var record = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'Record evidence' }), evidenceForm(control, onSaved)]);
       var history = el('section', { className: 'workspace-card customs-card' }, [el('h2', { text: 'History' })]);
@@ -241,6 +241,7 @@
     // Newest first, a page at a time. Older ones that still need someone come first, so they are never out of sight.
     function historyInto(card, id, onSaved) {
       var answer = state.answer;
+      if (!answer.records.length && answer.incomplete) return;
       if (!answer.records.length) { card.append(el('p', { className: 'excise-hint', text: 'Nothing recorded for this check yet.' })); return; }
       function row(r) { return recordRow(r, onSaved); }
       var waiting = (answer.outstanding || []).map(function (r) { return r.id; });
@@ -258,7 +259,8 @@
       more.addEventListener('click', async function () {
         fail(''); more.disabled = true;
         try {
-          var next = await api('GET', recordsUrl(id, PAGE) + '&before=' + encodeURIComponent(last));
+          var next = onlyFor(id, await api('GET', recordsUrl(id, PAGE) + '&before=' + encodeURIComponent(last)));
+          if (next.incomplete) throw new Error(OTHER_SERVER); // it would be the newest ones again
           next.records.forEach(function (r) { if (waiting.indexOf(r.id) === -1) list.append(row(r)); });
           seen += next.records.length;
           last = next.records[next.records.length - 1].id;
@@ -271,6 +273,17 @@
       card.append(el('div', { className: 'customs-rec-more' }, [count, more]));
     }
 
+    // A server from before checks loaded one at a time (a deploy being rolled back) ignores what was asked for and sends
+    // the newest records of every check. Those must never be listed, or offered to close, under this one.
+    var OTHER_SERVER = 'biz-e is being updated, so some records may be missing here. Reload the page in a minute.';
+    function onlyFor(id, answer) {
+      function mine(r) { return r.control_id === id; }
+      var records = answer.records || [];
+      var ok = typeof answer.has_more === 'boolean' && records.every(mine);
+      if (ok) return answer;
+      return Object.assign({}, answer, { records: records.filter(mine), outstanding: [], has_more: false, incomplete: true });
+    }
+
     function recordsUrl(id, limit) {
       return '/api/compliant/records?framework=' + FRAMEWORK + '&limit=' + limit + (id ? '&control=' + encodeURIComponent(id) : '');
     }
@@ -279,7 +292,8 @@
       var overview = await api('GET', '/api/compliant/overview');
       var fw = (overview.frameworks || []).find(function (f) { return f.slug === FRAMEWORK; }) || { controls: [] };
       state.controls = fw.controls || [];
-      state.answer = await api('GET', recordsUrl(id, id ? PAGE : 1)); // the list only needs each check's count and newest
+      var answer = await api('GET', recordsUrl(id, id ? PAGE : 1)); // the list only needs each check's count and newest
+      state.answer = id ? onlyFor(id, answer) : answer;
     }
 
     // --- the check's own page ----------------------------------------------------------------
@@ -293,6 +307,7 @@
         var leaf = document.querySelector('[data-breadcrumb-leaf]');
         if (leaf) leaf.textContent = name(wanted);
         target.replaceChildren.apply(target, checkView(control, renderCheck));
+        if (state.answer.incomplete) fail(OTHER_SERVER);
       };
       renderCheck().catch(function (err) { fail(err.message); }).finally(function () { page.setAttribute('aria-busy', 'false'); });
       return;
