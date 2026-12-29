@@ -84,6 +84,13 @@ operations:
           frequency: {type: string}
           unlodged_periods: {type: integer}
           overdue_periods: {type: integer}
+          on_no_entry:
+            type: array
+            description: >-
+              Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no
+              entry left to lodge can show, for example because the CCA licence they left has ended. In no total.
+              `licence` is that licence's number and `belongs_to_label` the period each belongs to.
+            items: {type: object, additionalProperties: true}
           remissions: {type: array, items: {type: object, additionalProperties: true}}
           year:
             type: object
@@ -144,7 +151,8 @@ operations:
       app_page: /compliant/nz-alcohol/customs
       kind: calculation
       mcp: true
-      outside_text: []
+      outside_text:
+        - {path: "on_no_entry[].reference", origin: xero}
       concepts: [compliance.excise_position, compliance.excise_periods]
       related_operations: [compliant_compliant_api_list_excise_periods, compliant_compliant_api_get_excise_period, stocktake_get_stocktake_reconciliation]
   compliant_compliant_api_list_excise_periods:
@@ -250,11 +258,18 @@ operations:
               adjustments:
                 type: array
                 description: >-
-                  Removals that belong to a period already lodged and were recorded after it. Each is owed on this
+                  Removals that belong to a period already lodged and were recorded, or given their date, after it. Each is owed on this
                   entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked
                   `late`). For a sale that entry declared and that is larger now, only the extra units, with
                   `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why.
                   In an entry lodged before late sales were added to totals, one with no `duty` was only listed.
+                items: {type: object, additionalProperties: true}
+              to_check:
+                type: array
+                description: >-
+                  Sales an entry lodged before 24 December 2026 may have already, under an invoice number that has
+                  changed since. Those entries name a sale by its number alone, so it can't be told. Each comes with
+                  its `duty` and the entry to look on (`belongs_to_label`), and is in no total.
                 items: {type: object, additionalProperties: true}
               returns:
                 type: array
@@ -327,6 +342,7 @@ operations:
         - {path: "draft.lines[].removals[].reference", origin: xero}
         - {path: "draft.cca_transfers[].customer", origin: xero}
         - {path: "draft.adjustments[].reference", origin: xero}
+        - {path: "draft.to_check[].reference", origin: xero}
         - {path: "draft.entry.lines[].late.reference", origin: xero}
         - {path: "draft.left_out[].reference", origin: xero}
         - {path: "draft.returns[].reference", origin: xero}
@@ -662,6 +678,32 @@ operations:
     summary: Add record
   compliant_compliant_wine_approve_label:
     summary: Approve label
+  compliant_compliant_wine_get_older_consignments:
+    summary: Older wine export consignments
+    parameters:
+      - name: before
+        in: query
+        required: true
+        description: The id of the last consignment you have. Returns the ones after it, which shipped earlier.
+        schema: {type: string, format: uuid}
+      - name: limit
+        in: query
+        description: How many consignments to return.
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    response:
+      description: The consignments, latest to ship first.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [consignments, has_more]
+        properties:
+          has_more: {type: boolean, description: Whether any are left after these.}
+          consignments:
+            type: array
+            items: {type: object, additionalProperties: true}
+      example:
+        consignments: []
+        has_more: false
   compliant_compliant_wine_get_overview:
     summary: Get overview
   compliant_compliant_wine_lot_trace:

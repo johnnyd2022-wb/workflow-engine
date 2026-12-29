@@ -378,10 +378,14 @@ def test_a_path_inside_an_object_the_schema_leaves_open_is_accepted_and_left_to_
 # as well and are reached by neither: each is a promise a reviewer can check at the cited line. A path leaves
 # this list the day the sweep reaches it (the test below fails if it already does).
 UNSEEDED = {
+    "compliant_compliant_api_get_excise_position": {
+        "on_no_entry[].reference": "checked by tests/test_excise_per_cca.py (the same rows)",
+    },
     "compliant_compliant_api_get_excise_period": {
         "draft.lines[].removals[].customer": "checked at the service level by the excise test below (excise.py:663)",
         "draft.lines[].removals[].reference": "checked at the service level by the excise test below (excise.py:662)",
         "draft.adjustments[].reference": "checked at the service level by the excise test below (excise.py:1100)",
+        "draft.to_check[].reference": "checked by tests/test_excise_old_rows.py (declared like draft.adjustments)",
         "draft.entry.lines[].late.reference": "checked at the service level by the excise test below (late_removals.py)",
         "draft.left_out[].reference": "checked at the service level by the excise test below (late_removals.py)",
         "draft.returns[].reference": "checked at the service level by the excise test below (declared_sales.py)",

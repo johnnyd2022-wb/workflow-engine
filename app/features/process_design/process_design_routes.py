@@ -13,6 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 from app.core.backend import product_image_routes
+from app.core.backend.idempotency import idempotent_write
 from app.core.backend.product_image_routes import workflow_image_url
 from app.core.db import SessionLocal, db_session
 from app.core.db.models.entity_event_summary import EntityEventSummary
@@ -846,6 +847,7 @@ def register_routes(bp):
 
     @bp.route("/api/core/processes/<process_id>/steps", methods=["POST"])
     @requires_auth
+    @idempotent_write("process_step_add")  # a save repeated after a lost reply can't add the step twice
     def add_step(process_id: str):
         """Add a step to a process"""
         org_id = UUID(g.org_id)

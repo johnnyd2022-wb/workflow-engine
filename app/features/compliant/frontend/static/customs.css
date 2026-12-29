@@ -22,6 +22,7 @@ html[data-spa-theme="dark"] #page-content .customs-views a[aria-current="page"] 
 #page-content .customs-excise { display: flex; flex-direction: column; gap: 20px; padding: 28px; }
 #page-content .customs-position { order: -1; }
 #page-content .customs-position:empty { display: none; }
+#page-content .customs-nowhere { margin-top: 12px; }
 #page-content .customs-position__facts, #page-content .customs-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 12px; }
 #page-content .customs-fact { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 14px 16px; border: 1px solid var(--ui-border, #e2e8f0); border-radius: var(--ui-radius-md, 10px); background: var(--ui-surface, #fff); }
 #page-content .customs-fact__label { font-size: 12px; font-weight: 600; color: var(--ui-text-muted, #64748b); }

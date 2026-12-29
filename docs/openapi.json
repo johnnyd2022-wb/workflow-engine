@@ -278,6 +278,21 @@
               "string",
               "null"
             ]
+          },
+          "seen": {
+            "additionalProperties": false,
+            "description": "Edit only: the credit note as the page showed it. If either has changed since, nothing is saved (409, `changed_elsewhere`).",
+            "properties": {
+              "gst_registered": {
+                "description": "Whether its invoice was issued under a GST registration.",
+                "type": "boolean"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
           }
         },
         "type": "object"
@@ -5681,7 +5696,7 @@
                       "additionalProperties": true,
                       "properties": {
                         "adjustments": {
-                          "description": "Removals that belong to a period already lodged and were recorded after it. Each is owed on this entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked `late`). For a sale that entry declared and that is larger now, only the extra units, with `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why. In an entry lodged before late sales were added to totals, one with no `duty` was only listed.",
+                          "description": "Removals that belong to a period already lodged and were recorded, or given their date, after it. Each is owed on this entry: `duty` at the rate on the day it left, in the totals and in its own `entry` line (marked `late`). For a sale that entry declared and that is larger now, only the extra units, with `already_declared`. `unresolved` ones aren't in the totals and stop the entry; `reason` says why. In an entry lodged before late sales were added to totals, one with no `duty` was only listed.",
                           "items": {
                             "additionalProperties": true,
                             "type": "object"
@@ -5822,6 +5837,14 @@
                         "status": {
                           "type": "string"
                         },
+                        "to_check": {
+                          "description": "Sales an entry lodged before 24 December 2026 may have already, under an invoice number that has changed since. Those entries name a sale by its number alone, so it can't be told. Each comes with its `duty` and the entry to look on (`belongs_to_label`), and is in no total.",
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "total_duty": {
                           "type": "string"
                         },
@@ -5905,6 +5928,10 @@
             {
               "origin": "xero",
               "path": "draft.adjustments[].reference"
+            },
+            {
+              "origin": "xero",
+              "path": "draft.to_check[].reference"
             },
             {
               "origin": "xero",
@@ -6531,6 +6558,14 @@
                     "frequency": {
                       "type": "string"
                     },
+                    "on_no_entry": {
+                      "description": "Sales still to charge (`still: to_charge`) or to check (`still: to_check`, see `draft.to_check`) that no entry left to lodge can show, for example because the CCA licence they left has ended. In no total. `licence` is that licence's number and `belongs_to_label` the period each belongs to.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "overdue_periods": {
                       "type": "integer"
                     },
@@ -6726,7 +6761,12 @@
           "feature": "compliant",
           "kind": "calculation",
           "mcp": true,
-          "outside_text": [],
+          "outside_text": [
+            {
+              "origin": "xero",
+              "path": "on_no_entry[].reference"
+            }
+          ],
           "permission": "compliance.view",
           "related_operations": [
             "compliant_compliant_api_list_excise_periods",
@@ -7680,6 +7720,88 @@
       }
     },
     "/api/compliant/wine/export/consignments": {
+      "get": {
+        "operationId": "compliant_compliant_wine_get_older_consignments",
+        "parameters": [
+          {
+            "description": "The id of the last consignment you have. Returns the ones after it, which shipped earlier.",
+            "in": "query",
+            "name": "before",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many consignments to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "consignments": [],
+                  "has_more": false
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "consignments": {
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "has_more": {
+                      "description": "Whether any are left after these.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "consignments",
+                    "has_more"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The consignments, latest to ship first."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Older wine export consignments",
+        "tags": [
+          "compliance"
+        ],
+        "x-bize": {
+          "domain": "compliance",
+          "feature": "compliant",
+          "mcp": false,
+          "permission": "compliance.view",
+          "schema_status": "documented"
+        }
+      },
       "post": {
         "operationId": "compliant_compliant_wine_add_consignment",
         "parameters": [],

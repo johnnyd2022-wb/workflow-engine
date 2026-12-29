@@ -157,7 +157,8 @@
 
   // --- the pieces the entry is built from ----------------------------------------------
 
-  function isNil(d) { return !(d.lines || []).length && !(d.adjustments || []).length; }
+  // Not while a sale is to check: if its duty is owed, what is lodged is no nil return.
+  function isNil(d) { return !(d.lines || []).length && !(d.adjustments || []).length && !(d.to_check || []).length; }
 
   function headPiece(d) {
     var st = d.status === 'lodged' ? periodStatus({ status: 'lodged', lodged_on: d.lodged_on, nil_return: d.nil_return }) : periodStatus({ open: d.open, due: d.due, status: d.status, period_end: d.period_end });
@@ -357,6 +358,7 @@
       if (d.open) return el('p', { className: 'customs-empty', text: 'Nothing has left the licensed area yet this period.' });
       // Late removals are listed below, so this isn't a nil return.
       if ((d.adjustments || []).length) return el('p', { className: 'customs-empty', text: 'Nothing was removed this period.' });
+      if ((d.to_check || []).length) return el('p', { className: 'customs-empty', text: 'Nothing else was removed this period. Check the ' + (d.to_check.length === 1 ? 'sale' : 'sales') + ' below before you lodge: if duty is owed, this isn’t a nil return.' });
       return el('div', { className: 'customs-empty customs-empty--nil' }, [
         el('strong', { text: 'Nothing was removed this period.' }),
         el('span', { text: ' Customs still needs a nil return: lodge 0.000 against your usual excise item, then record it here.' }),
@@ -451,7 +453,7 @@
     var duty = late.reduce(function (n, a) { return n + Number(a.duty || (a.frozen_basis || {}).duty || 0); }, 0);
     var box = el('div', { className: 'customs-note customs-late-sales', 'data-excise-late': '' });
     box.append(el('strong', { text: 'These totals include ' + U.plural(late.length, lateNoun(late)) }),
-      el('p', { text: (one ? 'It was' : 'They were') + ' recorded after ' + (one ? 'its' : 'their') + ' own period was lodged, so ' + (one ? 'its ' : 'their ') + money(duty) + ' of duty is owed here.' }));
+      el('p', { text: (one ? 'It was' : 'They were') + ' recorded, or given ' + (one ? 'its' : 'their') + ' date, after ' + (one ? 'its' : 'their') + ' own period was lodged, so ' + (one ? 'its ' : 'their ') + money(duty) + ' of duty is owed here.' }));
     var other = d.status === 'lodged' ? null : alsoOn(d, late);
     if (other) box.append(el('p', { text: other.label + ' isn’t lodged yet and may show the same ones. Whichever entry you lodge first carries them.' }));
     var ul = el('ul');
@@ -527,6 +529,24 @@
     return box;
   }
 
+  // Sales an entry from before entries kept each invoice's own id may have under another number: in no total.
+  function toCheckPiece(d) {
+    var rows = d.to_check || [];
+    if (!rows.length) return null;
+    var one = rows.length === 1;
+    var known = rows.filter(function (a) { return a.duty != null; });
+    var duty = known.reduce(function (n, a) { return n + Number(a.duty); }, 0);
+    var box = el('div', { className: 'customs-note customs-late-sales customs-to-check', 'data-excise-to-check': '' });
+    box.append(el('strong', { text: 'Check ' + U.plural(rows.length, 'sale') + ': ' + (known.length ? money(duty) + ' duty is' : 'the duty is') + ' not in these totals' }),
+      el('p', { text: (one ? 'It' : 'Each') + ' may already be on an entry you lodged, under an invoice number that has changed since. biz-e can’t tell, so it hasn’t charged for ' + (one ? 'it' : 'them') + '.' }));
+    var ul = el('ul');
+    rows.forEach(function (a) {
+      ul.append(el('li', {}, [el('span', { text: lateLine(a) + '. Look for it on your ' + a.belongs_to_label + ' entry.' })]));
+    });
+    box.append(ul, el('p', { text: 'If ' + (one ? 'it isn’t' : 'one isn’t') + ' there, its duty is still owed. Add it when you file with Customs.' }));
+    return box;
+  }
+
   function declaredElsewherePiece(d) {
     var rows = d.declared_elsewhere || [];
     if (!rows.length) return null;
@@ -535,7 +555,7 @@
 
   function lateText(a) {
     var text = a.product + ': ' + a.quantity + ' on ' + fmtDate(a.date) + ' (' + U.displayReference(a.reference) + ')' + (a.lal != null ? ', ' + a.lal + ' LAL' : '') +
-      ', belongs to ' + a.belongs_to_label + (a.was_not_alcohol ? ' but was left out as not alcohol. ' : a.was_low_strength ? ' but was left out as too weak for excise. ' : ' but was recorded after it was lodged. ') +
+      ', belongs to ' + a.belongs_to_label + (a.was_not_alcohol ? ' but was left out as not alcohol. ' : a.was_low_strength ? ' but was left out as too weak for excise. ' : ' but was recorded, or given that date, after it was lodged. ') +
       (a.already_declared ? 'This is only the extra: ' + U.qty(a.already_declared) + ' of this sale ' + (Number(a.already_declared) === 1 ? 'was' : 'were') + ' already declared. ' : '');
     if (a.unresolved) return text + 'Not in the totals: ' + a.reason.charAt(0).toLowerCase() + a.reason.slice(1) + '.';
     return text + (lateInTotal(a) ? 'Included in the totals.' : 'Not in the totals.');
@@ -697,7 +717,7 @@
   function renderDraft(d) {
     draftEl.replaceChildren();
     // The entry sheet: the four figures to copy (tiles when wide, a list on a phone), the lines, then record it.
-    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), weakPiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
+    [headPiece(d), problemsPiece(d), creditedPiece(d), tilesPiece(d), summaryListPiece(d), entryTablePiece(d), latePiece(d), toCheckPiece(d), dutyPaidPiece(d), listedOnlyPiece(d), leftOutPiece(d), declaredElsewherePiece(d), weakPiece(d), notAlcoholPiece(d), transfersPiece(d), creditPiece(d), lodgePiece(d), linksPiece(d), breakdownPiece(d)].forEach(function (p) { if (p) draftEl.append(p); });
   }
 
   // --- where things stand -----------------------------------------------------------------
@@ -720,6 +740,25 @@
     if ((setup.incomplete || []).length) facts.append(U.fact('Setup', U.plural(setup.incomplete.length, 'product') + ' to finish', setup.incomplete.slice(0, 2).join(', '), 'warn'));
 
     positionEl.append(facts);
+    var nowhere = nowherePiece(p.on_no_entry || []);
+    if (nowhere) positionEl.append(nowhere);
+  }
+
+  // What is still to charge or to check that no entry can show, such as when its licence has ended.
+  function nowherePiece(rows) {
+    if (!rows.length) return null;
+    var one = rows.length === 1;
+    var box = el('div', { className: 'customs-attention customs-nowhere', role: 'note', 'data-excise-nowhere': '' });
+    box.append(el('strong', { text: U.plural(rows.length, 'sale') + (one ? ' is' : ' are') + ' on no excise entry' }),
+      el('p', { text: 'No entry left to lodge can show ' + (one ? 'it' : 'them') + '. If duty is owed, sort it out with Customs directly.' }));
+    var ul = el('ul');
+    rows.forEach(function (a) {
+      ul.append(el('li', { text: lateLine(a) + (a.licence ? ' · ' + a.licence : '') + (a.still === 'to_check'
+        ? '. It may already be on your ' + a.belongs_to_label + ' entry under an older invoice number: look for it there.'
+        : '. It belongs to ' + a.belongs_to_label + ', and its duty is still owed.') }));
+    });
+    box.append(ul);
+    return box;
   }
 
   async function loadPosition() {
