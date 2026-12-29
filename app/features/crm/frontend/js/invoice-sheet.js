@@ -129,6 +129,10 @@ function invoiceStockNote(summary, productsOff = []) {
   if (s.awaiting_assignment) parts.push(`${lines(s.awaiting_assignment)} ${s.awaiting_assignment === 1 ? 'is' : 'are'} waiting for you to choose a batch`);
   if (s.credited_unanswered) parts.push(`${lines(s.credited_unanswered)} ${s.credited_unanswered === 1 ? 'was' : 'were'} credited, so Batch matching asks whether the goods went out`);
   if (s.deferred || s.returned_needs_review || s.fractional_quantity || s.invalid_quantity || s.size_unknown) parts.push('some stock needs checking');
+  if (s.left_for_sync) {
+    parts.push(`stock for ${s.left_for_sync === 1 ? 'a Xero sale' : `${s.left_for_sync} Xero sales`} that may be the same as this one hasn't moved yet, `
+      + 'because someone was changing it. The next Xero sync does it, or re-run matching now');
+  }
   return parts.length ? `${parts.join('; ')}.`.replace(/^./, (c) => c.toUpperCase()) : '';
 }
 

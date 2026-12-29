@@ -14,6 +14,10 @@
       parts.push(`${held.count} Xero ${held.count === 1 ? 'sale' : 'sales'} (${money(held.amounts)}) may already be in biz-e, `
         + `so ${held.count === 1 ? 'it isn’t' : 'they aren’t'} counted yet.`);
     }
+    if (held.stock_to_put_back) {
+      parts.push(`${held.stock_to_put_back} held ${held.stock_to_put_back === 1 ? 'Xero sale still has stock taken for it.' : 'Xero sales still have stock taken for them.'} `
+        + 'The next Xero sync puts it back, or re-run matching now.');
+    }
     if (held.counted_twice) {
       parts.push(`${held.counted_twice} ${held.counted_twice === 1 ? 'sale' : 'sales'} may be counted twice.`);
     }

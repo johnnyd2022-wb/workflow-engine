@@ -7,7 +7,7 @@ always correct, and is used as the bare callable for Column `default=`/
 `onupdate=` (a lambda would work but would be repeated across every model).
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 _NZ = ZoneInfo("Pacific/Auckland")
@@ -20,6 +20,11 @@ def utc_now() -> datetime:
 def nz_day(moment: datetime) -> str:
     """The New Zealand day of a stored instant, as a date field holds it: "2026-12-06"."""
     return moment.astimezone(_NZ).date().isoformat()
+
+
+def nz_midnight(day: date) -> datetime:
+    """The moment ``day`` begins in New Zealand."""
+    return datetime.combine(day, time.min, tzinfo=_NZ)
 
 
 def nz_date_words(moment: datetime, *, with_time: bool = False) -> str:
