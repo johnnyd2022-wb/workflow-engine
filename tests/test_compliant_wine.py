@@ -514,6 +514,42 @@ def test_only_shipments_are_listed_among_other_customs_records(db, wine_org):
     assert page.get_json()["has_more"] is False
 
 
+def test_a_padded_kind_or_eligibility_does_not_change_any_total(db, wine_org):
+    """Codex on !1096: tidying these for the list also added levy and used up an eligibility. Figures are main's."""
+    from app.features.compliant.models import ComplianceRecord
+
+    org, client = wine_org
+    lot = _bottled_org(db, client, org.id)
+    _exporting(client)
+    granted = {
+        "lot_id": str(lot.id), "form": "packaged", "granted_on": date.today().isoformat(), "ees_reference": "EES-1",
+        "eligible_litres": "100", "markets": "GB",
+    }  # fmt: skip
+    done = client.post("/api/compliant/wine/export/eligibility", json=granted)
+    assert done.status_code == 201, done.get_json()
+    eligibility = done.get_json()["record"]["id"]
+    sent = {"market": " GB ", "consignee": " Harbour ", "lot_id": str(lot.id)}
+    for details in (
+        {**sent, "kind": " commercial ", "litres": "200100", "eligibility_id": None},
+        {**sent, "kind": "small_trade", "litres": "100", "eligibility_id": f"{eligibility} "},
+    ):
+        db.add(
+            ComplianceRecord(
+                org_id=org.id, framework_slug="wine-export", control_id="customs-export-clearance",
+                record_type="lodgement", status="complete", title="Added another way", period_start=date.today(),
+                details=details,
+            )
+        )  # fmt: skip
+    db.commit()
+    register = client.get("/api/compliant/wine").get_json()["export"]
+    assert (register["levy"]["litres_exported"], register["levy"]["levy_due"]) == (0, 0)
+    (row,) = register["eligibilities"]
+    assert (row["exported_litres"], row["remaining_litres"]) == (0, 100)
+    # What the list shows matches the totals, and only its words are tidied.
+    (listed,) = register["consignments"]
+    assert (listed["details"]["kind"], listed["details"]["consignee"]) == ("small_trade", "Harbour")
+
+
 def test_older_consignments_are_refused_without_one_of_yours(db, wine_org):
     from app.features.compliant.modules.nz_alcohol.wine.register import older_consignments
 

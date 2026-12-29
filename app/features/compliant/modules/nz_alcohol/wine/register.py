@@ -368,23 +368,29 @@ def _levy_year(day: date) -> tuple[date, date]:
 
 def _shipment(row: ComplianceRecord) -> dict:
     """What a record under this check says about a shipment. Its details can be anything: a ticked checklist item has
-    none, and a record added another way can hold whatever it was sent. What can't be read is None."""
+    none, and a record added another way can hold whatever it was sent. What can't be read is None.
+
+    ``kind`` and ``eligibility_id`` are exactly as stored: the levy and what's left of an eligibility depend on them,
+    so tidying them would change those figures. The rest is only shown."""
     details = row.details if isinstance(row.details, dict) else {}
 
-    def words(key):
+    def stored(key):
         value = details.get(key)
-        return value.strip() or None if isinstance(value, str) else None
+        return value if isinstance(value, str) else None
+
+    def words(key):
+        return (stored(key) or "").strip() or None
 
     try:
         lot_id = UUID(words("lot_id") or "")
     except ValueError:
         lot_id = None
     return {
-        "kind": words("kind"),
+        "kind": stored("kind"),
         "litres": _stored(details.get("litres")),
         "market": words("market"),
         "consignee": words("consignee"),
-        "eligibility_id": words("eligibility_id"),
+        "eligibility_id": stored("eligibility_id"),
         "lot_id": lot_id,
     }
 
