@@ -201,6 +201,27 @@ def test_earlier_ones_stop_at_the_day_reminders_start(switch):
     assert [r[0] for r in named(switch.draft(AUG, licence))] == ["INV-NEW"]
 
 
+def test_a_sale_after_the_last_licence_ended_is_on_the_summary(switch):
+    """No later entry is left to warn on. Once a licence covers the day it goes."""
+    switch.several()
+    licence = switch.licence("CCA-1", switch.main, until="2026-07-31")
+    switch.sell(10, SEP, number="INV-AFTER")
+    tracked(switch, "2026-07-01")
+    profile = switch.db.query(ComplianceProfile).filter_by(org_id=switch.org_id).one()
+
+    def left():
+        rows = excise.position(switch.db, switch.org_id, profile, today=TODAY)["on_no_entry"]
+        return [(r["reference"], r["still"]) for r in rows]
+
+    assert left() == [("INV-AFTER", "no_licence")]
+    switch.lodge(JUL, licence)
+    assert left() == [("INV-AFTER", "no_licence")]
+    alert = excise.reminder(switch.db, switch.org_id, profile, today=TODAY)
+    assert "1 sale is on no excise entry" in alert["description"]
+    switch.licence("CCA-2", switch.main, since="2026-08-01")
+    assert left() == []
+
+
 def test_one_site_names_nothing(switch):
     switch.sell(3, JUL)
     assert switch.draft(JUL)["on_no_entry"] == []

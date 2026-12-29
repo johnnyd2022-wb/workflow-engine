@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from decimal import Decimal, localcontext
 from typing import Any
 from uuid import UUID
 
 from flask import abort, g, jsonify, redirect, render_template, request, session
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 from app.core.backend import product_image_routes
@@ -19,15 +21,17 @@ from app.core.db.models.execution_step import ExecutionStep
 from app.core.db.models.step import Step
 from app.core.db.models.user import UserRole
 from app.core.db.repositories.execution_repo import ExecutionRepository
-from app.core.db.repositories.process_repo import STALE_WRITE, STEP_TIMING_FIELDS, ProcessRepository, StepOrderError
+from app.core.db.repositories.process_repo import STALE_WRITE, STEP_TIMING_FIELDS, ProcessRepository, RecipeLinkError
 from app.core.db.repositories.product_image_repo import ProductImageRepository
 from app.core.domain.expiry_ready_date_rules import assert_expiry_after_ready_duration
+from app.core.domain.recipe_links import with_output_keys
 from app.core.security.permissions import requires_auth, requires_role
 from app.core.security.staff_site_scope import selected_scope
 from app.features.process_design.process_payloads import (
     POSITION_LIMIT,
     CreateProcessInput,
     CreateStepInput,
+    DeleteStepsInput,
     ReorderStepsInput,
     UpdateProcessInput,
     UpdateStepInput,
@@ -115,6 +119,47 @@ def _get_process_or_404(process_id: UUID):
         _log_process_access_denied(org_id, process_id)
         abort(404)
     return proc
+
+
+def _delete_steps(process_id: UUID, org_id: UUID, step_ids: list[UUID], delete: Callable) -> tuple[Any, Any]:
+    """What ``delete`` returns, or the response that says why nothing was deleted."""
+    # A step's ExecutionSteps cascade with it: refuse rather than erase what batches recorded.
+    batches, name = (
+        db_session.query(func.count(ExecutionStep.execution_id.distinct()), func.min(Step.name))
+        .join(Execution, Execution.id == ExecutionStep.execution_id)
+        .join(Step, Step.id == ExecutionStep.step_id)
+        .filter(
+            ExecutionStep.step_id.in_(step_ids),
+            Execution.process_id == process_id,
+            Execution.org_id == org_id,
+        )
+        .one()
+    )
+    if batches:
+        what = "this step, so it" if len(step_ids) == 1 else f"{name}, so these steps"
+        return None, (
+            jsonify(
+                {
+                    "error": f"{batches} batch{'es have' if batches != 1 else ' has'} recorded {what} "
+                    f"can't be deleted without erasing what was recorded.",
+                    "batches": batches,
+                }
+            ),
+            409,
+        )
+    try:
+        return delete(ProcessRepository(db_session)), None
+    except RecipeLinkError as exc:
+        db_session.rollback()  # release the workflow
+        return None, (jsonify({"error": str(exc)}), 409)
+    except IntegrityError:
+        # A batch recorded a step after the check above: the foreign key refused the delete.
+        db_session.rollback()
+        which = "this step, so it" if len(step_ids) == 1 else "one of these steps, so they"
+        return None, (
+            jsonify({"error": f"A batch has recorded {which} can't be deleted without erasing what was recorded."}),
+            409,
+        )
 
 
 def _next_step_position(process_id: UUID) -> Decimal:
@@ -242,8 +287,8 @@ def _serialize_step(step) -> dict:
         "position": str(step.position) if getattr(step, "position", None) is not None else None,
         "name": step.name,
         "description": step.description,
-        "inputs": step.inputs or [],
-        "outputs": step.outputs or [],
+        "inputs": with_output_keys(step.inputs or [], "source_output_id"),
+        "outputs": with_output_keys(step.outputs or [], "id"),
         "execution_prompts": step.execution_prompts or [],
         "duration_minutes": step.duration_minutes,
         "wait_minutes": step.wait_minutes,
@@ -627,8 +672,8 @@ def register_routes(bp):
                         "position": str(step.position) if getattr(step, "position", None) is not None else None,
                         "name": step.name,
                         "description": step.description,
-                        "inputs": step.inputs or [],
-                        "outputs": step.outputs or [],
+                        "inputs": with_output_keys(step.inputs or [], "source_output_id"),
+                        "outputs": with_output_keys(step.outputs or [], "id"),
                         "execution_prompts": step.execution_prompts or [],
                         "duration_minutes": step.duration_minutes,
                         "wait_minutes": step.wait_minutes,
@@ -758,6 +803,9 @@ def register_routes(bp):
                 return jsonify({"error": "Process not found"}), 404
 
             return jsonify({"message": "Process deleted successfully"}), 200
+        except RecipeLinkError as exc:
+            db_session.rollback()  # release the workflow
+            return jsonify({"error": str(exc)}), 409
         except IntegrityError:
             # A batch committed after the check above: the foreign key refused the delete.
             db_session.rollback()
@@ -833,6 +881,9 @@ def register_routes(bp):
             )
         except InvalidInputError as exc:
             return exc.response()
+        except RecipeLinkError as exc:
+            db_session.rollback()  # release the workflow
+            return InvalidInputError({exc.field: str(exc)}).response()
         except IntegrityError:
             db_session.rollback()
             return jsonify({"error": "Could not create step"}), 409
@@ -848,8 +899,8 @@ def register_routes(bp):
                     "position": str(step.position) if getattr(step, "position", None) is not None else None,
                     "name": step.name,
                     "description": step.description,
-                    "inputs": step.inputs or [],
-                    "outputs": step.outputs or [],
+                    "inputs": with_output_keys(step.inputs or [], "source_output_id"),
+                    "outputs": with_output_keys(step.outputs or [], "id"),
                     "execution_prompts": step.execution_prompts or [],
                     "duration_minutes": step.duration_minutes,
                     "wait_minutes": step.wait_minutes,
@@ -896,6 +947,9 @@ def register_routes(bp):
                 timing=timing,
                 if_match=_if_match_token(),
             )
+        except RecipeLinkError as exc:
+            db_session.rollback()  # release the workflow
+            return InvalidInputError({exc.field: str(exc)}).response()
         except IntegrityError:
             db_session.rollback()
             return jsonify({"error": "Could not update step"}), 409
@@ -981,7 +1035,7 @@ def register_routes(bp):
                 return jsonify({"error": "Step not found"}), 404
 
             return jsonify({"message": "Reordered"}), 200
-        except StepOrderError as exc:
+        except RecipeLinkError as exc:
             return InvalidInputError({"orders": str(exc)}).response()
         except Exception as e:
             try:
@@ -992,6 +1046,28 @@ def register_routes(bp):
             return jsonify({"error": "Failed to reorder steps", "details": str(e)}), 500
         finally:
             sess.close()
+
+    @bp.route("/api/core/processes/<process_id>/steps/delete", methods=["POST"])
+    @requires_auth
+    def delete_steps(process_id: str):
+        """Delete several steps together, as "Start new" does. All of them go, or none do."""
+        try:
+            process_uuid = UUID(process_id)
+        except ValueError:
+            return jsonify({"error": "Invalid process ID"}), 400
+        try:
+            step_ids = read_json(DeleteStepsInput).step_ids
+        except InvalidInputError as exc:
+            return _process_field_error(exc)
+        org_id = UUID(g.org_id)
+        names, refusal = _delete_steps(
+            process_uuid, org_id, step_ids, lambda repo: repo.delete_steps(step_ids, process_uuid, org_id)
+        )
+        if refusal:
+            return refusal
+        if names is None:
+            return jsonify({"error": "Process not found"}), 404
+        return jsonify({"deleted": names}), 200
 
     @bp.route("/api/core/processes/<process_id>/steps/<step_id>", methods=["DELETE"])
     @requires_auth
@@ -1004,41 +1080,15 @@ def register_routes(bp):
         except ValueError:
             return jsonify({"error": "Invalid process or step ID"}), 400
 
-        # A step's ExecutionSteps cascade with it: refuse rather than erase what batches recorded.
-        recorded = (
-            db_session.query(ExecutionStep)
-            .join(Execution, Execution.id == ExecutionStep.execution_id)
-            .filter(
-                ExecutionStep.step_id == step_uuid,
-                Execution.process_id == process_uuid,
-                Execution.org_id == org_id,
-            )
-            .count()
+        deleted, refusal = _delete_steps(
+            process_uuid,
+            org_id,
+            [step_uuid],
+            lambda repo: repo.delete_step(step_id=step_uuid, process_id=process_uuid, org_id=org_id),
         )
-        if recorded:
-            return jsonify(
-                {
-                    "error": f"{recorded} batch{'es have' if recorded != 1 else ' has'} recorded this step, "
-                    "so it can't be deleted without erasing what was recorded.",
-                    "batches": recorded,
-                }
-            ), 409
-
-        repo = ProcessRepository(db_session)
-        try:
-            success = repo.delete_step(
-                step_id=step_uuid,
-                process_id=process_uuid,
-                org_id=org_id,
-            )
-        except IntegrityError:
-            # A batch recorded this step after the check above: the foreign key refused the delete.
-            db_session.rollback()
-            return jsonify(
-                {"error": "A batch has recorded this step, so it can't be deleted without erasing what was recorded."}
-            ), 409
-
-        if not success:
+        if refusal:
+            return refusal
+        if not deleted:
             return jsonify({"error": "Step or process not found"}), 404
 
         return jsonify({"message": "Step deleted successfully"}), 200

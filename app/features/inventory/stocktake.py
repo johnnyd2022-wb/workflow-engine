@@ -88,6 +88,7 @@ from app.core.db.site_guard import SiteScopeError
 from app.core.db.site_operations import resolve_site
 from app.core.domain.inventory_quantity_guard import InventoryQuantityWriteReason, allow_inventory_quantity_write
 from app.core.security.permissions import requires_auth
+from app.core.security.staff_site_recheck import recheck_this_save
 from app.core.security.staff_site_scope import selected_scope
 from app.core.services.product_identity import output_labels
 from app.core.utils.inventory_quantity import coerce_stored_quantity
@@ -97,7 +98,7 @@ from app.features.compliant.platform import stock_measures
 from app.features.compliant.platform.licensed_areas import licensed_map, register_decides, same_licence
 from app.features.inventory.inventory_payloads import OptionalId, PositiveQuantity, Quantity
 from app.features.inventory.site_counting import check_reasons, locked_own_count, own_count, with_own_places
-from app.features.inventory.site_recording import chosen_site, every_site_still
+from app.features.inventory.site_recording import chosen_site
 from app.features.inventory.stock_locations import MAIN_PLACE, place_labels
 from app.utils.request_validation import InvalidInputError, JsonInput, read_json
 
@@ -1553,15 +1554,6 @@ def _settings() -> dict:
     return (profile.settings or {}) if profile is not None else {}
 
 
-@stocktake_bp.before_request
-def _guard_all_sites_writes():
-    """Selected-site writes lock in chosen_site or locked_own_count. Guard the unrestricted path too."""
-    if request.method not in ("GET", "HEAD", "OPTIONS") and not every_site_still(db_session):
-        db_session.rollback()
-        return jsonify({"error": "Your site access changed. Reload the page and try again."}), 403
-    return None
-
-
 def _load(stocktake_id: str, *, finishing: bool = False) -> Stocktake | None:
     try:
         sid = UUID(stocktake_id)
@@ -1822,6 +1814,7 @@ def update_stocktake_settings():
         "stocktake_frequency": frequency,
         "stocktake_bulk_tolerance_percent": _s(tolerance),
     }
+    recheck_this_save(db_session)  # the profile belongs to no site, so saving it isn't checked by itself
     service.upsert_profile(_org(), {"settings": settings})
     log_action("update", "compliance_profile", profile.id, {"stocktake_frequency": frequency})
     return jsonify({"schedule": schedule(db_session, _org(), settings, date.today())}), 200

@@ -74,9 +74,17 @@
           try { return String((inv && inv.name) || '').trim().toLowerCase(); } catch (e) { return ''; }
         }
 
+        // An input that says which output it uses is matched by that, not by name: a lot made before the output was
+        // renamed is still the right one.
+        function isLinkedLot(inv) {
+          return Boolean(input && input.source_output_id && inv && inv.source_output_id &&
+            String(inv.source_output_id).toLowerCase() === String(input.source_output_id).toLowerCase());
+        }
+
         // Default list (no search): only inventory whose name exactly matches the expected input (trimmed, case-insensitive).
         const expectedInputNorm = String((input && input.name) || '').trim().toLowerCase();
         const matchingInventory = allInventory.filter(function(inv) {
+          if (isLinkedLot(inv)) return true;
           if (!expectedInputNorm) return false;
           return safeName(inv) === expectedInputNorm;
         });
@@ -585,13 +593,14 @@
           if (!inv) return false;
           var expectsOutput = inputExpectsOutput();
           var invIsOutput = itemIsOutput(inv);
-          if (expectsOutput) return !invIsOutput || String(inv.source_output_id) !== String(input.source_output_id);
+          if (expectsOutput) return !isLinkedLot(inv);
           return invIsOutput;
         }
 
         function isUnexpectedItem(inv) {
           if (!inv) return false;
           if (isUnexpectedType(inv)) return true;
+          if (inputExpectsOutput()) return false;
           return !nameMatchesExact(inv.name);
         }
 
@@ -600,7 +609,7 @@
           var inv = invId ? inventoryById.get(String(invId)) : null;
           if (!inv) return false;
           if (inputExpectsOutput()) {
-            return itemIsOutput(inv) && String(inv.source_output_id) === String(input.source_output_id) && nameMatchesExact(inv.name);
+            return isLinkedLot(inv);
           }
           return !itemIsOutput(inv) && nameMatchesExact(inv.name);
         }
@@ -1039,7 +1048,7 @@
               cardsContainer.appendChild(createCardForInv(inv));
             });
           } else {
-            var matchingName = allInventory.filter(function(inv) { return nameMatchesExact(inv.name); });
+            var matchingName = allInventory.filter(function(inv) { return isLinkedLot(inv) || nameMatchesExact(inv.name); });
             var matchingIds = new Set(matchingName.map(function(i) { return String(i.id); }));
             var others = allInventory.filter(function(inv) { return !matchingIds.has(String(inv.id)); });
             if (matchingName.length > 0) {

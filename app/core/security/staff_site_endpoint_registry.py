@@ -164,6 +164,7 @@ ENDPOINT_COVERAGE = {
     ("core.delete_inventory_item", "DELETE"): "blocked",
     ("core.delete_process", "DELETE"): "blocked",
     ("core.delete_step", "DELETE"): "blocked",
+    ("core.delete_steps", "POST"): "blocked",
     ("core.entity_activity_feed", "GET"): "blocked",
     ("core.entity_story", "GET"): "blocked",
     ("core.entity_summary_detail", "GET"): "blocked",
