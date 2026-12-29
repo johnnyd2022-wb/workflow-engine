@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.core.backend.event_writer import EventWriter
 from app.core.db import db_session
 from app.core.db.models.api_idempotency_key import ApiIdempotencyKey
 from app.core.db.models.inventory_item import InventoryItem
@@ -467,6 +468,7 @@ def record_wastage():
             )
 
         result_records = []
+        events = EventWriter(db_session, org_id)
         with allow_inventory_quantity_write(InventoryQuantityWriteReason.WASTAGE_RECORD):
             for item, waste_decimal, _entry_idx, request_unit, reason in staged:
                 actual_waste = waste_decimal
@@ -501,6 +503,21 @@ def record_wastage():
                         unit=unit,
                         movement_metadata=movement_meta,
                     )
+                )
+                # Every lot is locked by now. The event puts this in order with a stocktake's counts.
+                events.emit(
+                    event_type="inventory_item.wasted",
+                    entity_type="inventory_item",
+                    entity_id=item.id,
+                    payload={
+                        "wastage_id": str(record.id),
+                        "inventory_item_id": str(item.id),
+                        "quantity_wasted": str(actual_waste),
+                        "unit": unit,
+                        "reason": reason,
+                        "recorded_by": recorded_by,
+                        "recorded_at": record.recorded_at.isoformat(),
+                    },
                 )
                 result_records.append(
                     {

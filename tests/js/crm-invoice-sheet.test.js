@@ -61,6 +61,138 @@ test('an unpaid invoice is overdue the day after it was due, not on the day', ()
   assert.equal(context.invoiceStatusWords({ ...inv, amount_due: 0 }, '2026-12-24'), 'Awaiting payment');
 });
 
+// ── an edit saves only what changed (EDIT-FORMS-DRAFT-INVOICES) ──
+const SAVED = {
+  id: 'i1', source: 'bize', status: 'DRAFT', contact_id: 'c1', contact_name: 'Bar', date: '2026-12-01', due_date: '2026-12-20',
+  reference: 'PO 1', total: 23, updated_at: 't1', currency_code: 'NZD',
+  line_items: [{ id: 'l1', description: 'Gin', quantity: 2, unit_amount: 10, tax_type: 'OUTPUT2' }],
+};
+
+async function editing(now, extra = {}, gst = { registered: true }) {
+  const sent = [];
+  const refuse = Object.assign(new Error('Someone changed it.'), { status: 409, body: { code: 'changed_elsewhere' } });
+  const made = sheet({
+    getInvoice: async () => ({ invoice: now }), getInvoiceSettings: async () => ({ settings: { gst_registered: gst.registered } }),
+    getInvoiceDestination: async () => ({}), getInvoiceItems: async () => ({ items: [] }),
+    updateInvoice: async (id, body) => {
+      sent.push(JSON.parse(JSON.stringify(body)));
+      if (body.seen.updated_at !== now.updated_at) throw refuse;
+      return { invoice: { ...now, updated_at: 'saved' } };
+    },
+  });
+  Object.assign(made.s, { mode: 'view', invoice: SAVED, canRecord: true, canApprove: true }, extra);
+  await made.s.startEdit();
+  return { ...made, sent };
+}
+
+test('an edit sends only the parts that changed, and the invoice it was made on', async () => {
+  const { s, sent } = await editing(SAVED);
+  s.form.reference = 'PO 2';
+  await s.save();
+  assert.deepEqual(sent, [{ reference: 'PO 2', seen: { updated_at: 't1', gst_registered: true } }]);
+  assert.equal(s.mode, 'view');
+  await s.startEdit();
+  await s.save();
+  assert.equal(sent.length, 1, 'nothing changed, so nothing is sent');
+  assert.equal(s.mode, 'view');
+});
+
+test('changes to different parts are both kept, once the person has seen theirs', async () => {
+  const now = { ...SAVED, updated_at: 't2', total: 57.5, line_items: [{ ...SAVED.line_items[0], quantity: 5 }] };
+  const { s, sent } = await editing(now);
+  s.form.reference = 'PO 2';
+  await s.save();
+  assert.equal(s.error, 'Someone changed the lines while you had it open. Nothing was saved. What you typed is still here. Check the invoice, then save again.');
+  assert.equal(s.mode, 'edit');
+  assert.deepEqual([s.form.reference, s.form.lines[0].quantity, s.total], ['PO 2', '5', 57.5]);
+  assert.equal(s.isDirty, true);
+  await s.save();
+  assert.deepEqual(sent[1], { reference: 'PO 2', seen: { updated_at: 't2', gst_registered: true } });
+});
+
+test('lines changed by both are said with their total, and a line they removed is sent as a new one', async () => {
+  const now = {
+    ...SAVED, updated_at: 't2', status: 'AUTHORISED', due_date: '2026-12-31', total: 115,
+    line_items: [{ id: 'l2', description: 'Gin', quantity: 10, unit_amount: 10, tax_type: 'OUTPUT2' }],
+  };
+  const { s, sent } = await editing(now);
+  s.form.lines[0].quantity = '3';
+  await s.save();
+  assert.equal(s.error, 'Someone changed the due date and lines while you had it open. Nothing was saved. Their lines come to $115.00. '
+    + 'It has been approved too, so changing its lines moves stock. Save again to use your lines, or cancel to keep theirs.');
+  assert.deepEqual([s.form.due_date, s.form.lines[0].quantity, s.form.lines[0].id], ['2026-12-31', '3', null]);
+  await s.save();
+  assert.deepEqual(Object.keys(sent[1]), ['line_items', 'seen']);
+  assert.equal(sent[1].line_items[0].id, undefined);
+});
+
+test('a saved line with an item and no product says so, also when it is put back as a new line', async () => {
+  const line = { ...SAVED.line_items[0], invoice_item_id: 'item', product_mapping_id: null };
+  const now = { ...SAVED, updated_at: 't2', line_items: [{ ...SAVED.line_items[0], id: 'other', description: 'Freight' }] };
+  const { s, sent } = await editing(now, { invoice: { ...SAVED, line_items: [line] } });
+  const item = { id: 'item', code: 'GIN', description: 'Gin', unit_price: 10, product_mapping_id: 'linked since' };
+  s.form.lines[0].quantity = '3';
+  await s.save();
+  await s.save();
+  const [back] = sent[1].line_items;
+  assert.deepEqual([back.id, back.invoice_item_id, back.product_mapping_id, back.no_product], [undefined, 'item', null, true]);
+  await s.startEdit();
+  s.items = [item];
+  await s.pickItem(s.form.lines[0], 'item');
+  const [picked] = JSON.parse(JSON.stringify(s.payload())).line_items;
+  assert.deepEqual([picked.product_mapping_id, picked.no_product], ['linked since', undefined], 'choosing the item is a fresh choice');
+});
+
+test('what is typed while the invoice loads again is kept', async () => {
+  const { s, sent, context } = await editing({ ...SAVED, updated_at: 't2' });
+  let answer;
+  context.CRMAPI.getInvoice = () => new Promise((resolve) => { answer = resolve; });
+  s.form.reference = 'PO 2';
+  const saving = s.save();
+  while (!answer) await new Promise((resolve) => setImmediate(resolve));
+  s.form.reference = 'PO 23';
+  s.form.due_date = '2026-12-31';
+  s.form.lines[0].quantity = '4';
+  answer({ invoice: { ...SAVED, updated_at: 't2' } });
+  await saving;
+  assert.deepEqual([s.form.reference, s.form.due_date, s.form.lines[0].quantity], ['PO 23', '2026-12-31', '4']);
+  await s.save();
+  assert.deepEqual([sent[1].reference, sent[1].due_date, sent[1].line_items[0].quantity], ['PO 23', '2026-12-31', '4']);
+});
+
+test('the total saved is the one on screen after GST registration changed', async () => {
+  const draft = { ...SAVED, total: 23, total_tax: 3 };
+  const off = await editing(draft, { invoice: draft }, { registered: false });
+  assert.equal(off.s.total, 20);
+  off.s.form.reference = 'PO 2';
+  await off.s.save();
+  assert.deepEqual([Object.keys(off.sent[0]), off.sent[0].seen], [['reference', 'line_items', 'seen'], { updated_at: 't1', gst_registered: false }]);
+
+  // Changed after the form opened: the server refuses, and the form shows the new total before saving again.
+  const gst = { registered: true };
+  const later = await editing(draft, { invoice: draft }, gst);
+  const save = later.context.CRMAPI.updateInvoice;
+  later.context.CRMAPI.updateInvoice = async (id, body) => {
+    if (body.seen.gst_registered !== gst.registered) throw Object.assign(new Error('Refused.'), { body: { code: 'changed_elsewhere' } });
+    return save(id, body);
+  };
+  gst.registered = false;
+  later.s.form.reference = 'PO 2';
+  await later.s.save();
+  assert.equal(later.s.error, 'Your GST registration changed while you had it open. Nothing was saved. You are no longer GST registered, '
+    + 'so this invoice comes to $20.00. What you typed is still here. Check the invoice, then save again.');
+  await later.s.save();
+  assert.deepEqual(Object.keys(later.sent[0]), ['reference', 'line_items', 'seen']);
+});
+
+test('an invoice that can no longer be edited goes back to being shown', async () => {
+  const { s } = await editing({ ...SAVED, updated_at: 't2', status: 'PAID' });
+  s.form.reference = 'PO 2';
+  await s.save();
+  assert.equal(s.mode, 'view');
+  assert.equal(s.error, 'This invoice is now paid, so your changes weren’t saved.');
+});
+
 test('a line with something missing is refused, and the cursor goes to it', async () => {
   let sent = 0;
   const { s, focused } = sheet({ createCustomerInvoice: async () => { sent += 1; } });
@@ -222,4 +354,12 @@ test('after approving, a product that is off is not called unmatched', () => {
     "2 lines took no stock, because Gin is turned off; 1 line took no stock, because it isn't matched to a product.");
   assert.equal(note({ unmapped: 2 }), "2 lines took no stock, because they aren't matched to a product.");
   assert.equal(note({}, [OFF('Gin')]), '');
+});
+
+test('stock a matching Xero sale leaves for the next sync is said', () => {
+  const { context } = sandbox();
+  const why = "that may be the same as this one hasn't moved yet, because someone was changing it. "
+    + 'The next Xero sync does it, or re-run matching now.';
+  assert.equal(context.invoiceStockNote({ reversed: 1, left_for_sync: 1 }), `Stock for a Xero sale ${why}`);
+  assert.equal(context.invoiceStockNote({ left_for_sync: 2 }), `Stock for 2 Xero sales ${why}`);
 });

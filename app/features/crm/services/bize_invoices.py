@@ -82,6 +82,11 @@ class InvoiceConflictError(InvoiceError):
     status = 409
 
 
+def _left_for_sync(settled: dict) -> dict:
+    """How many Xero sales ``SaleOverlapService.settle`` left for the next sync, for the invoice's own answer."""
+    return {key: settled[key] for key in ("left_for_sync",) if key in settled}
+
+
 @contextmanager
 def _returns_conflict():
     """A return recorded, or a sale line re-matched, after this action's own check (another
@@ -92,6 +97,12 @@ def _returns_conflict():
         yield
     except (ReturnedSaleLineError, SaleLinesChangedError) as exc:
         raise InvoiceConflictError(str(exc)) from None
+
+
+class InvoiceChangedError(InvoiceConflictError):
+    """Someone changed it after the page opened it: the page loads it again and keeps what was typed."""
+
+    code = "changed_elsewhere"
 
 
 def sale_key(row_id: UUID) -> str:
@@ -228,15 +239,16 @@ class BizeInvoiceService:
             .all()
         )
 
-    def _gst_registered(self, org_id: UUID, invoice: XeroInvoice | None = None) -> bool | None:
-        """Whether lines may charge GST. A draft (or a new invoice) follows the settings as they are
-        now; an issued invoice follows the registration it was approved under, for its whole life, so
+    def _gst_terms(self, org_id: UUID, invoice: XeroInvoice | None = None) -> tuple[bool | None, str | None]:
+        """``(registered, GST number)``: whether lines may charge GST. Read it once for a save and
+        use that for every check and price in it: the settings aren't locked, so reading again could give
+        another answer. A draft (or a new invoice) follows the settings as they are now; an issued invoice follows the registration it was approved under, for its whole life, so
         an edit after a settings change can neither drop the GST it charged nor add GST it couldn't
         (review-nx !847)."""
         settings = self.settings(org_id)
         if invoice is not None and (invoice.status or "DRAFT").upper() != "DRAFT":
-            return issued_gst_registration(invoice, self.lines(org_id, invoice.id), settings)[0]
-        return None if settings is None else settings.gst_registered
+            return issued_gst_registration(invoice, self.lines(org_id, invoice.id), settings)
+        return (None, None) if settings is None else (settings.gst_registered, settings.gst_number)
 
     # parsing lines
 
@@ -277,21 +289,31 @@ class BizeInvoiceService:
             out[idx] = item
         return out
 
-    def _parse_lines(self, org_id: UUID, rows: Any, invoice: XeroInvoice | None = None) -> list[_Line]:
-        """Validate the lines sent. A line naming an invoice item (``invoice_item_id``) takes from it
+    def _parse_lines(
+        self, org_id: UUID, rows: Any, registered: bool | None, invoice: XeroInvoice | None = None
+    ) -> list[_Line]:
+        """Validate the lines sent, and price them with ``registered`` (from ``_gst_terms``).
+        A line naming an invoice item (``invoice_item_id``) takes from it
         whatever it leaves blank: description, unit price, GST and product (decision 5). On an edit
         (``invoice``), a kept line (its ``id``) still naming the item it was saved with takes those
         blanks, and its code, from its saved row instead: the catalog fills only a new line or an
         item change, so editing the item never rewrites a line already on an invoice. A kept line
-        that leaves ``gst`` out keeps the GST it was saved with."""
+        that leaves ``gst`` out keeps the GST it was saved with. ``no_product`` says a line takes no stock
+        on purpose, so its item's product isn't filled in: a saved line put back after somebody removed it
+        mustn't start taking stock because the item has been linked since."""
         if not isinstance(rows, list) or not rows:
             raise InvoiceError("At least one line item is required")
         if len(rows) > MAX_LINES:
             raise InvoiceError(f"An invoice can have at most {MAX_LINES} lines")
-        registered = self._gst_registered(org_id, invoice)
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 raise InvoiceError(f"line_items[{idx}] must be an object")
+            if not isinstance(row.get("no_product", False), bool) or (
+                row.get("no_product") and row.get("product_mapping_id")
+            ):
+                raise InvoiceError(
+                    f"line_items[{idx}].no_product must be true or false, and true only without a product"
+                )
         saved = {row.id: row for row in self.lines(org_id, invoice.id)} if invoice is not None else {}
         items = self._items(org_id, rows, saved)
         wanted_ids = set()
@@ -320,6 +342,8 @@ class BizeInvoiceService:
                     codes[idx] = item.code
                 row = {**row}
                 for key, value in defaults.items():
+                    if key == "product_mapping_id" and row.get("no_product"):
+                        continue
                     if row.get(key) in (None, ""):
                         row[key] = value
             elif prior is not None and row.get("gst") is None:
@@ -538,7 +562,7 @@ class BizeInvoiceService:
             due_date = _date(data.get("due_date"), "due_date") or self._default_due_date(org_id, contact, invoice_date)
             if due_date is not None and due_date < invoice_date:
                 raise InvoiceError("due_date can't be before invoice_date")
-            lines = self._parse_lines(org_id, data.get("line_items"))
+            lines = self._parse_lines(org_id, data.get("line_items"), self._gst_terms(org_id)[0])
             from app.features.crm.services.sales_sources import base_currency
 
             row_id = uuid.uuid4()
@@ -572,9 +596,11 @@ class BizeInvoiceService:
         """Edit a draft or an approved invoice; a paid or void one is read-only (decision 3). On an
         approved invoice the lines whose product or quantity changed, and lines removed, give their
         stock back and are matched again, under the org's sync lock as approving is. Editing an approved
-        invoice moves stock, so it needs ``can_approve`` (founder, 2026-12-22)."""
+        invoice moves stock, so it needs ``can_approve`` (founder, 2026-12-22). ``seen`` is
+        ``{updated_at, gst_registered}`` as the page showed them: if either has changed since, nothing is saved."""
         from app.features.crm.services.sale_overlaps import SaleOverlapService
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService, require_held
+        from app.features.crm.services.shown import require_as_shown
 
         self._invoice(org_id, invoice_id)
         approved = self._invoice(org_id, invoice_id).status == "AUTHORISED"
@@ -584,9 +610,20 @@ class BizeInvoiceService:
             self._take_sync_lock(org_id)
         invoice = self._invoice(org_id, invoice_id, lock=True)
         if invoice.status not in {"DRAFT", "AUTHORISED"}:
-            raise InvoiceConflictError("A paid or void invoice can't be edited")
+            raise InvoiceChangedError("A paid or void invoice can't be edited")
         if (invoice.status == "AUTHORISED") != approved:
-            raise InvoiceConflictError("This invoice changed while you were editing it. Reload it and try again.")
+            raise InvoiceChangedError("This invoice changed while you were editing it. Reload it and try again.")
+        registered, gst_number = self._gst_terms(org_id, invoice)
+        if "seen" in data:  # what the page showed when Edit was pressed: a save can't undo what it never showed
+            seen = data["seen"]
+            if isinstance(seen, dict) and "gst_registered" in seen:
+                # It decides the total the person saw, and a draft follows the settings.
+                seen = dict(seen)
+                was, now = seen.pop("gst_registered"), registered is not False
+                require_as_shown(
+                    {"gst_registered": was}, {"gst_registered": now}, self.GST_CHANGED, InvoiceChangedError
+                )
+            require_as_shown(seen, {"updated_at": invoice.updated_at}, self.CHANGED, InvoiceChangedError)
         credited = approved and self._has_active_credit(invoice)
         if "contact_id" in data:
             new_contact = _uuid(data.get("contact_id"), "contact_id")
@@ -619,22 +656,20 @@ class BizeInvoiceService:
         # the invoice across go-live, so it matches every line.
         redated = "invoice_date" in data and invoice.date != original_date
         rematch: frozenset[str] = frozenset()
+        traceability = SalesTraceabilityService(self.db)
         shipped: dict[str, tuple[UUID, UUID]] = {}  # where each changed line's stock came from
         if approved and invoice.issuer_gst_registered is None:
             # Approved before the registration was kept on the invoice: fix it now, from what the
             # invoice charged, so this edit and every later print read the same registration.
-            invoice.issuer_gst_registered, invoice.issuer_gst_number = issued_gst_registration(
-                invoice, self.lines(org_id, invoice.id), self.settings(org_id)
-            )
+            invoice.issuer_gst_registered, invoice.issuer_gst_number = registered, gst_number
         if approved and redated and "line_items" not in data:
             self._lock_sale_lines(invoice)
         if "line_items" in data:
             before = {row.xero_line_item_id for row in self.lines(org_id, invoice.id)}
-            lines = self._parse_lines(org_id, data.get("line_items"), invoice)
+            lines = self._parse_lines(org_id, data.get("line_items"), registered, invoice)
             if credited and self._lines_differ(invoice, lines):
                 raise InvoiceConflictError(self.CREDITED)
             if approved:
-                traceability = SalesTraceabilityService(self.db)
                 changed = self._changed_keys(invoice, lines)
                 if changed & returned:
                     raise InvoiceConflictError(
@@ -644,6 +679,13 @@ class BizeInvoiceService:
                 # Every sale line this edit may undo, before any batch moves (wb SALES-NX-LOCK-ORDER):
                 # a new date can undo any line of the invoice, not only the ones changed.
                 held = self._lock_sale_lines(invoice, None if redated else changed)
+                if redated or changed or any(line.id is None for line in lines):
+                    traceability.lock_batches(
+                        org_id,
+                        [invoice],
+                        only=None if redated else frozenset(changed),
+                        outputs=self._outputs(org_id, lines),
+                    )
                 with _returns_conflict():
                     for key in sorted(changed):
                         existing = traceability._line_allocations(org_id, invoice.xero_invoice_id, key)
@@ -657,17 +699,18 @@ class BizeInvoiceService:
                 rematch = frozenset((after - before) | (after & changed))
         if approved and (redated or rematch):
             with _returns_conflict():
-                summary = SalesTraceabilityService(self.db)._reconcile_invoice(
+                summary = traceability._reconcile_invoice(
                     org_id, invoice, only=None if redated else rematch, shipped=shipped
                 )
         if approved:
-            SaleOverlapService(self.db).settle(org_id)  # it may match a Xero sale now, or no longer
+            # It may match a Xero sale now, or no longer.
+            summary = {**summary, **_left_for_sync(SaleOverlapService(self.db).settle(org_id, wait=False))}
         invoice.updated_at = utc_now()
         self._emit(
             invoice,
             "crm_invoice.updated",
             actor_id,
-            fields=sorted(k for k in data if isinstance(k, str)),
+            fields=sorted(k for k in data if isinstance(k, str) and k != "seen"),
             **({"matching": summary} if approved else {}),
         )
         self.db.commit()
@@ -680,6 +723,9 @@ class BizeInvoiceService:
         "A credit note is approved against this invoice, so its customer, date and lines can't change. "
         "Void the credit note first."
     )
+
+    CHANGED = "Someone changed this invoice while you had it open. Nothing was saved."
+    GST_CHANGED = "Your GST registration changed while you had this invoice open. Nothing was saved."
 
     def _has_active_credit(self, invoice: XeroInvoice) -> bool:
         from app.features.crm.services.bize_credit_notes import has_active_credit
@@ -711,6 +757,15 @@ class BizeInvoiceService:
             return SalesTraceabilityService(self.db).lock_invoice_lines(
                 invoice.org_id, {(invoice.xero_invoice_id, key) for key in keys}
             )
+
+    def _outputs(self, org_id: UUID, lines: list[_Line]) -> set[UUID]:
+        """The workflow outputs these lines sell."""
+        rows = self.db.query(ProductMapping.biz_e_source_output_id).filter(
+            ProductMapping.org_id == org_id,
+            ProductMapping.id.in_({line.product_mapping_id for line in lines if line.product_mapping_id}),
+            ProductMapping.biz_e_source_output_id.isnot(None),
+        )
+        return {output_id for (output_id,) in rows}
 
     def _changed_keys(self, invoice: XeroInvoice, lines: list[_Line]) -> set[str]:
         """Keys of stored lines that ``lines`` removes or changes the product or quantity of."""
@@ -771,7 +826,6 @@ class BizeInvoiceService:
         their answers to ``sites_to_choose``; a line left out waits on Batch matching if it still has to ask."""
         from app.features.crm.services.mapping_rules import products_off
         from app.features.crm.services.sale_overlaps import SaleOverlapService
-        from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
         from app.features.crm.services.shown import require_as_shown
 
         chosen = _chosen_sites(ship_from)
@@ -832,8 +886,8 @@ class BizeInvoiceService:
                 ((settings.gst_number or "").strip() or None) if settings.gst_registered else None
             )
             self.db.flush()
-            SaleOverlapService(self.db).settle(org_id)  # Xero may already have this sale
-            summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice, chosen=chosen)
+            # Xero may already have this sale, so that is put right first.
+            summary = SaleOverlapService(self.db).settle(org_id, sale=invoice, chosen=chosen)
             self._emit(invoice, "crm_invoice.approved", actor_id, matching=summary)
             if commit:
                 self.db.commit()
@@ -865,10 +919,11 @@ class BizeInvoiceService:
         # Reconcile sees a sale no longer active and puts its stock back on the batches it came from.
         with _returns_conflict():
             summary = SalesTraceabilityService(self.db)._reconcile_invoice(org_id, invoice)
-        SaleOverlapService(self.db).settle(org_id)  # a Xero invoice held for this one counts again
+        # A Xero invoice held for this one counts again.
+        summary = {**summary, **_left_for_sync(SaleOverlapService(self.db).settle(org_id, wait=False))}
         self._emit(invoice, "crm_invoice.voided", actor_id, matching=summary)
         self.db.commit()
-        return invoice
+        return invoice, summary
 
     def mark_paid(self, org_id: UUID, invoice_id: UUID, data: dict, actor_id: UUID | None) -> XeroInvoice:
         """Mark an approved invoice paid in full, by hand (decision 4: no bank feeds; biz-e is not

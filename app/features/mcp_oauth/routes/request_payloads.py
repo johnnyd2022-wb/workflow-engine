@@ -11,10 +11,19 @@ from app.utils.request_validation import JsonInput
 RoleKey = Annotated[str, Field(max_length=43, pattern=r"^[A-Za-z0-9:_-]+$")]
 
 
-class MCPSettingsInput(JsonInput):
+class SeenSettingsInput(JsonInput):
+    """What the page showed when it opened (``services/settings_edits.py``)."""
+
     enabled: bool
-    share_customer_contacts: bool = Field(default=False, strict=True)
+    share_customer_contacts: bool
     allowed_roles: list[RoleKey] = Field(max_length=MAX_ROLE_KEYS)
+
+
+class MCPSettingsInput(JsonInput):
+    enabled: bool = False
+    share_customer_contacts: bool = Field(default=False, strict=True)
+    allowed_roles: list[RoleKey] = Field(default_factory=list, max_length=MAX_ROLE_KEYS)
+    seen: SeenSettingsInput | None = None
 
 
 AUTHORIZE_SINGLE_FIELDS = (

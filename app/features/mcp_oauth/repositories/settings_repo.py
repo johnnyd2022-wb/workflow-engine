@@ -18,6 +18,10 @@ class SettingsRepository:
     def get(self, org_id: UUID) -> McpOrgSettings | None:
         return self.db.query(McpOrgSettings).filter(McpOrgSettings.org_id == org_id).one_or_none()
 
+    def read_again(self, org_id: UUID) -> McpOrgSettings | None:
+        """As it is now, not as this session read it before."""
+        return self.db.query(McpOrgSettings).filter(McpOrgSettings.org_id == org_id).populate_existing().one_or_none()
+
     def is_enabled(self, org_id: UUID) -> bool:
         row = self.get(org_id)
         return bool(row is not None and row.enabled)

@@ -107,7 +107,7 @@ def test_admin_can_enable_mcp_without_a_client_verification_setting(world, db, c
     db.query(McpOrgSettings).filter_by(org_id=world.org.id).delete()
     db.commit()
     admin = world.session("admin")
-    saved = admin.put("/api/core/mcp/settings", json={"enabled": True, "allowed_roles": ["builtin:admin"]})
+    saved = admin.put("/api/core/mcp/settings", json=world.seen(enabled=True, allowed_roles=["builtin:admin"]))
     assert saved.status_code == 200, saved.get_json()
     body = _register(world, created_clients, "Custom connector", [ATTACKER_REDIRECT])
     assert _consent(world, body["client_id"], ATTACKER_REDIRECT)[2].status_code == 200

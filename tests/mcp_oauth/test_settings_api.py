@@ -61,7 +61,7 @@ def test_ac22_admin_saves_the_settings_and_an_audit_row_is_written(world, db):
 
     world.enable(enabled=False, roles=[])
     resp = world.session("admin").put(
-        "/api/core/mcp/settings", json={"enabled": True, "allowed_roles": ["builtin:admin", "builtin:sales"]}
+        "/api/core/mcp/settings", json=world.seen(enabled=True, allowed_roles=["builtin:admin", "builtin:sales"])
     )
     assert resp.status_code == 200, resp.get_json()
     body = resp.get_json()
@@ -87,7 +87,7 @@ def test_contact_sharing_is_admin_only_scoped_audited_and_preserved_by_older_cli
     assert world.session("member").put(url, json=share).status_code == 403
     assert not shares_customer_contacts(db, world.org.id)
     session = world.session("admin")
-    assert session.put(url, json=share).get_json()["share_customer_contacts"] is True
+    assert session.put(url, json=world.seen(**share)).get_json()["share_customer_contacts"] is True
     assert session.put(url, json=old).get_json()["share_customer_contacts"] is True
     db.expire_all()
     assert shares_customer_contacts(db, world.org.id)
@@ -110,7 +110,9 @@ def test_ac22_saving_replaces_the_role_list_and_can_turn_it_off(world, db):
         == 200
     )
     assert (
-        session.put("/api/core/mcp/settings", json={"enabled": False, "allowed_roles": ["builtin:member"]}).status_code
+        session.put(
+            "/api/core/mcp/settings", json=world.seen(enabled=False, allowed_roles=["builtin:member"])
+        ).status_code
         == 200
     )
     row, keys = _settings(db, world.org.id)
@@ -123,7 +125,7 @@ def test_ac22_a_custom_role_of_this_org_can_be_ticked(world, db):
     db.add(role)
     db.commit()
     resp = world.session("admin").put(
-        "/api/core/mcp/settings", json={"enabled": True, "allowed_roles": [f"custom:{role.id}"]}
+        "/api/core/mcp/settings", json=world.seen(enabled=True, allowed_roles=[f"custom:{role.id}"])
     )
     assert resp.status_code == 200
     assert _settings(db, world.org.id)[1] == [f"custom:{role.id}"]
@@ -155,7 +157,7 @@ def test_ac22_a_custom_role_key_from_another_org_is_400(world, db):
     db.commit()
     world.enable(enabled=False, roles=[])
     resp = world.session("admin").put(
-        "/api/core/mcp/settings", json={"enabled": True, "allowed_roles": [f"custom:{foreign.id}"]}
+        "/api/core/mcp/settings", json=world.seen(enabled=True, allowed_roles=[f"custom:{foreign.id}"])
     )
     assert resp.status_code == 400
     row, keys = _settings(db, world.org.id)
@@ -174,11 +176,9 @@ def test_ac22_bad_bodies_are_400(world):
         {"enabled": True, "allowed_roles": [], "share_customer_contacts": None},
         {"enabled": True, "allowed_roles": "builtin:admin"},
         {"enabled": True, "allowed_roles": [1]},
-        {"allowed_roles": []},
-        {"enabled": True},
         {"enabled": True, "allowed_roles": [], "surprise": 1},
     ]
-    for body in bad:
+    for body in [world.seen(**body) for body in bad] + [{"allowed_roles": []}, {"enabled": True}]:
         assert session.put("/api/core/mcp/settings", json=body).status_code == 400, body
     assert session.put("/api/core/mcp/settings", data="x", content_type="text/plain").status_code == 400
 

@@ -18,7 +18,7 @@ from app.core.security.staff_site_roles import lock_role_administration
 from app.core.security.staff_site_scope import StaffSiteScope, load_staff_site_scope
 from tests.factories import DEFAULT_TEST_PASSWORD
 from tests.test_compliant_routes import flask_app  # noqa: F401
-from tests.test_custom_roles import _login, org  # noqa: F401
+from tests.test_custom_roles import _login, org, seen  # noqa: F401
 
 
 def _sites(db, org_id):
@@ -149,7 +149,7 @@ def test_configurable_selected_role_cannot_be_assigned_or_invited(org, db):
         assert response.status_code == 400 and "cannot be assigned" in response.get_json()["error"]
     person, _ = _person(admin, "member")
     assert admin.patch("/org/users/" + person["id"], json={"role": role["value"]}).status_code == 400
-    response = admin.patch("/org/roles/" + role["id"], json={"site_ids": [str(b.id)]})
+    response = admin.patch("/org/roles/" + role["id"], json={"site_ids": [str(b.id)], "seen": seen(role)})
     assert response.status_code == 200
     saved = next(r for r in response.get_json()["custom_roles"] if r["id"] == role["id"])
     assert saved["site_ids"] == [str(b.id)]
@@ -161,7 +161,8 @@ def test_occupied_role_cannot_switch_to_selected_and_rolls_back(org, db):
     role = _role(admin)
     _person(admin, role["value"])
     response = admin.patch(
-        "/org/roles/" + role["id"], json={"name": "Changed", "site_access_mode": "selected", "site_ids": [str(a.id)]}
+        "/org/roles/" + role["id"],
+        json={"name": "Changed", "site_access_mode": "selected", "site_ids": [str(a.id)], "seen": seen(role)},
     )
     assert response.status_code == 400
     db.expire_all()
@@ -297,8 +298,13 @@ def test_archived_existing_grant_survives_role_edit_but_new_inactive_grant_is_re
     b.is_active = False
     db.commit()
     assert admin.patch("/org/roles/" + role["id"], json={"name": "Archived history reader"}).status_code == 200
-    assert admin.patch("/org/roles/" + role["id"], json={"site_ids": [str(a.id), str(b.id)]}).status_code == 400
-    response = admin.patch("/org/roles/" + role["id"], json={"site_access_mode": "all"})
+    assert (
+        admin.patch(
+            "/org/roles/" + role["id"], json={"site_ids": [str(a.id), str(b.id)], "seen": seen(role)}
+        ).status_code
+        == 400
+    )
+    response = admin.patch("/org/roles/" + role["id"], json={"site_access_mode": "all", "seen": seen(role)})
     assert response.status_code == 200
     saved = next(r for r in response.get_json()["custom_roles"] if r["id"] == role["id"])
     assert saved["site_ids"] == [] and saved["assignable"]
