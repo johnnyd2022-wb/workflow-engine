@@ -134,7 +134,7 @@ def test_ac33_a_new_org_has_the_switch_off_and_saving_is_read_back_the_same(worl
     assert (first["enabled"], first["allowed_roles"]) == (False, [])
 
     keys = ["builtin:member", "builtin:sales"]
-    saved = admin.put("/api/core/mcp/settings", json={"enabled": True, "allowed_roles": keys})
+    saved = admin.put("/api/core/mcp/settings", json=world.seen(enabled=True, allowed_roles=keys))
     assert saved.status_code == 200
     again = admin.get("/api/core/mcp/settings").get_json()
     assert again["enabled"] is True

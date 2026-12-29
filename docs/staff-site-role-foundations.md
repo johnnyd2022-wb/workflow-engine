@@ -168,7 +168,7 @@ work at every site.
 - The day of the move and today must both allow it, so a date from before a licence began isn't a way round.
 - `move_lot` allows a crossing in one step when the multiple-sites plan has lapsed; for these staff it is still refused.
 - The person's sites are read again under the organisation's SHARE lock (`own_lot`). Someone who worked at every site
-  when the request began, and no longer does, is refused (`every_site_still`).
+  when the request began, and no longer does, is refused (`app/core/security/staff_site_recheck.py`).
 
 ## Next activation audit
 

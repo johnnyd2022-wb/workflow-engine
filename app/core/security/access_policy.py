@@ -386,6 +386,7 @@ POLICY: list[tuple[str, frozenset[str] | None, object]] = [
     ("core.add_step", None, "production.design"),
     ("core.update_step", None, "production.design"),
     ("core.delete_step", None, "production.design"),
+    ("core.delete_steps", None, "production.design"),
     ("core.reorder_steps", None, "production.design"),
     ("core.flows_create*", None, "production.design"),
     ("core.process_docs_upload", None, "production.design"),
@@ -621,32 +622,37 @@ def allows(user, endpoint: str, method: str) -> bool:
     return has_permission(user, *required)
 
 
-def still_permitted(db, scope) -> bool:
-    """Whether the person's role, read again now, still allows this request.
+def permissions_now(db, scope) -> frozenset[str] | None:
+    """What the person's role allows, read again now; ``None`` when they can't sign in any more.
 
-    For a write, once the lock that role changes wait for is held: an admin can take a permission away after the
-    request was let in. Reads columns, so nothing already loaded in the session answers for them. True outside a
-    request, where no endpoint is being asked for.
+    For a write, once a lock that role changes wait for is held: an admin can take a permission away after the
+    request was let in. Reads columns, so nothing already loaded in the session answers for them.
     """
-    if not has_request_context():
-        return True
-    requirement = requirement_for(request.endpoint, request.method)
     row = db.execute(
-        select(User.role, User.custom_role_id, User.is_active, OrgRole.id, OrgRole.permissions)
+        select(User.role, User.custom_role_id, User.is_active, OrgRole.permissions)
         .select_from(User)
         .outerjoin(OrgRole, and_(OrgRole.id == User.custom_role_id, OrgRole.org_id == User.org_id))
         .where(User.id == scope.user_id, User.org_id == scope.org_id)
     ).one_or_none()
-    if row is None or not row.is_active or requirement in (DENY, PORTAL_SIGNED_IN):
+    if row is None or not row.is_active:
+        return None
+    if row.custom_role_id is None:
+        held = ROLE_PERMISSIONS.get(row.role, frozenset())
+    else:  # a custom role that can't be loaded gives nothing
+        held = frozenset(row.permissions or ()) & GRANTABLE
+    return held & SELECTED_PERMISSIONS if scope.mode == "selected" else held
+
+
+def still_permitted(db, scope) -> bool:
+    """Whether ``permissions_now`` still allows this request. True outside one, where no endpoint is asked for."""
+    if not has_request_context():
+        return True
+    requirement = requirement_for(request.endpoint, request.method)
+    held = permissions_now(db, scope)
+    if held is None or requirement in (DENY, PORTAL_SIGNED_IN):
         return False
     if requirement in (PUBLIC, SIGNED_IN):
         return True
-    if row.custom_role_id is None:
-        held = ROLE_PERMISSIONS.get(row.role, frozenset())
-    else:  # a custom role that can't be loaded has no id here, and so no permissions
-        held = frozenset(row.permissions or ()) & GRANTABLE
-    if scope.mode == "selected":
-        held &= SELECTED_PERMISSIONS
     return not held.isdisjoint(requirement if isinstance(requirement, tuple) else (requirement,))
 
 

@@ -261,6 +261,27 @@ class SaleOverlapService:
         if tied:
             self.stage_credits(org_id)  # a credit held only because its sale was counts again too
 
+    def stock_stays(self, org_id: UUID, invoice: XeroInvoice) -> bool:
+        """Whether a held sale's stock can't be put back after all, because goods were returned against it after it was
+        held. Call with its sale lines locked. It counts again, and the pair says so, as in ``release_tied``; one a
+        person decided is a duplicate stays held, and its stock stays as it is."""
+        if invoice.overlap is None or not self._tied(org_id, [invoice]):
+            return False
+        decided = (
+            self.db.query(SaleOverlap.id)
+            .filter(
+                SaleOverlap.org_id == org_id,
+                SaleOverlap.xero_invoice_id == invoice.id,
+                SaleOverlap.status == DUPLICATE,
+            )
+            .first()
+        )
+        if decided is None:
+            invoice.overlap = None
+            self.db.flush()
+            self.stage_credits(org_id)
+        return True
+
     def _counting_from(self, org_id: UUID) -> dict:
         """The Xero organisations this business moved to, and the date each one's sales count from."""
         return dict(
@@ -320,9 +341,13 @@ class SaleOverlapService:
             note.overlap = None
         self.db.flush()
 
-    def settle(self, org_id: UUID) -> None:
-        """``stage``, then move the stock of whatever was held or released, in the caller's transaction."""
-        self._reconcile(org_id, self.stage(org_id))
+    def settle(self, org_id: UUID, *, sale: XeroInvoice | None = None, chosen=None, wait: bool = True) -> dict:
+        """``stage``, then move the stock of whatever was held or released, in the caller's transaction. ``sale`` is
+        a biz-e invoice to match after them, with ``chosen`` sites; returns how that went.
+
+        A caller that has already moved stock passes ``wait=False``: waiting for a batch then could deadlock, so if
+        somebody else has one, the stock is left for the next sync, and ``left_for_sync`` says for how many sales."""
+        return self._reconcile(org_id, self.stage(org_id), sale=sale, chosen=chosen, wait=wait)
 
     def settle_credits(self, org_id: UUID) -> None:
         """After a biz-e credit note is approved or voided. A sync that is running does it instead."""
@@ -331,18 +356,31 @@ class SaleOverlapService:
         self.db.flush()
         if take_org_transaction_lock(self.db, org_id, 1):
             self.stage_credits(org_id)
+            self.write_events(org_id)
 
-    def _reconcile(self, org_id: UUID, invoices: list[XeroInvoice]) -> dict:
+    def _reconcile(
+        self, org_id: UUID, invoices: list[XeroInvoice], *, sale: XeroInvoice | None = None, chosen=None, wait=True
+    ) -> dict:
         from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 
         summary: Counter = Counter()
+        left = 0  # sales whose stock is still to move: somebody else has one of their sale lines or batches
         traceability = SalesTraceabilityService(self.db)
         # Sale lines before batches, as every writer of them does. The caller may hold batches already, so
         # this never waits: a line somebody else has, or that changes meanwhile, is left for the next sync.
         traceability._held = set().union(*(self._lock_lines(org_id, invoice) or () for invoice in invoices))
-        for invoice in sorted(invoices, key=lambda i: (i.overlap is None, i.date, str(i.id))):  # put back first
-            summary.update(traceability._reconcile_invoice(org_id, invoice))
-        return dict(summary)
+        every = [*invoices, *([sale] if sale is not None else [])]
+        if every and traceability.lock_batches(org_id, every, wait=wait):
+            for invoice in sorted(invoices, key=lambda i: (i.overlap is None, i.date, str(i.id))):  # put back first
+                moved = traceability._reconcile_invoice(org_id, invoice)
+                summary.update(moved)
+                left += 1 if moved.get("deferred") else 0
+            if sale is not None:
+                summary = traceability._reconcile_invoice(org_id, sale, chosen=chosen)
+        elif every:
+            left = len(invoices)
+        self.write_events(org_id)
+        return {**summary, **({"left_for_sync": left} if left else {})}
 
     def _issued(self, org_id: UUID, source: str):
         return self.db.query(XeroInvoice).filter(
@@ -433,10 +471,18 @@ class SaleOverlapService:
         if (changed or was != pair.status) and pair.evidence != evidence:
             pair.evidence = evidence
         if was != pair.status:
-            self._emit(
-                org_id, "crm_sale_overlap.reopened" if changed else "crm_sale_overlap.settled_again", pair, {}, None
-            )
+            event_type = "crm_sale_overlap.reopened" if changed else "crm_sale_overlap.settled_again"
+            self._to_write = [*self._to_write, (event_type, pair)]
         return True
+
+    # Events found while staging. Writing one holds a lock that anyone changing stock needs, so they wait until the
+    # caller has locked the batches it will change (SalesTraceabilityService.lock_batches).
+    _to_write: list[tuple[str, SaleOverlap]] = []
+
+    def write_events(self, org_id: UUID) -> None:
+        for event_type, pair in self._to_write:
+            self._emit(org_id, event_type, pair, {}, None)
+        self._to_write = []
 
     def _clear(self, org_id: UUID, model, document_id: UUID) -> None:
         self.db.query(model).filter(model.org_id == org_id, model.id == document_id).update(
@@ -673,11 +719,12 @@ class SaleOverlapService:
             document.overlap = overlap
             self.db.flush()
             if pair.xero_invoice_id:
-                if moved:
-                    matching = self._reconcile(org_id, [document])
-                self.settle(org_id)  # either answer can leave another invoice to look at
+                # Either answer can leave another invoice to look at.
+                look_at = [*([document] if moved else []), *self.stage(org_id)]
+                matching = self._reconcile(org_id, list({x.id: x for x in look_at}.values()))
             else:
                 self.stage_credits(org_id)
+                self.write_events(org_id)
         self._emit(org_id, "crm_sale_overlap.decided", pair, {"before": before, "matching": matching}, actor_id)
 
     def _xero_document(self, org_id: UUID, pair: SaleOverlap):
@@ -758,9 +805,20 @@ class SaleOverlapService:
             "amounts": [{"currency": code, "total": float(_money(total))} for code, total in sorted(amounts.items())],
             "counted_twice": sum(count for _c, overlap, count, _t in rows if overlap is None),
             "credit_notes": int(credits or 0),
+            "stock_to_put_back": self._stock_to_put_back(org_id, contact_id),
             "changed": self._changed(org_id, contact_id),
             "earlier": self._held_earlier(org_id, contact_id),
         }
+
+    def _stock_to_put_back(self, org_id: UUID, contact_id: UUID | None) -> int:
+        """Held sales that still have the stock they took: a batch was busy when they were held (``settle``)."""
+        held = self.db.query(XeroInvoice).filter(XeroInvoice.org_id == org_id, XeroInvoice.overlap.isnot(None))
+        if contact_id is not None:
+            held = held.filter(XeroInvoice.contact_id == contact_id)
+        took = sa.exists().where(
+            SalesFifoAllocation.org_id == org_id, SalesFifoAllocation.xero_invoice_id == XeroInvoice.xero_invoice_id
+        )
+        return held.filter(took).count()
 
     def _changed(self, org_id: UUID, contact_id: UUID | None) -> list[dict]:
         """Up to three documents whose total changed after somebody said the two were one."""

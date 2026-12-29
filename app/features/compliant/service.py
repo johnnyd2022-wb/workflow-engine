@@ -25,6 +25,7 @@ from app.core.db.models.organisation import Organisation
 from app.core.db.models.process import Process
 from app.core.db.models.step import Step
 from app.core.db.models.user import User
+from app.features.compliant import product_setup_history
 from app.features.compliant.models import AlcoholProductProfile, ComplianceProfile, ComplianceRecord, ComplianceReport
 from app.features.compliant.modules.nz_alcohol.catalogue import (
     NZ_ALCOHOL_FRAMEWORKS,
@@ -384,6 +385,7 @@ class ComplianceService:
     def add_product_profile(self, org_id: UUID, data: dict[str, Any]) -> AlcoholProductProfile:
         profile = AlcoholProductProfile(org_id=org_id, **data)
         self.session.add(profile)
+        product_setup_history.record_change(self.session, profile, before={})
         self.session.commit()
         return profile
 

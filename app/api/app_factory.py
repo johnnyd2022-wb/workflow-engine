@@ -581,8 +581,10 @@ def create_app():
     setup_two_factor_policy(app)
     # After tenant context: reads g.current_user. Every endpoint must be in POLICY.
     from app.core.security.staff_site_policy import setup_staff_site_policy
+    from app.core.security.staff_site_recheck import setup_staff_site_recheck
 
     setup_staff_site_policy(app)
+    setup_staff_site_recheck(app)
     # Design review S1: the token rule enforces the MCP catalogue. Built once, after every
     # blueprint is registered, from the same overlay flags the OpenAPI document publishes.
     from app.api.openapi.document import mcp_operations
