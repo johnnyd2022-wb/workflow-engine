@@ -503,6 +503,9 @@
           <span>Product (optional)</span>
           <select id="ss-item-product" x-model="itemDraft.product_key">
             <option value="">No product: revenue only, no stock</option>
+            <template x-for="p in keptProduct" :key="p.key">
+              <option :value="p.key" x-text="p.label" :selected="p.key === itemDraft.product_key"></option>
+            </template>
             <template x-if="mappedProducts.length > 0">
               <optgroup label="Your products">
                 <template x-for="p in mappedProducts" :key="p.key">

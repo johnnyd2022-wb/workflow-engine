@@ -11,9 +11,12 @@ from decimal import Decimal
 import pytest
 from playwright.sync_api import expect
 
+from app.core.db.repositories.inventory_repo import InventoryRepository
+from app.features.crm.models.product_mapping import ProductMapping
 from app.features.crm.services.sales_traceability_service import SalesTraceabilityService
 from tests import test_sales_mapping_rules as rules
 from tests.e2e import test_crm_contact_sync_ui as contact_sync_ui
+from tests.product_outputs import link_product
 from tests.test_compliant_routes import flask_app  # noqa: F401 -- fixture re-export
 
 pytestmark = pytest.mark.e2e
@@ -107,6 +110,58 @@ def test_an_edit_from_an_old_page_keeps_what_somebody_else_saved(sales_page, sto
     save.click()
     expect(dialog).to_be_hidden()
     assert now()["unit_price"] == "48.00"
+
+
+@pytest.mark.parametrize("theirs", ["the same product", "it, then another", "another, and it by the case"])
+def test_the_product_shown_after_a_conflict_is_the_one_sent(sales_page, store, db, theirs):
+    """Codex on !1098: both pick a final product nobody has set up. The form said "No product" and still sent it."""
+    InventoryRepository(db).create_inventory_item(
+        store.org_id, name="Kawakawa Gin", quantity="4", unit="units", inventory_type="final_product"
+    )
+    output_id = link_product(db, store.org_id, "Kawakawa Gin")
+    db.commit()
+    item = rules._item(store)
+    page = sales_page
+    sent = []
+    page.on("request", lambda request: sent.append(request.post_data_json) if request.method == "PATCH" else None)
+    _settings(page)
+    page.get_by_role("button", name="Edit WG700").click()
+    dialog = page.get_by_role("dialog", name="Edit WG700")
+    product, save = dialog.locator("#ss-item-product"), dialog.get_by_role("button", name="Save changes")
+    product.select_option(label="Kawakawa Gin")
+
+    kawakawa, gin = {"source_output_id": str(output_id)}, {"product_mapping_id": str(store.mapping.id)}
+    if theirs == "another, and it by the case":
+        db.add(
+            ProductMapping(
+                org_id=store.org_id,
+                biz_e_source_output_id=output_id,
+                biz_e_product_name="Kawakawa Gin",
+                xero_description_pattern="KG case",
+                match_type="exact",
+                units_per_line=6,
+            )
+        )
+        db.commit()
+    picks = {"the same product": [kawakawa], "it, then another": [kawakawa, gin]}.get(theirs, [gin])
+    for pick in picks:
+        assert store.client.patch(f"/api/crm/invoice-items/{item['id']}", json={"product": pick}).status_code == 200
+    dialog.get_by_label("Description").fill("Kawakawa Gin 700ml")
+    save.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("Nothing was saved.")
+    expect(save).to_be_enabled()  # theirs has loaded
+
+    shown = product.evaluate("select => ({ value: select.value, label: select.selectedOptions[0].label })")
+    assert shown["label"].startswith("Kawakawa Gin"), shown
+    save.click()
+    expect(dialog).to_be_hidden()
+    (kind, _, shown_id), body = shown["value"].partition(":"), sent[-1]
+    if theirs == "the same product":
+        assert "product" not in body, "it is saved already"
+    else:
+        assert body["product"] == {"m": {"product_mapping_id": shown_id}, "o": {"source_output_id": shown_id}}[kind]
+    (saved,) = store.client.get("/api/crm/invoice-items").get_json()["items"]
+    assert saved["product_name"].startswith("Kawakawa Gin") and saved["description"] == "Kawakawa Gin 700ml"
 
 
 def test_a_product_on_an_item_is_turned_off_not_deleted_and_back_on(sales_page, store):

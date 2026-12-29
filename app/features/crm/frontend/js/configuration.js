@@ -906,6 +906,19 @@ function crmConfiguration() {
         .sort((a, b) => a.label.localeCompare(b.label));
     },
 
+    // The product in the item form when neither list above has it: turned off since, or set up only by the case. It
+    // stays in the picker, so that what is shown is always what the item has and what a save sends.
+    get keptProduct() {
+      const key = this.itemDraft.product_key;
+      if (!key || [...this.mappedProducts, ...this.unmappedProducts].some((p) => p.key === key)) return [];
+      const id = key.slice(2);
+      if (key.startsWith('o:')) {
+        return [{ key, label: this.finalProducts.find((p) => p.source_output_id === id)?.name || 'A final product' }];
+      }
+      const name = this.mappings.find((m) => m.id === id)?.biz_e_product_name || this.itemDraft.product_name || 'A product';
+      return [{ key, label: this.loading ? name : `${name} (turned off)` }];
+    },
+
     get itemDraftComplete() {
       const d = this.itemDraft;
       return String(d.code).trim() !== '' && String(d.description).trim() !== '' && String(d.unit_price).trim() !== '' && Number(d.unit_price) >= 0;
@@ -930,6 +943,7 @@ function crmConfiguration() {
           unit_price: item.unit_price,
           gst: item.gst,
           product_key: item.product_mapping_id ? `m:${item.product_mapping_id}` : '',
+          product_name: item.product_name || '',
           invoice_count: item.invoice_count || 0,
         }
         : emptyItemDraft();
@@ -965,11 +979,15 @@ function crmConfiguration() {
       await this.loadItems();
       const now = this.items.find((item) => item.id === this.itemDraft.id);
       if (this.itemsFailed || !now) return '';
-      if (now.product_mapping_id && !this.mappings.some((m) => m.id === now.product_mapping_id)) await this.reloadMappings();
+      await this.reloadMappings();
       const typed = this.itemDraft; // read now: the form could still be typed in while the item loaded
-      const ours = this.itemChanges(before, this.itemValues());
+      const touched = this.itemChanges(before, this.itemValues());
+      typed.product_key = this.setUpSince(typed.product_key);
+      const mine = this.itemValues();
       this.fillItemDialog(now);
       const theirs = this.itemChanges(before, this.itemShown);
+      const differs = this.itemChanges(this.itemShown, mine);
+      const ours = touched.filter((field) => differs.includes(field)); // both may have chosen the same
       for (const field of ours) this.itemDraft[field] = typed[field];
       const names = { code: 'code', description: 'description', unit_price: 'price', gst: 'GST', product_key: 'product' };
       const say = (fields) => fields.map((field) => names[field]).join(', ').replace(/, ([^,]*)$/, ' and $1');
@@ -979,6 +997,14 @@ function crmConfiguration() {
       if (now.archived) words.push('It is archived now, so new invoices can’t use it.');
       words.push(both.length ? `Save again to use your ${say(both)}, or cancel to keep theirs.` : 'What you typed is still here. Check the item, then save again.');
       return words.join(' ');
+    },
+
+    // A final product picked before it had a mapping, and somebody else has since made one: the product it is now, as the
+    // server would use (invoice_items._mapping_for_output).
+    setUpSince(key) {
+      if (!key.startsWith('o:')) return key;
+      const made = this.mappings.find((m) => m.is_active !== false && m.biz_e_source_output_id === key.slice(2) && Number(m.units_per_line || 1) === 1);
+      return made ? `m:${made.id}` : key;
     },
 
     async reloadMappings() {

@@ -152,6 +152,22 @@ test('a price changed by both is said, and so is an item archived meanwhile', as
   assert.deepEqual(sent[1], { unit_price: '72.00', seen: { updated_at: 't2' } });
 });
 
+test('the product in the form is always one the picker shows', async () => {
+  const { page } = makePage();
+  page.loading = false;
+  const shown = () => [...page.keptProduct, ...page.mappedProducts, ...page.unmappedProducts].filter((p) => p.key === page.itemDraft.product_key).map((p) => p.label);
+  page.mappings = [{ id: 'm1', biz_e_product_name: 'Gin', is_active: false }, { id: 'm6', biz_e_product_name: 'Rum', biz_e_source_output_id: 'out-9', units_per_line: 6 }];
+  page.finalProducts = [{ source_output_id: 'out-9', name: 'Rum' }];
+  page.openItemDialog({ ...GIN, product_mapping_id: 'm1' });
+  assert.deepEqual(shown(), ['Gin (turned off)']);
+  page.itemDraft.product_key = 'o:out-9'; // picked before somebody set it up by the case
+  assert.deepEqual([shown(), page.setUpSince('o:out-9')], [['Rum'], 'o:out-9']);
+  page.mappings.push({ id: 'm9', biz_e_product_name: 'Rum', biz_e_source_output_id: 'out-9', units_per_line: 1 });
+  assert.equal(page.setUpSince('o:out-9'), 'm:m9');
+  page.itemDraft.product_key = '';
+  assert.deepEqual(page.keptProduct.length, 0);
+});
+
 test('an incomplete item cannot be saved', async () => {
   const { page, calls } = makePage();
   page.openItemDialog();
