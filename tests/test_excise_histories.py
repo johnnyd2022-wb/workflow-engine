@@ -255,7 +255,8 @@ class History:
                     found.append((start, licence))
         return found
 
-    def lodge(self, today=TODAY, first=False):
+    def lodge(self, today=None, first=False):
+        today = today or TODAY
         if self.several:
             self.register()
         entries = self.open_entries(today)
@@ -429,7 +430,7 @@ class OldHistory(History):
         self.db.commit()
         self.tell("swap the numbers of", one.invoice_number, "and", two.invoice_number)
 
-    def lodge(self, today=TODAY, first=False):
+    def lodge(self, today=None, first=False):
         lodged = super().lodge(today, first)
         for entry in DutyPaid(self.db, self.org_id).entries:
             if entry.id not in self.said:
