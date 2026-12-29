@@ -267,3 +267,24 @@ def test_an_edit_from_an_old_page_keeps_what_somebody_else_saved(page, shop, siz
     page.on("dialog", lambda dialog: dialog.accept())
     sheet.get_by_role("button", name="Cancel", exact=True).click()
     expect(sheet.locator("[data-credit-totals]")).to_contain_text("$11.50")  # theirs, without opening it again
+
+
+def test_a_quantity_that_no_longer_fits_can_be_taken_out(page, shop):
+    """Every bottle was credited by another note since: the draft's own quantity must not be stuck in the form."""
+    invoice = _sold(shop, quantity=3)
+    draft = _credit(shop, invoice, [_credit_line(shop, quantity=2)])
+    _approve(shop, _credit(shop, invoice, [_credit_line(shop, quantity=3, unit_amount="1")]))
+    sheet = _open(page)
+    page.locator("[data-invoice-credits]").get_by_role("button", name=re.compile("Draft credit note")).click()
+    sheet.get_by_role("button", name="Edit", exact=True).click()
+    quantity = sheet.get_by_label(re.compile("^How many to credit"))
+    expect(quantity).to_have_value(re.compile(r"^2(\.0+)?$"))
+    expect(quantity).to_be_enabled()
+    quantity.fill("")
+    sheet.get_by_role("button", name=re.compile("Add another amount")).click()
+    sheet.locator('[data-field="desc"]').fill("Late")
+    sheet.locator('[data-field="price"]').fill("5")
+    sheet.locator("[data-credit-save]").click()
+    expect(sheet.locator("[data-credit-totals]")).to_contain_text("$5.75")
+    saved = shop.client.get(f"/api/crm/credit-notes/{draft['id']}").get_json()["credit_note"]
+    assert [line["description"] for line in saved["line_items"]] == ["Late"]

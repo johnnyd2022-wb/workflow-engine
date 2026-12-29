@@ -403,6 +403,24 @@ def test_an_edit_from_an_old_page_is_refused_and_changes_nothing(shop):
     assert again.status_code == 200 and again.get_json()["credit_note"]["total"] == 34.5, "the lines are left alone"
 
 
+def test_saving_only_the_reference_still_checks_what_can_be_credited(db, shop):
+    """Codex on !1097: the page sends only what changed, and another note was approved since it opened."""
+    invoice = _sold(shop, quantity=3)  # 34.50
+    one, two = (_credit(shop, invoice, lines=[_credit_line(shop, quantity=2)]) for _ in range(2))
+    _approve(shop, one)
+    url = f"/api/crm/credit-notes/{two['id']}"
+    before = shop.client.get(url).get_json()
+    seen = {"updated_at": two["updated_at"], "gst_registered": True}
+    refused = shop.client.patch(url, json={"reference": "Late", "seen": seen})
+    assert refused.status_code == 400 and "11.50 is left" in refused.get_json()["error"], refused.get_json()
+    assert shop.client.get(url).get_json() == before
+    # With room for it, the reference is saved and the lines are the same rows.
+    fewer = shop.client.patch(url, json={"line_items": [_credit_line(shop, quantity=1)], "seen": seen})
+    lines = fewer.get_json()["credit_note"]["line_items"]
+    saved = shop.client.patch(url, json={"reference": "Late"}).get_json()["credit_note"]
+    assert (saved["reference"], saved["line_items"]) == ("Late", lines)
+
+
 def test_an_old_page_is_told_when_the_draft_was_approved_since(shop):
     draft = _credit(shop, _sold(shop, quantity=3))
     _approve(shop, draft)

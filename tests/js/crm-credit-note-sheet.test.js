@@ -25,7 +25,7 @@ const LINES = [
   { product_mapping_id: 'm1', description: 'Gin', quantity: 6, unit_amount: 40, tax_type: 'GST15' },
   { product_mapping_id: 'm1', description: 'Gin, extra', quantity: 4, unit_amount: 38, tax_type: 'GST15' },
   { product_mapping_id: null, description: 'Freight', quantity: 1, unit_amount: 18.5, tax_type: 'NONE' },
-].map(priced);
+].map((line, index) => ({ id: `l${index + 1}`, ...priced(line) }));
 const INVOICE = { id: 'i', invoice_number: 'BZ-0001', status: 'AUTHORISED', date: '2026-12-01', total: 469.3, amount_due: 469.3, line_items: LINES };
 
 function sheet({ invoice = INVOICE, credits = [], credit = null, settings = { gst_registered: true }, api = {} } = {}) {
@@ -191,6 +191,42 @@ test('lines changed by both are said with their total, and what was typed stays,
   assert.deepEqual([s.form.reference, s.form.rows[0].quantity, s.form.rows.at(-1).description, s.credit.total], ['', '3', 'Late', 92]);
   await s.save();
   assert.deepEqual([Object.keys(sent[1]), sent[1].line_items.map((l) => l.quantity)], [['line_items', 'seen'], ['3', '1']]);
+});
+
+// Codex on !1097: two identical lines, the first already all credited.
+const TWINS = { ...SOLD, total: 600, line_items: ['a', 'b'].map((id) => ({ ...LINES[0], id })).concat({ ...LINES[2], id: 'f' }) };
+const freightOnly = { ...SAVED, total: 18.5, line_items: [priced({ product_mapping_id: null, description: 'Freight', quantity: 1, unit_amount: 18.5, gst: false })] };
+
+test('a quantity stays on the line it was typed against, and saving again works', async () => {
+  const now = { ...freightOnly, updated_at: 't2', reference: 'Theirs' };
+  const { s, sent } = editing(now, { credit: freightOnly, invoice: TWINS });
+  const reload = s.reload;
+  s.credits = [credited('AUTHORISED', 6)];
+  s.reload = async function () { const ok = await reload.call(this); this.credits = [credited('AUTHORISED', 6), now]; return ok; };
+  s.write();
+  assert.deepEqual(rows(s).map((r) => r.slice(1)), [[0, ''], [6, ''], [1, '1']]);
+  s.form.rows[1].quantity = '2';
+  await s.save();
+  assert.deepEqual([s.form.reference, rows(s).map((r) => r.slice(1))], ['Theirs', [[0, ''], [6, '2'], [1, '1']]]);
+  await s.save();
+  assert.deepEqual([s.mode, sent.length, sent[1].line_items.map((l) => l.quantity)], ['view', 2, ['2', '1']]);
+});
+
+test('a saved draft opens on the one of two identical lines that has that many left', () => {
+  const draft = { ...SAVED, line_items: [priced({ ...LINES[0], quantity: 2, gst: true })] };
+  const s = sheet({ invoice: TWINS, credits: [credited('AUTHORISED', 6)], credit: draft });
+  s.write();
+  assert.deepEqual(rows(s).map((r) => r.slice(1)), [[0, ''], [6, '2'], [1, '']]);
+  assert.equal(s.problem(), null);
+});
+
+test('a typed quantity whose line has gone from the invoice stays, as an amount that can be removed', async () => {
+  const { s, api } = editing({ ...SAVED, updated_at: 't2' }, { invoice: TWINS });
+  s.form.rows[1].quantity = '2';
+  api.getInvoice = async () => ({ invoice: { ...TWINS, line_items: [TWINS.line_items[0], TWINS.line_items[2]] } });
+  await s.save();
+  assert.deepEqual(s.form.rows.map((r) => [r.line_id, r.quantity]), [['a', '1'], ['f', ''], [undefined, '2']]);
+  assert.deepEqual([s.extraRows[0].counted, s.extraRows[0].product_mapping_id], [true, 'm1']);
 });
 
 test('what is typed while the draft loads again is kept', async () => {

@@ -321,7 +321,9 @@ class BizeCreditNoteService:
 
     # the limits (G7)
 
-    def _check_limits(self, invoice: XeroInvoice, lines: list[_CreditLine], total: Decimal):
+    def _check_limits(
+        self, invoice: XeroInvoice, lines: list[_CreditLine] | list[XeroCreditNoteLine], total: Decimal
+    ) -> None:
         """Credit on an invoice can't pass its total less the approved credits already against it, and a
         product can't be credited for more units than the invoice sold of it (counting earlier credits):
         each credited unit is a return the user may record, and it can only come back once. Only a
@@ -599,7 +601,13 @@ class BizeCreditNoteService:
         if "line_items" in data:
             lines = self._parse_lines(invoice, data.get("line_items"), registered)
             self._write_lines(note, invoice, lines)
-            self._check_limits(invoice, lines, money(Decimal(str(note.total))))
+        else:
+            # Another credit note may have been approved, or the invoice edited, since these were saved.
+            lines = self.lines(org_id, note.id)
+            products = self._invoice_products(invoice)
+            if any(row.product_mapping_id is not None and row.product_mapping_id not in products for row in lines):
+                raise InvoiceError("A credited product isn't on the invoice any more. Change what this credits first.")
+        self._check_limits(invoice, lines, money(Decimal(str(note.total))))
         note.updated_at = utc_now()
         self._emit(
             note,

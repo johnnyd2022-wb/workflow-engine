@@ -48,7 +48,7 @@ function creditRows(invoice, credits) {
     const sold = Number(line.quantity || 0);
     const taken = used[index];
     return {
-      key: crypto.randomUUID(), extra: false, product_mapping_id: line.product_mapping_id || null, description: line.description || '',
+      key: crypto.randomUUID(), line_id: line.id || null, extra: false, product_mapping_id: line.product_mapping_id || null, description: line.description || '',
       sold, left: Number((sold - taken).toFixed(4)), quantity: '', unit_amount: String(line.unit_amount ?? 0), gst: line.tax_type !== 'NONE',
     };
   });
@@ -205,14 +205,35 @@ function crmCreditNoteSheet() {
     rowsFor(lines) {
       const rows = creditRows(this.invoice, this.credits);
       for (const line of lines) {
-        const same = rows.find((row) => !row.extra && row.quantity === '' && row.product_mapping_id === (line.product_mapping_id || null)
-          && row.description === line.description && Number(row.unit_amount) === Number(line.unit_amount) && row.gst === line.gst);
+        // A saved line doesn't say which of two identical invoice lines it came off: take one with that many left.
+        const fits = (row) => row.left >= Number(line.quantity);
+        const [same] = rows.filter((row) => !row.extra && row.quantity === '' && row.product_mapping_id === (line.product_mapping_id || null)
+          && row.description === line.description && Number(row.unit_amount) === Number(line.unit_amount) && row.gst === line.gst)
+          .sort((a, b) => fits(b) - fits(a) || (fits(a) ? a.left - b.left : b.left - a.left));
         if (same) same.quantity = String(line.quantity);
-        else rows.push(extraCreditRow({
-          counted: Boolean(line.product_mapping_id) || Number(line.quantity) !== 1,  // its quantity needs showing
-          product_mapping_id: line.product_mapping_id || null, description: line.description || '',
-          quantity: String(line.quantity), unit_amount: String(line.unit_amount), gst: line.gst,
-        }));
+        else rows.push(this.amountRow(line));
+      }
+      return rows;
+    },
+
+    // What a line credits, as an amount of its own: no invoice line is like it.
+    amountRow(line) {
+      return extraCreditRow({
+        counted: Boolean(line.product_mapping_id) || Number(line.quantity) !== 1,  // its quantity needs showing
+        product_mapping_id: line.product_mapping_id || null, description: line.description || '',
+        quantity: String(line.quantity), unit_amount: String(line.unit_amount), gst: line.gst,
+      });
+    },
+
+    // The invoice as it is now, with what was typed. Each quantity stays on the invoice line it was typed against,
+    // never on one that only looks the same.
+    keepTyped(typed) {
+      const rows = creditRows(this.invoice, this.credits);
+      for (const row of typed) {
+        const now = !row.extra && rows.find((other) => other.line_id && other.line_id === row.line_id);
+        if (now) Object.assign(now, { key: row.key, quantity: row.quantity });
+        else if (row.extra) rows.push(row);
+        else if (Number(row.quantity)) rows.push(this.amountRow(row));  // its line has gone from the invoice
       }
       return rows;
     },
@@ -222,7 +243,7 @@ function crmCreditNoteSheet() {
     async takeOnTheirChanges() {
       const [before, hadGst] = [editing, this.gstRegistered];
       if (!(await this.reload())) return '';
-      const mine = this.payload(); // read now: the form could still be typed in while the draft loaded
+      const [mine, typed] = [this.payload(), this.form.rows]; // read now: it could still be typed in while the draft loaded
       if (!this.isDraft) {
         this.mode = 'view';
         return `This credit note is now ${this.statusWords.toLowerCase()}, so your changes weren’t saved.`;
@@ -233,7 +254,7 @@ function crmCreditNoteSheet() {
       const both = ours.filter((part) => theirs.includes(part));
       if (ours.includes('date')) this.form.date = mine.date;
       if (ours.includes('reference')) this.form.reference = mine.reference || '';
-      if (ours.includes('line_items')) this.form.rows = this.rowsFor(mine.line_items);
+      if (ours.includes('line_items')) this.form.rows = this.keepTyped(typed);
       const gstMoved = hadGst !== this.gstRegistered;
       const what = theirs.length || !gstMoved
         ? `Someone changed ${theirs.length ? `the ${invoicePartWords(theirs, CREDIT_PARTS)}` : 'this credit note'}`
