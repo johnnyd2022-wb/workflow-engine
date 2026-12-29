@@ -50,7 +50,7 @@ from app.core.security.staff_site_roles import (
     role_site_ids,
     validate_site_config,
 )
-from app.core.security.staff_site_scope import SELECTED_PERMISSIONS
+from app.core.security.staff_site_scope import LIMITED_ACCESS
 from app.core.utils.emit_event import emit_event
 from app.core.utils.log_action import log_action
 from app.features.session_revocation.services.session_ids import cut_streams, end_user_sessions
@@ -484,7 +484,7 @@ def _roles_body(db) -> dict:
             for role in UserRole
         ],
         "permissions": permission_catalogue(),
-        "limited_permissions": sorted(SELECTED_PERMISSIONS),
+        "limited_permissions": LIMITED_ACCESS,
         "site_roles_assignable": staff_site_roles.SELECTED_SITE_ROLES_ACTIVE,
         "sites": [
             {"id": str(s.id), "name": s.name, "is_active": s.is_active}

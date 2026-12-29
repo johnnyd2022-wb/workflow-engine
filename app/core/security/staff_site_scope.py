@@ -17,6 +17,14 @@ from app.core.db.models.user import User, UserRole
 # What a role limited to some sites can do so far, whatever else the role grants. Each permission joins this set
 # only with the routes that use it, once they answer for the person's own sites alone.
 SELECTED_PERMISSIONS = frozenset({"inventory.view", "inventory.adjust", "production.view", "production.record"})
+# What each one opens for them, which is less than it opens for everyone else (staff_site_endpoint_registry.py): no
+# suppliers, traceability, production tasks or batch lists. Change the words when a route joins.
+LIMITED_ACCESS = {
+    "inventory.view": "See stock, transfers and stocktakes at their sites",
+    "inventory.adjust": "Add, adjust and move stock, send and receive transfers, and count stock at their sites",
+    "production.record": "Start batches and record steps, with evidence, at their sites",
+    "production.view": None,  # opens no page of its own: it shows a batch's steps and files to whoever records it
+}
 STOCK_PAGE = "/core/inventory/view"  # where every other page sends them
 RECORD_PAGE = "/core/record"  # when the role records production but can't see stock
 ACCOUNT_PAGE = "/core/settings"  # their own password, two-factor and passkeys, whatever the role grants

@@ -582,15 +582,15 @@
       var effect = $(roleDialog, '[data-site-effect]');
       if (!effect) return;
       var access = accessBoxes();
-      var works = rolesState.permissions.filter(function (p) {
-        return access.permissions.indexOf(p.key) !== -1 && (rolesState.limited_permissions || []).indexOf(p.key) !== -1;
-      });
-      effect.hidden = access.site_access_mode !== 'selected' || !rolesState.limited_permissions;
+      var limited = rolesState.limited_permissions;
+      effect.hidden = access.site_access_mode !== 'selected' || !limited;
       if (effect.hidden) { effect.textContent = ''; return; }
+      var works = access.permissions.map(function (key) { return limited[key]; }).filter(Boolean);
+      var kept = access.permissions.some(function (key) { return !(key in limited); });
       effect.textContent = !works.length
         ? 'Nothing ticked above works for a role limited to some sites. Its people could only open their own account.'
-        : 'Limited to some sites, this role can only: ' + works.map(function (p) { return p.description; }).join('; ') + '.'
-          + (works.length < access.permissions.length ? ' The other ticks are kept but don’t apply until it covers all sites.' : '');
+        : 'Limited to some sites, this role can only: ' + works.join('; ') + '.'
+          + (kept ? ' The other ticks are kept but don’t apply until it covers all sites.' : '');
     }
     roleForm.addEventListener('change', sayWhatWorks);
 

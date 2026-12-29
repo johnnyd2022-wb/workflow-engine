@@ -433,3 +433,14 @@ def test_custom_admin_and_base_mismatch_are_denied(org, db):
         db.execute(text("UPDATE org_roles SET base_role=:base WHERE id=:id"), {"base": base, "id": UUID(role["id"])})
         assert load_staff_site_scope(db, o.id, uid).reason == "invalid_custom_role"
     db.rollback()
+
+
+def test_the_words_for_a_limited_role_cover_each_thing_it_can_do():
+    """Codex on !1099: an admin was told a limited role manages suppliers, which it can't open."""
+    from app.core.security.staff_site_endpoint_registry import ENDPOINT_COVERAGE
+    from app.core.security.staff_site_scope import LIMITED_ACCESS, SELECTED_PERMISSIONS
+
+    assert set(LIMITED_ACCESS) == SELECTED_PERMISSIONS
+    said = " ".join(filter(None, LIMITED_ACCESS.values())).lower()
+    for word, page in {"supplier": "core.suppliers_page", "trac": "core.sourcemap", "task": "core.tasks_page"}.items():
+        assert ENDPOINT_COVERAGE[(page, "GET")] == "blocked" and word not in said
