@@ -1,5 +1,6 @@
-"""Admin configuration of site grants. No selected-site staff activation yet."""
+"""Admin configuration of site grants. Giving someone a selected-sites role is open on the test site only."""
 
+import os
 from uuid import UUID
 
 from sqlalchemy import select
@@ -9,9 +10,16 @@ from app.core.db.models.organisation import Organisation
 from app.core.db.models.site import Site
 from app.core.db.models.user import User
 from app.core.security.people import PeopleError
+from app.utils.config_loader import config
 
-# Code release gate, never an organisation setting. Route/stock guards must land first.
-SELECTED_SITE_ROLES_ACTIVE = False
+
+def _switched_on() -> bool:
+    """Only the test site's deploy sets this. Production ignores it: opening it there is a change to this line."""
+    return os.getenv("SELECTED_SITE_ROLES") == "on" and not config.is_production
+
+
+# Release gate for the whole deployment, never an organisation setting.
+SELECTED_SITE_ROLES_ACTIVE = _switched_on()
 
 
 def role_assignable(role) -> bool:

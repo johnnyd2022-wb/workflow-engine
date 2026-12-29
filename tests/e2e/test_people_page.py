@@ -524,3 +524,26 @@ def test_a_late_role_save_keeps_the_role_of_an_open_invitation(sales_page, cella
     expect(dialog.locator("[data-people-role-select]")).to_have_value("auditor")
     expect(dialog.locator("[name=access_expires_at]")).to_be_visible()
     expect(dialog.locator("[name=access_expires_at]")).to_have_value(UNTIL)
+
+
+@pytest.mark.parametrize("switched_on", [False, True])
+def test_a_role_limited_to_some_sites_can_be_given_only_where_that_is_switched_on(
+    sales_page,  # noqa: F811
+    cellar,
+    db,  # noqa: F811
+    monkeypatch,
+    switched_on,
+):
+    # The page said "not given to anyone yet" whatever the server allowed.
+    monkeypatch.setattr("app.core.security.staff_site_roles.SELECTED_SITE_ROLES_ACTIVE", switched_on)
+    cellar.site_access_mode = "selected"
+    db.commit()
+    hint = _edit_cellar(sales_page).locator(".pp-sites .pp-hint")
+    expect(hint).to_contain_text("No sites ticked means no access.")
+    if switched_on:
+        expect(hint).not_to_contain_text("not given to anyone")
+    else:
+        expect(hint).to_contain_text("can be prepared now but not given to anyone yet")
+    option = sales_page.locator("select[name='role'] option", has_text="Cellar door")
+    expect(option).to_be_attached()
+    assert option.evaluate("(o) => o.disabled") is not switched_on

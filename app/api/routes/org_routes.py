@@ -18,6 +18,7 @@ from app.core.db.models.site import Site
 from app.core.db.models.user import User, UserRole
 from app.core.db.repositories.organisation_repo import OrganisationRepository
 from app.core.db.repositories.user_repo import EmailConflictError, UserRepository
+from app.core.security import staff_site_roles
 from app.core.security.auth_service import AuthService
 from app.core.security.people import (
     PeopleError,
@@ -469,7 +470,7 @@ def _roles_body(db) -> dict:
             for role in UserRole
         ],
         "permissions": permission_catalogue(),
-        "site_roles_assignable": False,
+        "site_roles_assignable": staff_site_roles.SELECTED_SITE_ROLES_ACTIVE,
         "sites": [
             {"id": str(s.id), "name": s.name, "is_active": s.is_active}
             for s in db.query(Site).filter(Site.org_id == g.current_org_id).order_by(Site.name).all()

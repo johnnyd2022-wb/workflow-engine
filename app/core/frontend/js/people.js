@@ -541,7 +541,7 @@
       });
       function sync() { choices.hidden = mode.value !== 'selected'; }
       mode.onchange = sync; sync();
-      fs.append(mode, choices, el('p', { className: 'pp-hint', text: 'A selected-sites role can be prepared now but not given to anyone yet. No sites ticked means no access.' }));
+      fs.append(mode, choices, el('p', { className: 'pp-hint', text: (rolesState.site_roles_assignable ? '' : 'A selected-sites role can be prepared now but not given to anyone yet. ') + 'No sites ticked means no access.' }));
       fs.scopeValue = function () { return { site_access_mode: mode.value, site_ids: mode.value === 'selected' ? ticked(choices) : [] }; };
       return fs;
     }

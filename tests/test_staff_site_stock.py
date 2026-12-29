@@ -65,7 +65,7 @@ def _staff(flask_app, admin, *sites, **role):
 
 
 def test_the_release_gate_is_off():
-    """Johnny decides when a person can be limited to some sites. Change this with that decision."""
+    """Off unless the test site's deploy sets it (tests/test_staff_site_switch.py)."""
     from app.core.security.staff_site_roles import SELECTED_SITE_ROLES_ACTIVE
 
     assert SELECTED_SITE_ROLES_ACTIVE is False
