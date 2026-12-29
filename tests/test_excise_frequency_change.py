@@ -131,7 +131,9 @@ def test_a_month_inside_a_longer_lodged_entry_is_not_offered_again(year):
     # Position reads the year in one pass (above) or month by month: neither estimates a lodged month again,
     # even once the entry began over a year ago.
     for today in (JAN_2027, date(2027, 9, 5)):
-        where = excise.position(year["db"], year["org"].id, _profile("monthly"), today=today)
+        # From July: the months before it were never lodged either, and count for as long as they are asked for.
+        profile = _profile("monthly", "2026-07-01")
+        where = excise.position(year["db"], year["org"].id, profile, today=today)
         assert where["year"]["estimated_duty"] == "0.00"
     # January to August 2027 are unlodged; the last four months of 2026 aren't.
     assert where["unlodged_periods"] == 8
