@@ -595,6 +595,7 @@ ENDPOINT_COVERAGE = {
     ("compliant.compliant_food_registrations.add_scope", "POST"): "blocked",
     ("compliant.compliant_food_registrations.get_registrations", "GET"): "blocked",
     ("compliant.compliant_food_registrations.page", "GET"): "blocked",
+    ("compliant.compliant_wine.get_older_consignments", "GET"): "blocked",
     ("compliant.compliant_wine.get_overview", "GET"): "blocked",
     ("compliant.compliant_wine.add_consignment", "POST"): "blocked",
     ("compliant.compliant_wine.add_eligibility", "POST"): "blocked",
