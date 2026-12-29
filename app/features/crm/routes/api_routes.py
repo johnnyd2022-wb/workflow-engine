@@ -847,7 +847,12 @@ def void_invoice(invoice_id: str):
     if invoice_uuid is None:
         return jsonify({"error": "Invoice not found"}), 404
     org_id = UUID(g.org_id)
-    return _bize_invoice_call(lambda svc: _bize_invoice_body(svc.void(org_id, invoice_uuid, _actor())))
+
+    def action(svc):
+        invoice, summary = svc.void(org_id, invoice_uuid, _actor())
+        return {**_bize_invoice_body(invoice), "matching": summary}
+
+    return _bize_invoice_call(action)
 
 
 @api_bp.route("/api/crm/invoices/<invoice_id>/mark-paid", methods=["POST"])
@@ -1987,21 +1992,37 @@ def confirm_matching_sites():
 @requires_permission("inventory.adjust")
 def run_matching():
     """Re-run matching now (e.g. after changing the matching mode)."""
-    from app.features.xero_sync.services.org_lock import take_org_transaction_lock
+    from sqlalchemy.exc import DBAPIError
+
+    from app.core.db import engine
+    from app.features.crm.services.sales_traceability_service import what_was_saved
+    from app.features.xero_sync.services.org_lock import org_lock
 
     # Under the org's sync lock, as a sync's own reconcile and a biz-e authorise are: two matching
-    # runs must never both see a line as unmatched and take its stock twice.
-    if not take_org_transaction_lock(db_session(), UUID(g.org_id), 5000):
-        db_session.rollback()
-        return jsonify({"error": "A sync is running, try again in a moment"}), 409
+    # runs must never both see a line as unmatched and take its stock twice. Held for the whole run,
+    # which saves each invoice as it goes so nobody else's stock change waits for the rest.
+    org_id = UUID(g.org_id)
+    db_session.commit()  # no transaction of ours stays open while this waits
+    answer = None
     try:
-        summary = _traceability().reconcile_org(UUID(g.org_id))
-        db_session.commit()
-    except Exception:
-        db_session.rollback()
-        logger.exception("sales_matching_run_failed", org_id=g.org_id)
-        return jsonify({"error": "Matching failed"}), 500
-    return jsonify({"summary": summary}), 200
+        with org_lock(engine, org_id, wait_ms=5000) as taken:
+            if not taken:
+                return jsonify({"error": "A sync is running, try again in a moment"}), 409
+            matching = _traceability()
+            try:
+                answer = jsonify({"summary": matching.reconcile_org(org_id, commit=True)}), 200
+            except Exception:
+                db_session.rollback()
+                logger.exception("sales_matching_run_failed", org_id=g.org_id)
+                kept = what_was_saved(matching.saved or {})
+                error = f"Matching stopped before it finished. {kept}. Re-run matching to do the rest."
+                answer = jsonify({"error": error}), 500
+    except DBAPIError:
+        if answer is None:
+            raise
+        # What it matched is saved, and the lock went with its connection: only letting go of it failed.
+        logger.exception("sales_matching_lock_release_failed", org_id=g.org_id)
+    return answer
 
 
 # ------------------------------------------------------------------

@@ -652,12 +652,13 @@ operations:
           total: {type: integer}
           held: &sales_held
             type: object
-            required: [count, amounts, counted_twice, credit_notes, changed, earlier]
+            required: [count, amounts, counted_twice, credit_notes, stock_to_put_back, changed, earlier]
             properties:
               count: {type: integer, description: Xero sales left out until somebody decides.}
               amounts: {type: array, items: {type: object, properties: {currency: {type: string}, total: {type: number}}}}
               counted_twice: {type: integer, description: Suspected pairs where both still count.}
               credit_notes: {type: integer, description: Xero credit notes left out until somebody decides.}
+              stock_to_put_back: {type: integer, description: Held Xero sales whose stock the next sync still has to put back.}
               changed:
                 type: array
                 description: Up to three documents whose total changed after they were matched.

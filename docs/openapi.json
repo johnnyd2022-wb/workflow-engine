@@ -27737,6 +27737,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -27744,6 +27748,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -28011,6 +28016,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28018,6 +28027,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -28273,6 +28283,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "stock_to_put_back": {
+                      "description": "Held Xero sales whose stock the next sync still has to put back.",
+                      "type": "integer"
                     }
                   },
                   "required": [
@@ -28280,6 +28294,7 @@
                     "amounts",
                     "counted_twice",
                     "credit_notes",
+                    "stock_to_put_back",
                     "changed",
                     "earlier"
                   ],
@@ -28540,6 +28555,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28547,6 +28566,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -28816,6 +28836,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -28823,6 +28847,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
@@ -29978,6 +30003,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "stock_to_put_back": {
+                          "description": "Held Xero sales whose stock the next sync still has to put back.",
+                          "type": "integer"
                         }
                       },
                       "required": [
@@ -29985,6 +30014,7 @@
                         "amounts",
                         "counted_twice",
                         "credit_notes",
+                        "stock_to_put_back",
                         "changed",
                         "earlier"
                       ],
