@@ -113,7 +113,38 @@
       return false;
     }
   }
+  // Only the static catalogue templates are rendered as HTML. Live results,
+  // browser preferences and field edits enter the DOM as text or properties.
+  function element(tag, ...children) {
+    const node = document.createElement(tag);
+    node.append(...children);
+    return node;
+  }
+  function symbol(key) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    for (const [name, value] of Object.entries({
+      "aria-hidden": "true",
+      width: 20,
+      height: 20,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.75,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    }))
+      svg.setAttribute(name, value);
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", paths[key]);
+    svg.append(path);
+    return svg;
+  }
   function bind(shell, tool, app) {
+    const storage = element("p", "Your browser has blocked saving favourites.");
+    storage.className = "pc-storage";
+    storage.hidden = true;
+    shell.append(storage);
     const $ = (s) => shell.querySelector(s);
     const all = (s) => Array.from(shell.querySelectorAll(s));
     let pins = read("pins"),
@@ -174,14 +205,11 @@
         c.hidden = !(match && q.split(/\s+/).every((w) => text.includes(w)));
         if (!c.hidden) n++;
       }
-      $(".pc-total").innerHTML =
-        (q
-          ? "Search results"
-          : groups[group] ||
-            (group === "star" ? "Favourites" : "All calculators")) +
-        " <small>" +
-        n +
-        "</small>";
+      const heading = q
+        ? "Search results"
+        : groups[group] ||
+          (group === "star" ? "Favourites" : "All calculators");
+      $(".pc-total").replaceChildren(heading, " ", element("small", String(n)));
       $(".pc-recent").hidden = !!q || group !== "all" || !recent.length;
       $(".pc-empty").hidden = n > 0;
       $(".pc-empty").textContent =
@@ -190,12 +218,15 @@
           : "Try a shorter search or choose All tools.";
     }
     if (!tool) {
-      $(".pc-recent").innerHTML =
-        icon("clock") +
-        " Recently used " +
-        recent
-          .map((id) => `<a href="${url(id, app)}">${esc(find(id).title)}</a>`)
-          .join("");
+      $(".pc-recent").replaceChildren(
+        symbol("clock"),
+        " Recently used ",
+        ...recent.map((id) => {
+          const link = element("a", find(id).title);
+          link.href = url(id, app);
+          return link;
+        }),
+      );
       for (const chip of all("[data-group]"))
         chip.onclick = () => {
           group = chip.dataset.group;
@@ -222,7 +253,7 @@
       const status = $("#pc-status"),
         out = $(".pc-output");
       $("textarea").hidden = true;
-      $("[data-copy]").innerHTML = icon("copy") + " Copy result";
+      $("[data-copy]").replaceChildren(symbol("copy"), " Copy result");
       let result,
         note,
         description = [];
@@ -267,18 +298,32 @@
         value: "—",
         unit: "",
       };
-      out.innerHTML =
-        `<div class="pc-wave pc-answer"><span>${esc(first.label)}</span><strong>${esc(first.value)} <small>${esc(first.unit)}</small></strong></div>` +
-        (result
-          ? `<dl>${result
-              .slice(1)
-              .map(
-                (r) =>
-                  `<div><dt>${esc(r.label)}</dt><dd>${esc(r.value)} ${esc(r.unit)}</dd></div>`,
-              )
-              .join("")}</dl>`
-          : "<p>Complete your inputs to see the result.</p>") +
-        (result && note ? `<p class="pc-context">${esc(note)}</p>` : "");
+      const answer = element(
+        "div",
+        element("span", first.label),
+        element("strong", first.value, " ", element("small", first.unit)),
+      );
+      answer.className = "pc-wave pc-answer";
+      out.replaceChildren(answer);
+      if (result) {
+        const list = element("dl");
+        for (const row of result.slice(1)) {
+          list.append(
+            element(
+              "div",
+              element("dt", row.label),
+              element("dd", row.value, " ", row.unit),
+            ),
+          );
+        }
+        out.append(list);
+        if (note) {
+          const context = element("p", note);
+          context.className = "pc-context";
+          out.append(context);
+        }
+      } else
+        out.append(element("p", "Complete your inputs to see the result."));
       for (const b of all(".pc-actions button")) b.disabled = !result;
       summary = result
         ? [
@@ -338,9 +383,21 @@
           const i = m.fields.length,
             f = { ...m.fields[1], label: "Step " + i + " loss", value: 0 };
           m.fields.push(f);
-          fields.insertAdjacentHTML("beforeend", field(f, i));
-          const u = fields.lastElementChild.querySelector("select");
-          if (u) u.dataset.last = u.value;
+          const row = fields.lastElementChild.cloneNode(true);
+          const input = row.querySelector("input");
+          input.id = "pc-n" + i;
+          input.dataset.n = String(i);
+          input.defaultValue = input.value = "0";
+          const label = row.querySelector("label");
+          label.htmlFor = input.id;
+          label.textContent = f.label;
+          const units = row.querySelector("select");
+          if (units) {
+            units.dataset.unit = String(i);
+            units.dataset.last = units.value = f.unit;
+            units.setAttribute("aria-label", f.label + " unit");
+          }
+          fields.append(row);
         } else {
           m.fields.pop();
           fields.lastElementChild.remove();
@@ -379,7 +436,7 @@
       try {
         await navigator.clipboard.writeText(copy);
         if (copy === summary)
-          $("[data-copy]").innerHTML = icon("tick") + " Copied";
+          $("[data-copy]").replaceChildren(symbol("tick"), " Copied");
       } catch {
         const box = $("textarea");
         box.hidden = false;
@@ -397,9 +454,7 @@
   if (root.offlinePreview) {
     const render = () => {
       const selected = find(location.hash.slice(1));
-      shell.innerHTML =
-        page(selected, false) +
-        '<p class="pc-storage" hidden>Your browser has blocked saving favourites.</p>';
+      shell.innerHTML = page(selected, false);
       bind(shell, selected, false);
       root.scrollTo(0, 0);
     };
@@ -414,10 +469,6 @@
       : shell.dataset.producerTools,
   );
   if (app) shell.innerHTML = page(tool, true);
-  shell.insertAdjacentHTML(
-    "beforeend",
-    '<p class="pc-storage" hidden>Your browser has blocked saving favourites.</p>',
-  );
   bind(shell, tool, app);
   if (app) {
     shell.hidden = false;

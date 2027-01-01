@@ -30,8 +30,27 @@ def _submit(page: Page, key: str):
     return form.locator("xpath=following-sibling::*[@data-result]").locator(".ct-result")
 
 
-def test_ac19_dilution_flow_matches_worked_example(admin_page: Page):
+def _open_original_calculators(page: Page) -> None:
+    page.goto("/compliant/tools")
+    page.get_by_text("Use the original calculators", exact=True).click()
+
+
+def test_producer_dilution_and_repeated_loss_inputs(admin_page: Page):
     admin_page.goto("/compliant/tools")
+    admin_page.locator('[data-id="dilution"] a').click()
+    expect(admin_page.locator(".pc-output")).to_contain_text("12.882 L")
+    expect(admin_page.locator(".pc-context")).to_contain_text("contraction")
+    admin_page.locator("#pc-n0").fill("")
+    expect(admin_page.locator("[data-copy]")).to_be_disabled()
+    admin_page.locator(".pc-trail a").click()
+    admin_page.locator('[data-id="yield-loss"] a').click()
+    admin_page.locator('[data-step="1"]').click()
+    admin_page.locator("#pc-n3").fill("10")
+    expect(admin_page.locator(".pc-answer")).to_contain_text("83.79 L")
+
+
+def test_ac19_dilution_flow_matches_worked_example(admin_page: Page):
+    _open_original_calculators(admin_page)
     expect(admin_page.locator('form[data-calculator="dilution"]')).to_be_visible()
 
     admin_page.locator('form[data-calculator="dilution"] [name="solve_for"]').select_option("final_volume_ml")
@@ -47,7 +66,7 @@ def test_ac19_dilution_flow_matches_worked_example(admin_page: Page):
 
 
 def test_ac19_standard_drinks_flow(admin_page: Page):
-    admin_page.goto("/compliant/tools")
+    _open_original_calculators(admin_page)
     _fill(admin_page, "standard_drinks", "volume_ml", 330)
     _fill(admin_page, "standard_drinks", "abv_pct", 5)
     result = _submit(admin_page, "standard_drinks")
@@ -59,7 +78,7 @@ def test_ac19_standard_drinks_flow(admin_page: Page):
 
 
 def test_ac19_validation_error_renders_in_ui(admin_page: Page):
-    admin_page.goto("/compliant/tools")
+    _open_original_calculators(admin_page)
     admin_page.locator('form[data-calculator="dilution"] [name="solve_for"]').select_option("final_volume_ml")
     _fill(admin_page, "dilution", "starting_abv", 40)
     _fill(admin_page, "dilution", "starting_volume_ml", 1000)
