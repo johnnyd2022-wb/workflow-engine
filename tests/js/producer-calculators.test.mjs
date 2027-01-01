@@ -57,6 +57,7 @@ const examples = [
     [1000 * Math.PI, 2000 * Math.PI, 1000 * Math.PI],
   ],
   ["keg-fill", 0, [101, 50, 1], [2, 100, 1, 0]],
+  ["bottle-yield", 1, [7.14, 700, 6, 2], [9, 1, 3, 0.1428, 0.6972]],
   ["bottle-yield", 0, [10, 750, 6, 0], [13, 2, 1, 0, 0.25]],
   ["yield-loss", 0, [100, 10, 10], [81, 19, 81, 90]],
   ["yield-loss", 1, [100, 10, 10], [80, 20, 80, 90]],
@@ -229,4 +230,39 @@ test("every mode explains its assumptions", () => {
         ),
       ),
     );
+});
+
+test("loss per bottle remains the default and applies only to full units", () => {
+  assert.deepEqual(
+    run("bottle-yield", 0, [7.14, 700, 6, 2]).slice(0, 3),
+    [10, 1, 4],
+  );
+  near(run("bottle-yield", 0, [7.14, 700, 6, 2])[3], 0.14);
+  assert.deepEqual(run("bottle-yield", 0, [0.5, 700, 6, 2]), [0, 0, 0, 0, 0.5]);
+  assert.throws(() => run("bottle-yield", 0, [100, 700, 6, 51]));
+});
+test("batch loss applies before filling and handles exact fills and total loss", () => {
+  assert.deepEqual(
+    run("bottle-yield", 1, [100, 700, 6, 2]),
+    [140, 23, 2, 2, 0],
+  );
+  assert.deepEqual(
+    run("bottle-yield", 1, [100, 700, 6, 100]),
+    [0, 0, 0, 100, 0],
+  );
+  for (const size of [330, 500, 700, 750]) {
+    for (const percent of [0, 2, 10, 50, 90, 99]) {
+      for (const ml of [1, 699, 7140, 99999, 100000, 100001]) {
+        const [n, cases, loose, lost, left] = run("bottle-yield", 1, [
+          ml / 1000,
+          size,
+          6,
+          percent,
+        ]);
+        assert.equal(n, Math.floor((ml * (100 - percent)) / (size * 100)));
+        assert.equal(n, cases * 6 + loose);
+        near((n * size) / 1000 + lost + left, ml / 1000);
+      }
+    }
+  }
 });

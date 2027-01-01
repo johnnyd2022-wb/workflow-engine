@@ -117,3 +117,22 @@ def test_ac19_unsubscribed_org_gets_404_and_no_nav(browser, app_url, fresh_user)
 def test_ac19_old_dilution_url_is_gone(admin_page: Page):
     assert admin_page.request.get("/dilution-calculator").status == 404
     assert admin_page.request.post("/api/dilution-calculator/solve", data={}).status == 404
+
+
+def test_bottle_loss_basis_preserves_inputs(admin_page: Page, enable_profile):
+    enable_profile(admin_page, industry_module="nz_alcohol")
+    page = admin_page
+    page.goto("/core/tools?tool=bottle-yield")
+    basis = page.get_by_label("Apply loss", exact=True)
+    expect(basis).to_have_value("0")
+    page.locator("#pc-n0").fill("7.14")
+    page.locator('[data-unit="0"]').select_option("mL")
+    answer = page.locator(".pc-answer strong")
+    expect(answer).to_have_text("10")
+    basis.select_option(label="Once per batch")
+    expect(answer).to_have_text("9")
+    expect(page.locator(".pc-output")).to_contain_text("Batch loss")
+    expect(page.locator("#pc-n0")).to_have_value("7140")
+    expect(page.locator('[data-unit="0"]')).to_have_value("mL")
+    basis.select_option(label="Per bottle or can")
+    expect(answer).to_have_text("10")

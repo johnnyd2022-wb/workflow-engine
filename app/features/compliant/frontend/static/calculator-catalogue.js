@@ -699,25 +699,41 @@
       },
     ),
   );
+  function bottleMode(batch) {
+    return mode(
+      batch ? "Once per batch" : "Per bottle or can",
+      [
+        vol("Available volume", 100),
+        pack(),
+        count("Units per case", 6),
+        pct("Loss allowance", 2, 0, batch ? 100 : 50),
+      ],
+      (v, size, k, p) => {
+        const available = batch ? v * ((100 - p) / 100) : v;
+        const [n, , fillingLoss, left] = fill(
+          available,
+          size / 1000,
+          batch ? 0 : p,
+        );
+        return [
+          line("Full units", n),
+          line("Full cases", Math.floor(n / k)),
+          line("Loose units", n % k),
+          batch
+            ? line("Batch loss", (v * p) / 100, "L")
+            : line("Filling loss", fillingLoss, "L"),
+          line("Remaining", left, "L"),
+        ];
+      },
+    );
+  }
   add(
     "bottle-yield",
     "Bottle & case yield",
     "pdbw",
     "Plan a bottling or canning run down to the last full case.",
-    "Loss is additional liquid drawn per filled container, as a percentage of pack size. Only full bottles or cans count. Loose units are already included in total units.",
-    simple(
-      [vol("Available volume", 100), pack(), count("Units per case", 6), loss],
-      (v, size, k, p) => {
-        const [n, packed, lost, left] = fill(v, size / 1000, p);
-        return [
-          line("Full units", n),
-          line("Full cases", Math.floor(n / k)),
-          line("Loose units", n % k),
-          line("Filling loss", lost, "L"),
-          line("Remaining", left, "L"),
-        ];
-      },
-    ),
+    "Per bottle or can adds the allowance to each fill. At 2%, a 700 mL bottle uses 714 mL. Once per batch removes the allowance from your starting volume before counting full units. At 2%, 100 L leaves 98 L to package. Loose units are included in the total.",
+    [bottleMode(false), bottleMode(true)],
   );
   function losses(unit) {
     const m = mode(
@@ -895,7 +911,9 @@
       "keg-fill":
         "Only full kegs count. Filling loss uses extra liquid for each keg you fill.",
       "bottle-yield":
-        "Loose units are already in the total. Filling loss uses extra liquid for each bottle or can.",
+        modeIndex === 1
+          ? "We subtract the loss once from your starting volume, then count full bottles or cans."
+          : "Each full bottle or can uses extra liquid equal to the loss percentage of its size.",
       "yield-loss":
         "Each step starts with what was left after the previous step.",
       "unit-cost":

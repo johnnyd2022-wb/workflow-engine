@@ -86,7 +86,7 @@
  <div class="pc-name"><h1>${esc(t.title)}</h1>${star(t)}</div>
  <p class="pc-lead">${esc(t.description)}</p>
  <div class="pc-work"><section class="pc-inputs"><div class="pc-head"><h2>Your numbers</h2><button type="button" data-reset>${icon("reset")} Reset</button></div>
- ${t.modes.length > 1 ? `<div class="pc-field"><label for="pc-mode">${["gravity", "yield-loss", "harvest-yield", "excise"].includes(t.id) ? "Calculate by" : "Solve for"}</label><select id="pc-mode">${t.modes.map((m, i) => `<option value="${i}">${esc(m.label)}</option>`).join("")}</select></div>` : ""}
+ ${t.modes.length > 1 ? `<div class="pc-field"><label for="pc-mode">${t.id === "bottle-yield" ? "Apply loss" : ["gravity", "yield-loss", "harvest-yield", "excise"].includes(t.id) ? "Calculate by" : "Solve for"}</label><select id="pc-mode">${t.modes.map((m, i) => `<option value="${i}">${esc(m.label)}</option>`).join("")}</select></div>` : ""}
  <div class="pc-fields">${t.modes[0].fields.map(field).join("")}</div>
  ${t.id === "excise" ? '<div class="pc-field"><label for="pc-date">Rate date · entered by you</label><input id="pc-date" type="date" required></div>' : ""}
  <div class="pc-steps" hidden><button type="button" data-step="1">+ Add step</button><button type="button" data-step="-1">Remove last</button></div>
@@ -372,7 +372,13 @@
       updateSteps();
       refresh();
     }
-    if (choice) choice.onchange = () => init(true);
+    if (choice)
+      choice.onchange = () => {
+        if (tool.id !== "bottle-yield") return init(true);
+        // Both loss bases share the same fields. Keep units and partial inputs intact.
+        m = tool.modes[Number(choice.value)];
+        refresh();
+      };
     $("[data-reset]").onclick = () => {
       if (date) date.value = "";
       init();
