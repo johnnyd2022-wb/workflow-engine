@@ -50,12 +50,9 @@ density-dependent and is computed via mass balance:
   `x = 100 * w * rho_mix(w) / rho_mix(1)`, root-found by bisection on `w in [0, 1]`.
   `w=0` and `w=1` are exact analytically (`x=0` and `x=100` respectively — no bisection
   needed at the boundaries).
-- Mixture density approximation (engineering approximation, 20°C reference, not full
-  OIML R22/Bettin–Spieweck precision — see Assumption below):
-  `rho_mix(w) = 1.0 - 0.207*w - 0.005*w^2` (g/mL). `rho_mix(1)` (~0.788 g/mL) is used as
-  the self-consistent pure-ethanol reference density and `rho_mix(0)` (1.0 g/mL) as the
-  pure-water reference density — both taken from this same formula, not an external
-  literature constant, so `w=0`/`w=1` map to exactly `ABV=0`/`ABV=100`.
+- Use the [OIML R 22 polynomial](https://www.oiml.org/en/files/pdf_r/r022-e75.pdf#page=13)
+  at 20 °C, dividing the result in kg/m³ by 1000 for g/mL. Use the same polynomial
+  at mass fractions zero and one for water and ethanol.
 - `mass_total_start_g = starting_volume_ml * rho_mix(w(starting_abv))`
 - `mass_total_final_g = final_volume_ml * rho_mix(w(final_abv))`
 - `water_to_add_ml = (mass_total_final_g - mass_total_start_g) / rho_mix(0)`
@@ -155,8 +152,7 @@ for), using the same two `w()` bisections regardless of which field was the unkn
 - Persisting calculations to inventory or execution records (brief explicitly says
   real-time production use, not inventory tracking)
 - Temperature correction / temperature as an input (fixed 20°C reference)
-- Full OIML R22 / Bettin–Spieweck legal-metrology precision tables for `water_to_add_ml`
-  (see Assumption below) — the `(a,b,c,d)` solve itself needs no such table since it's
+- Legal-metrology certification of `water_to_add_ml` — the `(a,b,c,d)` solve itself needs no such table since it's
   exact algebra, independent of any density model
 - Sequential/multi-source blending (more than one starting liquid)
 - Non-water dilutants (flavoring, other spirits, etc.) — water dilution only
@@ -183,19 +179,8 @@ for), using the same two `w()` bisections regardless of which field was the unkn
 - ASSUMPTION: Auth — `@requires_auth` only, no elevated role, since the tool performs no
   writes and reads no tenant data. Rejected: a dedicated "operator" role gate — the brief
   doesn't ask for one and the app has no fine-grained role model to hang it on.
-- ASSUMPTION (**flag for founder review**): `water_to_add_ml`'s mixture density is
-  approximated at a fixed 20°C reference via `rho_mix(w) ≈ 1.0 - 0.207*w - 0.005*w²`
-  (g/mL, `w` = ethanol mass fraction) — a published engineering approximation, not the
-  full 12-coefficient OIML R22 / Bettin–Spieweck polynomial. Rejected: encoding the
-  official OIML coefficients from memory, because a half-remembered 12-constant
-  polynomial risks a *silent* transcription error, worse than a disclosed simpler model
-  with a stated error band. The brief's framing — "real-time production use" — maps to
-  the "standard/practical" tier research for this spec surfaced (vs. an "OIML precise /
-  legal compliance" tier). AC8's disclaimer and this note are the reviewable surface: if
-  label-compliance-grade precision on `water_to_add_ml` matters, validate against a
-  hydrometer or swap in certified OIML table data before trusting it past that bar. Note
-  this uncertainty is scoped **only** to `water_to_add_ml` — the `(a,b,c,d)` solve
-  itself (AC2's `solved_value`, AC3's round-trip) is exact and carries no such caveat.
+- The water estimate assumes an ethanol and water mixture at 20 °C. Sugars and
+  extracts change density. Verify physical batches before relying on the estimate.
 - ASSUMPTION: No temperature correction — fixed 20°C, no temperature input, since the
   brief lists exactly four inputs and doesn't mention temperature. Rejected: adding a
   fifth input field, scope creep beyond the brief.

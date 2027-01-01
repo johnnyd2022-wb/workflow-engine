@@ -6,6 +6,8 @@ same key. Losses apply sequentially to a running volume.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from app.features.compliant.tools.calculators._validate import (
     as_number,
     bounded,
@@ -67,11 +69,16 @@ def solve(payload: dict) -> dict:
         parsed.append((name, key, value))
 
     remaining = start_volume_l
+    litres = Decimal(str(start_volume_l))
     per_step = []
     for name, key, value in parsed:
         # `remaining * (value / 100)` not `remaining * value / 100` — the latter overflows
         # its intermediate product for a very large `remaining` before the divide.
-        remaining = remaining - (remaining * (value / 100.0) if key == "loss_pct" else value)
+        if key == "loss_pct":
+            remaining -= remaining * (value / 100.0)
+        else:
+            litres -= Decimal(str(value))
+            remaining = float(litres)
         if remaining < 0.0:
             raise CalculatorValidationError("cumulative loss exceeds available volume")
         per_step.append({"name": name, "remaining_l": remaining})

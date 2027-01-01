@@ -15,7 +15,7 @@
 {% set labels = {
   'starting_abv': 'Starting ABV', 'starting_volume_ml': 'Starting volume', 'final_abv': 'Target ABV',
   'final_volume_ml': 'Final volume', 'volume_l': 'Volume', 'abv_pct': 'ABV', 'lal': 'Absolute alcohol',
-  'volume_ml': 'Volume', 'standard_drinks': 'Standard drinks', 'abw_pct': 'ABW', 'solution_sg': 'Specific gravity',
+  'volume_ml': 'Volume', 'standard_drinks': 'Standard drinks', 'abw_pct': 'ABW', 'solution_sg': 'Specific gravity (20/20 °C)',
   'sg': 'Specific gravity', 'plato': 'Plato', 'brix': 'Brix', 'baume': 'Baumé', 'og_sg': 'Original gravity',
   'fg_sg': 'Final gravity', 'diameter_m': 'Diameter', 'cyl_height_m': 'Straight-wall height',
   'cone_height_m': 'Cone height', 'fill_height_m': 'Fill height', 'start_volume_l': 'Starting volume',
@@ -26,7 +26,7 @@
 {% set blurbs = {
   'dilution': 'Bring spirit down to strength. Pick what to solve for.',
   'lal': 'The basis of excise duty. Fill any two.',
-  'standard_drinks': 'The standard drinks figure for a label.',
+  'standard_drinks': 'Estimate standard drinks. Check the rounded label figure separately.',
   'abv_abw': 'Alcohol by volume to alcohol by weight, and back.',
   'gravity_convert': 'Convert between SG, Plato, Brix and Baumé. Fill one.',
   'abv_from_og_fg': 'Estimate strength from original and final gravity.',
@@ -40,7 +40,6 @@
   <div class="pc" data-producer-tools data-in-app hx-boost="false" hidden></div>
   <details class="pc-original" data-original-tools open>
     <summary hidden>Use the original calculators</summary>
-    <p class="pc-legacy-note">The original dilution tool uses a simplified density estimate. For ethanol and water at 20 °C, use the new calculator above for the OIML R 22 estimate.</p>
   {# Style 1 (UX-SWEEP): the shared page header. The breadcrumb and back button lead to Compliance. #}
   <header class="workspace-header ct-hero">
     <div>

@@ -8,3 +8,6 @@ ETHANOL_DENSITY_20C_G_PER_ML = 0.78924
 
 # NZ (and Australia NZ Food Standards Code) standard drink = 10 g of pure ethanol.
 NZ_STANDARD_DRINK_GRAMS_ETHANOL = 10.0
+
+# OIV-MA-AS2-01. Relative density 20/20 is sample density divided by this value.
+WATER_DENSITY_20C_G_PER_ML = 0.998203

@@ -9,7 +9,6 @@ outside another unit's input range and that is not an error.
 from __future__ import annotations
 
 from app.features.compliant.tools.calculators._validate import as_number, bounded, finalise, guarded, one_provided_of
-from app.features.compliant.tools.errors import CalculatorValidationError
 
 KEY = "gravity_convert"
 TITLE = "Gravity unit converter"
@@ -28,13 +27,16 @@ _SG_LO, _SG_HI = 1.000, 1.150
 
 
 def _plato_from_sg(sg: float) -> float:
-    return -616.868 + 1111.14 * sg - 630.272 * sg**2 + 135.997 * sg**3
+    return max(0.0, -616.868 + 1111.14 * sg - 630.272 * sg**2 + 135.997 * sg**3)
 
 
 def _sg_from_plato(plato: float) -> float:
     lo, hi = _SG_LO, _SG_HI
-    if not _plato_from_sg(lo) <= plato <= _plato_from_sg(hi):
-        raise CalculatorValidationError("value not representable")
+    # Allow the upper endpoint rounded to three places by the UI.
+    if plato >= _plato_from_sg(hi):
+        return hi
+    if plato == 0:
+        return lo
     for _ in range(_BISECTION_ITERATIONS):
         mid = (lo + hi) / 2.0
         if _plato_from_sg(mid) < plato:
@@ -51,11 +53,11 @@ def solve(payload: dict) -> dict:
     if given == "sg":
         sg = bounded(as_number(payload["sg"], "sg"), "sg", minimum=1.0, maximum=1.15)
     elif given in ("plato", "brix"):
-        value = bounded(as_number(payload[given], given), given, minimum=0, maximum=33)
+        value = bounded(as_number(payload[given], given), given, minimum=0, maximum=34.243)
         sg = _sg_from_plato(value)
     else:  # baume
-        baume_in = bounded(as_number(payload["baume"], "baume"), "baume", minimum=0, maximum=18)
-        sg = 145.0 / (145.0 - baume_in)
+        baume_in = bounded(as_number(payload["baume"], "baume"), "baume", minimum=0, maximum=18.913044)
+        sg = min(_SG_HI, 145.0 / (145.0 - baume_in))
 
     plato = _plato_from_sg(sg)
     return finalise(

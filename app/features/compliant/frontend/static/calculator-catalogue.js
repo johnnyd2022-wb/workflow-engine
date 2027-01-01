@@ -26,6 +26,32 @@
   });
   const money = (label, value) => number(label, "NZ$", value);
   const strength = (v = 40) => pct("Alcohol by volume", v);
+  // Keep decimal amounts as exact fractions through allocation, margins and duty.
+  // Round non-negative amounts once, half up, at the final display precision.
+  function decimal(value) {
+    const [digits, exponent = "0"] = String(value).split("e");
+    const places = (digits.split(".")[1]?.length || 0) - Number(exponent);
+    const coefficient = BigInt(digits.replace(".", ""));
+    return places < 0
+      ? [coefficient * 10n ** BigInt(-places), 1n]
+      : [coefficient, 10n ** BigInt(places)];
+  }
+  const plus = ([a, b], [c, d]) => [a * d + c * b, b * d];
+  const times = ([a, b], [c, d]) => [a * c, b * d];
+  const divide = ([a, b], [c, d]) => [a * d, b * c];
+  const sum = (...values) => values.map(decimal).reduce(plus);
+  function rounded([n, d], digits) {
+    const scale = 10n ** BigInt(digits);
+    const units = (2n * n * scale + d) / (2n * d);
+    assert(
+      units <= BigInt(Number.MAX_SAFE_INTEGER),
+      "Amount is too large to round reliably.",
+    );
+    return Number(units) / Number(scale);
+  }
+  const price = (cost, margin) =>
+    divide(times(cost, decimal(100)), sum(100, -margin));
+  const cash = (label, amount) => line(label, rounded(amount, 2), "NZ$", 2);
   const line = (label, value, unit = "", digits = 3) => ({
     label,
     value,
@@ -168,21 +194,41 @@
   const pack = (name = "Bottle size", v = 700) =>
     number(name, "mL", v, 0.001, 1e7);
   const nzDrinks =
-    "https://resources.alcohol.org.nz/assets/Uploads/Publications/4.0-AL-437-Guide-to-Standard-Drinks_web.pdf";
+    "https://www.legislation.gov.au/F2015L00469/2025-08-13/2025-08-13/text/original/pdf";
   add(
     "standard-drinks",
     "NZ standard drinks",
     "cdbw",
     "Estimate the number of standard drinks in a bottle, can or pour.",
-    "Uses 10 g of ethanol per NZ standard drink and ethanol density of 0.78924 g/mL at 20 °C. Check current label requirements separately.",
+    "One NZ standard drink contains 10 g of ethanol at 20 °C. For a full package over 0.5% ABV, the label example rounds the original calculation to one decimal up to and including 10 drinks, then to whole drinks. Check Standard 2.7.1 for your product.",
     [
       mode(
         "Standard drinks",
         [pack("Serving size", 330), strength(5)],
-        (v, a) => [
-          line("Standard drinks", (v * a * 0.78924) / 1000, "", 2),
-          line("Pure alcohol", (v * a * 0.78924) / 100, "g"),
-        ],
+        (v, a) => {
+          const drinks = divide(
+            times(times(decimal(v), decimal(a)), decimal(0.78924)),
+            decimal(1000),
+          );
+          const precision = drinks[0] <= 10n * drinks[1] ? 1 : 0;
+          return [
+            line("Estimated standard drinks", (v * a * 0.78924) / 1000, "", 3),
+            line("Pure alcohol", (v * a * 0.78924) / 100, "g"),
+            ...(a > 0.5
+              ? [
+                  {
+                    ...line(
+                      "Whole pack label example",
+                      rounded(drinks, precision),
+                      "drinks",
+                      precision,
+                    ),
+                    fixed: true,
+                  },
+                ]
+              : []),
+          ];
+        },
       ),
       mode(
         "Serving size",
@@ -205,21 +251,22 @@
       ]),
     ],
   );
-  const sg = number("Solution gravity", "SG", 1.01, 0.700001, 1.099999);
+  const waterDensity = 0.998203; // g/mL, OIV-MA-AS2-01 at 20 °C
+  const sg = number("Gravity at 20/20 °C", "SG", 1.01, 0.700001, 1.099999);
   add(
     "alcohol-by-weight",
     "ABV & ABW",
     "dbw",
     "Convert alcohol by volume to alcohol by weight or back.",
-    "Uses the biz-e density convention at 20 °C. Enter the measured specific gravity of the finished liquid.",
+    "Enter specific gravity measured at 20 °C relative to water at 20 °C. Density in g/mL is SG multiplied by 0.998203. Ethanol density is 0.78924 g/mL.",
     [
       mode("Alcohol by weight", [strength(5), sg], (a, s) => {
-        const v = (a * 0.78924) / s;
+        const v = (a * 0.78924) / (s * waterDensity);
         assert(v <= 100, "Check your strength and gravity.");
         return [line("Alcohol by weight", v, "% ABW")];
       }),
       mode("Alcohol by volume", [pct("Alcohol by weight", 4), sg], (a, s) => {
-        const v = (a * s) / 0.78924;
+        const v = (a * s * waterDensity) / 0.78924;
         assert(v <= 100, "Check your strength and gravity.");
         return [line("Alcohol by volume", v, "% ABV")];
       }),
@@ -292,7 +339,7 @@
             unit,
             [1.05, 12, 22, 10][i],
             i === 0 ? 1 : 0,
-            [1.15, 33, 33, 18][i],
+            [1.15, 34.243, 34.243, 18.913044][i],
           ),
         ],
         (v) => {
@@ -300,10 +347,10 @@
             i === 0
               ? v
               : i === 3
-                ? 145 / (145 - v)
+                ? Math.min(1.15, 145 / (145 - v))
                 : v === 0
                   ? 1
-                  : inverse(plato, v, 1, 1.15);
+                  : inverse(plato, Math.min(v, plato(1.15)), 1, 1.15);
           return [s, plato(s), plato(s), 145 - 145 / s]
             .map((x, k) =>
               line(
@@ -331,9 +378,14 @@
       ],
       (o, f) => {
         assert(o > f, "Final gravity must be lower than original gravity.");
+        // Guard the near-zero denominator without rejecting all dry finishes below SG 1.
+        assert(
+          1 - f <= o - 1 + Number.EPSILON,
+          "Recheck both gravity readings. The finish is too far below 1.000 for this estimate.",
+        );
         return [
           line("Estimated alcohol", (o - f) * 131.25, "% ABV"),
-          line("Apparent attenuation", (100 * (o - f)) / (o - 1), "%"),
+          line("Attenuation · gravity points", (100 * (o - f)) / (o - 1), "%"),
         ];
       },
     ),
@@ -392,6 +444,11 @@
           0.00574 * f +
           0.00003344 * f ** 2 +
           0.000000086 * f ** 3;
+        // Same final-gravity window as the beer gravity calculator.
+        assert(
+          s >= 0.98 && s <= 1.1,
+          "Outside the supported beer range (0.980–1.100 SG). Check the raw readings with a hydrometer.",
+        );
         return [
           line("Estimated final gravity", s, "SG", 5),
           line("Adjusted original reading", o, "°Bx"),
@@ -594,11 +651,13 @@
         number("Fill height", "m", 1, 0, 200),
       ],
       (d, h, c, f) => {
-        assert(f <= h + c, "Fill height exceeds the tank height.");
+        const full = Math.abs(f - (h + c)) <= 2 * Number.EPSILON * (h + c);
+        assert(full || f <= h + c, "Fill height exceeds the tank height.");
         const area = Math.PI * d * d * 250,
           cap = area * (h + c / 3);
-        const fill =
-          c > 0 && f < c
+        const fill = full
+          ? cap
+          : c > 0 && f < c
             ? (area * f ** 3) / (3 * c ** 2)
             : area * (c / 3 + f - c);
         return [
@@ -613,7 +672,13 @@
   function fill(v, size, p) {
     const draw = size * (1 + p / 100);
     const n = Math.floor(snapCount(v / draw));
-    return [n, n * size, (n * size * p) / 100, Math.max(0, v - n * draw)];
+    const remainder = v - n * draw;
+    return [
+      n,
+      n * size,
+      (n * size * p) / 100,
+      remainder <= 4 * Number.EPSILON * v ? 0 : remainder,
+    ];
   }
   add(
     "keg-fill",
@@ -694,11 +759,11 @@
   );
   const margin = pct("Target gross margin", 40, 0, 99.99);
   function costing(total, n, m) {
-    const unit = total / n;
+    const unit = divide(total, decimal(n));
     return [
-      line("Cost per unit", unit, "NZ$", 2),
-      line("Target selling price", unit / (1 - m / 100), "NZ$", 2),
-      line("Total batch cost", total, "NZ$", 2),
+      cash("Cost per unit", unit),
+      cash("Target selling price", price(unit, m)),
+      cash("Total batch cost", total),
     ];
   }
   add(
@@ -716,7 +781,7 @@
         count("Saleable units", 200),
         margin,
       ],
-      (a, b, c, d, n, m) => costing(a + b + c + d, n, m),
+      (a, b, c, d, n, m) => costing(sum(a, b, c, d), n, m),
     ),
   );
   add(
@@ -736,16 +801,26 @@
         margin,
       ],
       (a, b, c, v, size, p, m) => {
-        const litre = (a + b + c) / v,
-          bottle = (litre * size) / 1000 + p;
+        const litre = divide(sum(a, b, c), decimal(v)),
+          bottle = plus(
+            times(litre, divide(decimal(size), decimal(1000))),
+            decimal(p),
+          );
         return [
-          line("Cost per bottle", bottle, "NZ$", 2),
-          line("Bulk cost per litre", litre, "NZ$", 2),
-          line("Target selling price", bottle / (1 - m / 100), "NZ$", 2),
+          cash("Cost per bottle", bottle),
+          cash("Bulk cost per litre", litre),
+          cash("Target selling price", price(bottle, m)),
         ];
       },
     ),
   );
+  function duty(amount, r) {
+    assert(
+      r > 0,
+      "Enter a positive rate from NZ Customs. This tool covers dutiable products only.",
+    );
+    return cash("Excise duty only", times(amount, decimal(r)));
+  }
   add(
     "excise",
     "NZ excise estimate",
@@ -757,20 +832,80 @@
         "Per LAL",
         [vol("Dutiable volume", 100), strength(), money("NZ$ per LAL", null)],
         (v, a, r) => [
-          line("Estimated duty", ((v * a) / 100) * r, "NZ$", 2),
+          duty(divide(times(decimal(v), decimal(a)), decimal(100)), r),
           line("Absolute alcohol", (v * a) / 100, "LAL"),
         ],
       ),
       mode(
         "Per litre",
         [vol("Dutiable volume", 100), money("NZ$ per litre", null)],
-        (v, r) => [
-          line("Estimated duty", v * r, "NZ$", 2),
-          line("Dutiable volume", v, "L"),
-        ],
+        (v, r) => [duty(decimal(v), r), line("Dutiable volume", v, "L")],
       ),
     ],
-    "https://www.customs.govt.nz/business/excise/excise-declarants/excise-items-and-duty-rates",
+    "https://www.customs.govt.nz/business/excise/excise-duty-estimator",
   );
-  root.ProducerTools = { tools, groups, calculate };
+  // Plain-language limits travel with the numbers in copied and printed results.
+  function resultNote(id, values, modeIndex) {
+    const notes = {
+      dilution:
+        "Includes expected contraction at 20 °C. Alcohol and water take up less space once mixed. Sugar or flavourings can change the result.",
+      "absolute-alcohol":
+        "This is the pure alcohol in your batch. Measure the volume and strength at the same temperature.",
+      "standard-drinks":
+        modeIndex === 1
+          ? "This is a serving estimate. Use the full pack volume for a label."
+          : values[1] > 0.5
+            ? "For a label, use the whole pack volume. The label example is rounded once from your original figures."
+            : "This is an estimate for the volume entered. Check the labelling rules for low-alcohol drinks.",
+      proof: "This uses US proof. A 40% spirit is 80 proof.",
+      "alcohol-by-weight":
+        "Use a gravity reading taken at 20 °C with water as the reference at 20 °C. A density reading in g/mL needs conversion first.",
+      blend:
+        "Assumes the two volumes add up. For plain water and spirit, use Alcohol dilution to include shrinkage.",
+      "barrel-loss":
+        "Each year’s loss comes off what’s left in the barrel. Actual losses depend on storage conditions.",
+      gravity:
+        "Brix here is an estimate based on Plato. Alcohol in a fermented sample changes the reading.",
+      "fermentation-abv":
+        values[1] < 1
+          ? "Double-check the finish below 1.000 SG. Gravity points can give more than 100% attenuation. Verify strength separately."
+          : "Estimated from the drop in gravity points. Check the actual strength before labelling or calculating duty.",
+      hydrometer:
+        "For a closer reading, let the sample reach the temperature printed on your hydrometer.",
+      refractometer:
+        "Use the two raw readings. This estimate uses the Bonham method. Check the finish with a hydrometer.",
+      "yeast-pitch":
+        "Rounds up to whole packs using your supplier’s figures. Assumes full viability.",
+      bitterness:
+        "This is one hop addition. Add the estimates for all additions at the same finished volume.",
+      "beer-colour":
+        "For mixed grains, use the average colour weighted by each grain’s share of the total weight.",
+      carbonation:
+        "This estimates pressure at sea level. Always check the limits of your equipment.",
+      "potential-alcohol":
+        "This estimates the potential before fermentation. Sugar left in the wine can lower the final strength.",
+      "sugar-acid":
+        "Acidity is expressed as tartaric acid. Use this ratio to compare samples from your vineyard.",
+      "harvest-targets":
+        "A minus sign means the sample is below your target. A positive number means it’s above.",
+      "harvest-yield":
+        "Fills one tank at a time up to your chosen limit. The last tank holds the balance.",
+      "tank-volume":
+        "Measure up from the lowest point inside the tank. Enter zero cone height for a flat base.",
+      "keg-fill":
+        "Only full kegs count. Filling loss uses extra liquid for each keg you fill.",
+      "bottle-yield":
+        "Loose units are already in the total. Filling loss uses extra liquid for each bottle or can.",
+      "yield-loss":
+        "Each step starts with what was left after the previous step.",
+      "unit-cost":
+        "Margin is a share of the selling price. We round once to the nearest cent, with half cents rounded up.",
+      "wine-cost":
+        "Bulk cost excludes packaging. The bottle price includes it. Half cents round up after the calculation.",
+      excise:
+        "Excludes the alcohol levy and GST. We don’t check the rate against the date you enter. Confirm both with NZ Customs.",
+    };
+    return notes[id];
+  }
+  root.ProducerTools = { tools, groups, calculate, resultNote };
 })(globalThis);

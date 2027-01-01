@@ -5,7 +5,7 @@
       "title": "Dilution / proofing down",
       "category": "general",
       "sources": [
-        "Dilution calculator spec (.agents/specs/dilution_calculator.md), Calculation model"
+        "OIML R 22, International alcoholometric tables, 20 °C (Table IVa)"
       ],
       "solve": {
         "field": "solve_for",
@@ -120,7 +120,7 @@
       "title": "ABV ↔ ABW",
       "category": "general",
       "sources": [
-        "Standard alcoholometry (mass/volume fraction; OIML R22 density basis)"
+        "OIV-MA-AS2-01 relative density at 20 °C and OIML R 22 Table IVb"
       ],
       "solve": {
         "field": "solve_for",
@@ -184,7 +184,7 @@
           "unit": "°P",
           "required": false,
           "min": 0,
-          "max": 33,
+          "max": 34.243,
           "help": "Provide exactly one unit"
         },
         "brix": {
@@ -192,7 +192,7 @@
           "unit": "°Bx",
           "required": false,
           "min": 0,
-          "max": 33,
+          "max": 34.243,
           "help": "Provide exactly one unit"
         },
         "baume": {
@@ -200,7 +200,7 @@
           "unit": "°Bé",
           "required": false,
           "min": 0,
-          "max": 18,
+          "max": 18.913044,
           "help": "Provide exactly one unit"
         }
       }

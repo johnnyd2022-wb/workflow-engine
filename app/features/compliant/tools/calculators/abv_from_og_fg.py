@@ -25,13 +25,20 @@ def solve(payload: dict) -> dict:
     if og_sg <= fg_sg:
         raise CalculatorValidationError("og_sg must be greater than fg_sg")
 
+    # Guard unstable estimates near an original gravity of 1 without excluding dry finishes.
+    if 1 - fg_sg > og_sg - 1 + 2**-52:
+        raise CalculatorValidationError("Recheck both readings. The finish is too far below 1.000 for this estimate.")
+
+    note = DISCLAIMER + " Apparent attenuation uses the drop in gravity points."
+    if fg_sg < 1:
+        note += " Below 1.000 SG the estimate can exceed 100%. Recheck both readings before relying on it."
     return finalise(
         {
             "abv_pct": (og_sg - fg_sg) * _ABV_FACTOR,
             "apparent_attenuation_pct": (og_sg - fg_sg) / (og_sg - 1.0) * 100.0,
             "og_sg": og_sg,
             "fg_sg": fg_sg,
-            "disclaimer": DISCLAIMER,
+            "disclaimer": note,
             "sources": SOURCES,
         }
     )

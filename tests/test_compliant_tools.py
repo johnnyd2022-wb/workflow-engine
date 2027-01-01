@@ -59,8 +59,8 @@ FIXTURES: dict[str, list[tuple[dict, dict]]] = {
         ({"solve_for": "volume_ml", "standard_drinks": 1, "abv_pct": 40}, {"volume_ml": (31.6761, 1e-3)}),
     ],
     "abv_abw": [
-        ({"abv_pct": 40, "solution_sg": 0.9352}, {"abw_pct": (33.7571, 1e-3)}),
-        ({"solve_for": "abv_pct", "abw_pct": 33.7571, "solution_sg": 0.9352}, {"abv_pct": (40.0, 1e-2)}),
+        ({"abv_pct": 40, "solution_sg": 0.9352}, {"abw_pct": (33.8178, 1e-3)}),
+        ({"solve_for": "abv_pct", "abw_pct": 33.8178, "solution_sg": 0.9352}, {"abv_pct": (40.0, 1e-2)}),
     ],
     "gravity_convert": [
         ({"sg": 1.048}, {"plato": (11.91, 0.05), "baume": (6.6412, 1e-3)}),
@@ -575,3 +575,79 @@ def test_ac17_tools_page_requires_subscription(db, flask_app):
     c.environ_base["HTTP_X_FORWARDED_PROTO"] = "https"
     c.post("/auth/login", json={"email": email, "password": DEFAULT_TEST_PASSWORD})
     assert c.get("/compliant/tools").status_code == 404
+
+
+def test_oiml_water_mass_balance_across_table_iva():
+    # OIML R 22 pp. 52–53, kg/m³ in 5 percentage point increments at 20 °C.
+    densities = [
+        998.20,
+        991.06,
+        984.71,
+        978.97,
+        973.56,
+        968.10,
+        962.21,
+        955.59,
+        948.05,
+        939.54,
+        930.14,
+        919.96,
+        909.11,
+        897.65,
+        885.56,
+        872.79,
+        859.27,
+        844.85,
+        829.18,
+        811.38,
+        789.24,
+    ]
+    for i in range(2, len(densities)):
+        for j in range(1, i):
+            out = CALCULATORS["dilution"](
+                dict(solve_for="final_volume_ml", starting_volume_ml=100000, starting_abv=i * 5, final_abv=j * 5)
+            )
+            water = out["water_to_add_ml"] / 1000
+            final = 100 * i / j
+            error = final * densities[j] - 100 * densities[i] - water * densities[0]
+            assert abs(error) <= 0.005 * (final + 100 + water)
+
+
+def test_relative_density_20_20_and_rounded_gravity_endpoints():
+    sg = 0.94805 / 0.998203
+    solve = CALCULATORS["abv_abw"]
+    abw = solve(dict(abv_pct=40, solution_sg=sg))["abw_pct"]
+    assert abw == pytest.approx(33.30, abs=0.005)  # OIML IVb
+    assert solve(dict(solve_for="abv_pct", abw_pct=abw, solution_sg=sg))["abv_pct"] == pytest.approx(40)
+    convert = CALCULATORS["gravity_convert"]
+    for value in [1, 1.05, 1.15]:
+        readings = convert(dict(sg=value))
+        for key in ("plato", "brix", "baume"):
+            for x in (readings[key], round(readings[key], 3)):
+                assert convert({key: x})["sg"] == pytest.approx(value, abs=0.000005)
+
+
+def test_exact_tank_keg_and_loss_boundaries():
+    tank = dict(diameter_m=1, cyl_height_m=0.7, cone_height_m=0.1, fill_height_m=0.8)
+    full = CALCULATORS["tank_volume"](tank)
+    assert full["filled_l"] == pytest.approx(575.95865, abs=0.00001)
+    assert full["headspace_l"] == 0
+    with pytest.raises(CalculatorValidationError):
+        CALCULATORS["tank_volume"]({**tank, "fill_height_m": 0.800001})
+    for volume, count in [(91.799, 2), (91.8, 3), (91.801, 3)]:
+        keg = CALCULATORS["keg_fill"](dict(available_l=volume, keg_size_l=30, fill_loss_pct=2))
+        assert keg["full_kegs"] == count
+        assert keg["remainder_l"] == pytest.approx(volume - count * 30.6)
+    args = dict(start_volume_l=0.3, steps=[dict(name="a", loss_l=0.1), dict(name="b", loss_l=0.2)])
+    assert CALCULATORS["yield_loss"](args)["final_volume_l"] == 0
+    with pytest.raises(CalculatorValidationError):
+        CALCULATORS["yield_loss"]({**args, "start_volume_l": 0.299999})
+
+
+def test_unstable_attenuation_and_dry_finish():
+    solve = CALCULATORS["abv_from_og_fg"]
+    with pytest.raises(CalculatorValidationError):
+        solve(dict(og_sg=1.001, fg_sg=0.98))
+    dry = solve(dict(og_sg=1.05, fg_sg=0.998))
+    assert dry["apparent_attenuation_pct"] > 100
+    assert "Recheck" in dry["disclaimer"]

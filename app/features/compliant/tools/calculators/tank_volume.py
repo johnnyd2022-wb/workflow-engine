@@ -31,10 +31,14 @@ def solve(payload: dict) -> dict:
     cone_full = (1.0 / 3.0) * math.pi * r**2 * cone_height_m
     capacity_l = (cyl_full + cone_full) * _M3_TO_L
 
-    if fill_height_m > cone_height_m + cyl_height_m:
+    height = cone_height_m + cyl_height_m
+    full = abs(fill_height_m - height) <= 2 * math.ulp(height) and math.isfinite(height)
+    if fill_height_m > height and not full:
         raise CalculatorValidationError("fill_height_m exceeds tank height")
 
-    if fill_height_m == 0.0:
+    if full:
+        filled_l = capacity_l
+    elif fill_height_m == 0.0:
         filled_l = 0.0
     elif cone_height_m == 0.0:
         filled_l = math.pi * r**2 * fill_height_m * _M3_TO_L

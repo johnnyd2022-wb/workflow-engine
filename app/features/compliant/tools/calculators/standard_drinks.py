@@ -21,7 +21,7 @@ SOURCES = [
     "Health New Zealand — standard drink = 10 g ethanol",
 ]
 DISCLAIMER = (
-    "Verify and round label standard-drink statements per the Australia New Zealand "
+    "This is an unrounded estimate. Verify the rounded package declaration under the Australia New Zealand "
     "Food Standards Code (Standard 2.7.1) before printing."
 )
 

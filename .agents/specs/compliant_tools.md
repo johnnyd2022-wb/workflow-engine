@@ -256,12 +256,12 @@ Source: FSANZ Standard 2.7.1; Health NZ standard-drink definition (10 g ethanol)
 - `abw_pct`: number, unit "%", required false, `min: 0`, `max: 100`.
 - `solution_sg`: number, unit "SG", required true, `exclusive_min: 0.7`,
   `exclusive_max: 1.1`.
-`abw_pct = abv_pct * 0.78924 / solution_sg`; inverse `abv_pct = abw_pct * solution_sg /
-0.78924`. Given value and result both in `[0,100]` (else 400). `solution_sg` required
+Use SG at 20/20 °C. Convert to g/mL with `density = solution_sg * 0.998203`.
+`abw_pct = abv_pct * 0.78924 / density` and `abv_pct = abw_pct * density / 0.78924`. Given value and result both in `[0,100]` (else 400). `solution_sg` required
 regardless of direction.
 Output `{solved_field, abv_pct, abw_pct, solution_sg, disclaimer, sources}`.
-Fixtures: `{abv_pct:40, solution_sg:0.9352}` → `abw_pct == 33.7571` (tol 1e-3);
-`{solve_for:"abv_pct", abw_pct:33.7571, solution_sg:0.9352}` → `abv_pct == 40.0`
+Fixtures: `{abv_pct:40, solution_sg:0.9352}` → `abw_pct == 33.8178` (tol 1e-3);
+`{solve_for:"abv_pct", abw_pct:33.8178, solution_sg:0.9352}` → `abv_pct == 40.0`
 (tol 1e-2).
 Reject: missing `solution_sg`; `solution_sg:1.5`; `abv_pct:120`.
 Disclaimer keyword: "measured" — "First-order density relation; use a measured method
@@ -274,21 +274,19 @@ Source: standard alcoholometry (mass/volume fraction; OIML R22 density basis).
 `inputs` (each number, required false, with the bounds below), plus `help` noting only
 one may be given:
 - `sg`: unit "SG", `min: 1.000`, `max: 1.150`.
-- `plato`: unit "°P", `min: 0`, `max: 33`.
-- `brix`: unit "°Bx", `min: 0`, `max: 33`.
-- `baume`: unit "°Bé", `min: 0`, `max: 18`.
-(The four input domains are aligned: `sg 1.150` ≈ `plato 34.8` capped display /
-`baume 18` → `sg 1.1417`. Per the "bounds constrain inputs only" rule, a derived output
-may still land just outside a sibling range and that is not an error.)
+- `plato`: unit "°P", `min: 0`, `max: 34.243`.
+- `brix`: unit "°Bx", `min: 0`, `max: 34.243`.
+- `baume`: unit "°Bé", `min: 0`, `max: 18.913044`.
+Accept SG 1.150 and its conversions, including the rounded display at the endpoint.
 Exactly one provided (else 400 "provide exactly one of: sg, plato, brix, baume").
 Resolve `sg` first:
 - given `sg`: identity.
 - given `plato` or `brix` (treated identically): bisect the cubic below on
   `sg ∈ (1.000, 1.150)`, 60 iterations, deterministic. `plato`/`brix` outside the range
-  the cubic reaches on that interval → 400 "value not representable".
-- given `baume`: `sg = 145 / (145 - baume)`.
+  the cubic reaches up to the rounded endpoint maps to SG 1.150. Zero maps to SG 1.
+- given `baume`: `sg = min(1.15, 145 / (145 - baume))`.
 Then from `sg`:
-- `plato = -616.868 + 1111.14*sg - 630.272*sg**2 + 135.997*sg**3`
+- `plato = max(0, -616.868 + 1111.14*sg - 630.272*sg**2 + 135.997*sg**3)`
 - `brix = plato`
 - `baume = 145 - 145/sg`
 Output `{sg, plato, brix, baume, disclaimer, sources}`.
@@ -307,6 +305,7 @@ Source: ASBC Methods of Analysis (SG↔°Plato cubic); standard hydrometry (Baum
 `inputs`:
 - `og_sg`: number, unit "SG", required true, `exclusive_min: 1.000`, `max: 1.200`.
 - `fg_sg`: number, unit "SG", required true, `min: 0.980`, `max: 1.100`.
+For this estimate, reject a finish further below 1 than the start was above 1.
 Require `og_sg > fg_sg` (else 400 "og_sg must be greater than fg_sg"). `og_sg` strictly
 > 1.000 (exclusive bound; guards the attenuation divisor).
 `abv_pct = (og_sg - fg_sg) * 131.25`;
@@ -739,7 +738,7 @@ entry's `inputs` bounds are authoritative and the solver enforces them.
       "key": "dilution",
       "title": "Dilution / proofing down",
       "category": "general",
-      "sources": ["Dilution calculator spec (.agents/specs/dilution_calculator.md), Calculation model"],
+      "sources": ["OIML R 22, International alcoholometric tables, 20 °C (Table IVa)"],
       "solve": {"field": "solve_for", "enum": ["starting_abv", "starting_volume_ml", "final_abv", "final_volume_ml"], "default": "final_volume_ml"},
       "inputs": {
         "starting_abv": {"type": "number", "unit": "%", "required": false},
@@ -776,7 +775,7 @@ entry's `inputs` bounds are authoritative and the solver enforces them.
       "key": "abv_abw",
       "title": "ABV ↔ ABW",
       "category": "general",
-      "sources": ["Standard alcoholometry (mass/volume fraction; OIML R22 density basis)"],
+      "sources": ["OIV-MA-AS2-01 relative density at 20 °C and OIML R 22 Table IVb"],
       "solve": {"field": "solve_for", "enum": ["abw_pct", "abv_pct"], "default": "abw_pct"},
       "inputs": {
         "abv_pct": {"type": "number", "unit": "%", "required": false, "min": 0, "max": 100},
@@ -792,9 +791,9 @@ entry's `inputs` bounds are authoritative and the solver enforces them.
       "solve": {"one_provided_of": ["sg", "plato", "brix", "baume"]},
       "inputs": {
         "sg": {"type": "number", "unit": "SG", "required": false, "min": 1.0, "max": 1.15, "help": "Provide exactly one unit"},
-        "plato": {"type": "number", "unit": "°P", "required": false, "min": 0, "max": 33, "help": "Provide exactly one unit"},
-        "brix": {"type": "number", "unit": "°Bx", "required": false, "min": 0, "max": 33, "help": "Provide exactly one unit"},
-        "baume": {"type": "number", "unit": "°Bé", "required": false, "min": 0, "max": 18, "help": "Provide exactly one unit"}
+        "plato": {"type": "number", "unit": "°P", "required": false, "min": 0, "max": 34.243, "help": "Provide exactly one unit"},
+        "brix": {"type": "number", "unit": "°Bx", "required": false, "min": 0, "max": 34.243, "help": "Provide exactly one unit"},
+        "baume": {"type": "number", "unit": "°Bé", "required": false, "min": 0, "max": 18.913044, "help": "Provide exactly one unit"}
       }
     },
     {

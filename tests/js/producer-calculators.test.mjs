@@ -27,8 +27,8 @@ const examples = [
   ["standard-drinks", 1, [0.78924, 10], [100]],
   ["proof", 0, [57], [114]],
   ["proof", 1, [114], [57]],
-  ["alcohol-by-weight", 0, [10, 1], [7.8924]],
-  ["alcohol-by-weight", 1, [7.8924, 1], [10]],
+  ["alcohol-by-weight", 0, [10, 1], [7.906608174890279]],
+  ["alcohol-by-weight", 1, [7.906608174890279, 1], [10]],
   ["blend", 0, [200, 50, 10, 20], [50, 150, 40]],
   ["barrel-loss", 0, [100, 10, 2], [81, 19, 19]],
   ["gravity", 0, [1.05], [12.387647125, 12.387647125, 145 / 21]],
@@ -137,4 +137,96 @@ test("additional rounded OIML density pairs at 20 °C", () => {
     const [end, added] = run("dilution", 0, [10, a, b]);
     near(added, (end * rhoB - 10 * rhoA) / 998.2, 0.001);
   }
+});
+test("OIML R22 IVa: all pairs in the 5% grid at 20 °C", () => {
+  const density = [
+    998.2, 991.06, 984.71, 978.97, 973.56, 968.1, 962.21, 955.59, 948.05,
+    939.54, 930.14, 919.96, 909.11, 897.65, 885.56, 872.79, 859.27, 844.85,
+    829.18, 811.38, 789.24,
+  ];
+  for (let i = 2; i <= 20; i++)
+    for (let j = 1; j < i; j++) {
+      const [final, water] = run("dilution", 0, [100, i * 5, j * 5]);
+      near(
+        final * density[j],
+        100 * density[i] + water * density[0],
+        0.005 * (final + 100 + water),
+      );
+    }
+});
+test("OIML IVb and SG 20/20 use different density units", () => {
+  const sg = 0.94805 / 0.998203;
+  const [mass] = run("alcohol-by-weight", 0, [40, sg]);
+  near(mass, 33.3, 0.005);
+  near(run("alcohol-by-weight", 1, [mass, sg])[0], 40);
+});
+test("round trips include displayed gravity endpoints", () => {
+  for (const sg of [1, 1.05, 1.15])
+    run("gravity", 0, [sg]).forEach((v, i) => {
+      for (const x of [v, Number(v.toFixed(3))])
+        near(run("gravity", i + 1, [x])[0], sg, 0.000005);
+    });
+});
+test("full tanks, complete fills and tiny real remainders", () => {
+  for (let i = 1; i <= 35; i++)
+    for (let j = 1; j <= 15; j++) {
+      const [fill, cap, head] = run("tank-volume", 0, [
+        1,
+        i / 10,
+        j / 10,
+        (i + j) / 10,
+      ]);
+      assert.equal(fill, cap);
+      assert.equal(head, 0);
+    }
+  assert.throws(() => run("tank-volume", 0, [1, 0.7, 0.1, 0.800001]));
+  assert.equal(run("bottle-yield", 0, [4.998, 700, 6, 2]).at(-1), 0);
+  near(run("bottle-yield", 0, [4.998001, 700, 6, 2]).at(-1), 0.000001, 1e-12);
+  assert.equal(run("keg-fill", 0, [91.8, 30, 2])[0], 3);
+});
+test("cost, wine and duty round half up once at the end", () => {
+  for (let i = 1; i <= 500; i++)
+    for (const n of [2, 4, 5, 8, 10, 20, 25, 40, 50, 100]) {
+      const [cost] = run("unit-cost", 0, [i / 100, 0.1, 0, 0, n, 0]);
+      assert.equal(cost, Math.round((i + 10) / n) / 100);
+    }
+  assert.deepEqual(
+    run("unit-cost", 0, [0.35, 0.1, 0, 0, 2, 40]),
+    [0.23, 0.38, 0.45],
+  );
+  assert.deepEqual(
+    run("wine-cost", 0, [4500, 1100, 700, 1800, 750, 1.5, 40]),
+    [4.13, 3.5, 6.88],
+  );
+  assert.equal(run("excise", 0, [100, 5, 38.999])[0], 195);
+  assert.equal(run("excise", 0, [100, 40, 71.034])[0], 2841.36);
+  assert.equal(run("excise", 1, [100, 3.8999])[0], 389.99);
+  for (const [i, v] of [
+    [0, [100, 40, 0]],
+    [1, [100, 0]],
+  ])
+    assert.throws(() => run("excise", i, v));
+});
+test("NZ pack examples round the underlying quantity once", () => {
+  assert.equal(run("standard-drinks", 0, [700, 40])[2], 22);
+  assert.equal(run("standard-drinks", 0, [30, 40])[2], 0.9);
+  assert.equal(run("standard-drinks", 0, [330, 5])[2], 1.3);
+  assert.equal(run("standard-drinks", 0, [330, 0.5]).length, 2);
+});
+test("flag unreliable extrapolation but keep a dry finish", () => {
+  assert.throws(() => run("fermentation-abv", 0, [1.001, 0.98]));
+  assert.ok(run("fermentation-abv", 0, [1.05, 0.998])[1] > 100);
+  assert.throws(() => run("refractometer", 0, [30, 1, 1.04]));
+});
+test("every mode explains its assumptions", () => {
+  for (const t of tools)
+    t.modes.forEach((m, i) =>
+      assert.ok(
+        ProducerTools.resultNote(
+          t.id,
+          m.fields.map((f) => f.value),
+          i,
+        ),
+      ),
+    );
 });

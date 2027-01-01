@@ -57,11 +57,20 @@
  <div class="pc-grid">${tools.map((t) => card(t, app)).join("")}</div>
  <p class="pc-empty" hidden></p>`;
   }
-  const scale = { L: 1, mL: 0.001, hL: 100 };
+  // Shift decimal exponents instead of multiplying by approximate binary fractions.
+  // The same volume must produce the same cent rounding in every display unit.
+  const unitPowers = { L: 0, mL: -3, hL: 2 };
+  function convertVolume(value, from, to) {
+    if (from === to || !Number.isFinite(value)) return value;
+    const [coefficient, power = "0"] = String(value).split("e");
+    return Number(
+      coefficient + "e" + (Number(power) + unitPowers[from] - unitPowers[to]),
+    );
+  }
   function field(f, i) {
-    const units = scale[f.unit]
+    const units = Object.hasOwn(unitPowers, f.unit)
       ? `<select data-unit="${i}" aria-label="${esc(f.label)} unit">${Object.keys(
-          scale,
+          unitPowers,
         )
           .map((u) => `<option ${u === f.unit ? "selected" : ""}>${u}</option>`)
           .join("")}</select>`
@@ -79,12 +88,12 @@
  <div class="pc-work"><section class="pc-inputs"><div class="pc-head"><h2>Your numbers</h2><button type="button" data-reset>${icon("reset")} Reset</button></div>
  ${t.modes.length > 1 ? `<div class="pc-field"><label for="pc-mode">${["gravity", "yield-loss", "harvest-yield", "excise"].includes(t.id) ? "Calculate by" : "Solve for"}</label><select id="pc-mode">${t.modes.map((m, i) => `<option value="${i}">${esc(m.label)}</option>`).join("")}</select></div>` : ""}
  <div class="pc-fields">${t.modes[0].fields.map(field).join("")}</div>
- ${t.id === "excise" ? '<div class="pc-field"><label for="pc-date">Rate effective date</label><input id="pc-date" type="date" required></div>' : ""}
+ ${t.id === "excise" ? '<div class="pc-field"><label for="pc-date">Rate date · entered by you</label><input id="pc-date" type="date" required></div>' : ""}
  <div class="pc-steps" hidden><button type="button" data-step="1">+ Add step</button><button type="button" data-step="-1">Remove last</button></div>
  <p id="pc-status" role="status"></p></section>
  <section class="pc-result"><div class="pc-output" aria-live="polite" aria-atomic="true"></div>
  <div class="pc-actions"><button type="button" data-copy>${icon("copy")} Copy result</button><button type="button" data-print>${icon("print")} Print / PDF</button></div><textarea readonly hidden aria-label="Select result to copy"></textarea></section></div>
- <details class="pc-method" ${t.id === "excise" ? "open" : ""}><summary>How this works</summary><p>${esc(t.method)} ${t.source ? `<a href="${t.source}" target="_blank" rel="noopener noreferrer">${t.id === "excise" ? "Check NZ Customs rates" : "View reference"} ↗</a>` : ""}</p></details>
+ <details class="pc-method" ${t.id === "excise" ? "open" : ""}><summary>How this works</summary><p>${esc(t.method)} ${t.source ? `<a href="${t.source}" target="_blank" rel="noopener noreferrer">${t.id === "excise" ? "Check with NZ Customs" : "View reference"} ↗</a>` : ""}</p></details>
  <div class="pc-related"><h2>Related calculators</h2><div class="pc-grid">${related.map((x) => card(x, app)).join("")}</div></div>`;
   }
   const key = "bize.calculators.";
@@ -215,23 +224,29 @@
       $("textarea").hidden = true;
       $("[data-copy]").innerHTML = icon("copy") + " Copy result";
       let result,
+        note,
         description = [];
       try {
         const values = all("[data-n]").map((el, i) => {
           const f = m.fields[i],
             unit = $('[data-unit="' + i + '"]')?.value || f.unit;
           description.push(f.label + " = " + el.value + " " + unit);
-          return (el.valueAsNumber * (scale[unit] || 1)) / (scale[f.unit] || 1);
+          return convertVolume(el.valueAsNumber, unit, f.unit);
         });
         if (date) {
           assertDate(date);
           description.push("Rate effective " + date.value);
         }
         const rows = calculate(m, values);
-        result = rows.map(({ label, value, unit, digits }) => {
+        note = root.ProducerTools.resultNote(
+          tool.id,
+          values,
+          Number(choice?.value || 0),
+        );
+        result = rows.map(({ label, value, unit, digits, fixed }) => {
           const formatted = new Intl.NumberFormat("en-NZ", {
             maximumFractionDigits: digits,
-            minimumFractionDigits: unit === "NZ$" ? 2 : 0,
+            minimumFractionDigits: fixed ? digits : unit === "NZ$" ? 2 : 0,
           }).format(value);
           const display =
             value !== 0 && Math.abs(value) < 10 ** -digits
@@ -263,17 +278,7 @@
               )
               .join("")}</dl>`
           : "<p>Complete your inputs to see the result.</p>") +
-        (result &&
-        [
-          "dilution",
-          "excise",
-          "fermentation-abv",
-          "standard-drinks",
-          "potential-alcohol",
-          "carbonation",
-        ].includes(tool.id)
-          ? `<p>${esc(tool.method)}</p>`
-          : "");
+        (result && note ? `<p class="pc-context">${esc(note)}</p>` : "");
       for (const b of all(".pc-actions button")) b.disabled = !result;
       summary = result
         ? [
@@ -282,6 +287,7 @@
             ...description,
             "",
             ...result.map((r) => r.label + " = " + r.value + " " + r.unit),
+            note,
             tool.method,
           ].join("\n")
         : "";
@@ -354,11 +360,10 @@
       if (!u.matches("[data-unit]")) return;
       const input = $("#pc-n" + u.dataset.unit);
       if (input.value)
-        input.value = Number(
-          (
-            (input.valueAsNumber * scale[u.dataset.last]) /
-            scale[u.value]
-          ).toPrecision(13),
+        input.value = convertVolume(
+          input.valueAsNumber,
+          u.dataset.last,
+          u.value,
         );
       u.dataset.last = u.value;
       refresh();

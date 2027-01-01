@@ -44,7 +44,7 @@ const FIX = {
   abv_abw: {
     values: { solve_for: 'abw_pct', abv_pct: '40', abw_pct: '', solution_sg: '0.9352' },
     payload: { solve_for: 'abw_pct', abv_pct: 40, solution_sg: 0.9352 },
-    result: { abw_pct: 33.7571, disclaimer: 'Use a measured method for tax ABV.', sources: ['OIML R22'] },
+    result: { abw_pct: 33.8178, disclaimer: 'Use a measured method for tax ABV.', sources: ['OIML R22'] },
   },
   gravity_convert: {
     values: { sg: '1.048', plato: '', brix: '', baume: '' },

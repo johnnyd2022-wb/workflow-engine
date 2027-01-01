@@ -149,7 +149,7 @@
       if (META_KEYS[key]) return;
       rows.push(
         '<div class="ct-result-row"><span class="ct-result-label">' +
-          esc(humanize(key)) +
+          esc(key === 'water_to_add_naive_ml' ? 'Volume increase (mL)' : humanize(key)) +
           '</span><span class="ct-result-value">' +
           formatNumber(result[key]) +
           '</span></div>'

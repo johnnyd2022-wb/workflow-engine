@@ -774,6 +774,8 @@
     display: none;
   }
 }
-.pc[hidden] + .pc-original .pc-legacy-note {
-  display: none;
+.pc .pc-output .pc-context {
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  line-height: 1.55;
 }

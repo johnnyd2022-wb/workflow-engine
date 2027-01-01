@@ -1,13 +1,6 @@
 """Dilution calculator: solve any one of (starting ABV, starting volume, final ABV,
 final volume) given the other three, plus how much water to actually pour in.
 
-Relocated verbatim from app/features/dilution_calculator/services/dilution_service.py —
-maths, validation, error messages and payload are unchanged (see
-.agents/specs/dilution_calculator.md "Calculation model"). Only the module location and
-the exception base class changed (now a `CalculatorValidationError` so the shared tools
-dispatch route handles it uniformly); `DilutionValidationError` remains as an alias and
-every message is byte-identical to the pre-move service.
-
 Two distinct pieces of physics live here, and they must not be conflated:
 
 1. The (a, b, c, d) relationship itself is an *exact* identity
@@ -15,8 +8,7 @@ Two distinct pieces of physics live here, and they must not be conflated:
    consequence of ethanol mass conservation and the standard %ABV(v/v) definition. No
    density/contraction model enters it — any attempt to "correct" it with one is a bug.
 2. `water_to_add_ml` — how much water, measured on its own, must be poured in — is where
-   contraction genuinely applies, via mass balance over an approximate mixture-density
-   model.
+   contraction genuinely applies, via mass balance over OIML R 22 at 20 °C for ethanol and water.
 """
 
 from __future__ import annotations
@@ -28,7 +20,7 @@ from app.features.compliant.tools.errors import CalculatorValidationError
 KEY = "dilution"
 TITLE = "Dilution / proofing down"
 CATEGORY = "general"
-SOURCES = ["Dilution calculator spec (.agents/specs/dilution_calculator.md), Calculation model"]
+SOURCES = ["OIML R 22, International alcoholometric tables, 20 °C (Table IVa)"]
 
 ABV_FIELDS = frozenset({"starting_abv", "final_abv"})
 VOLUME_FIELDS = frozenset({"starting_volume_ml", "final_volume_ml"})
@@ -37,9 +29,8 @@ FIELD_NAMES = ABV_FIELDS | VOLUME_FIELDS
 _BISECTION_ITERATIONS = 60  # fixed and deterministic — far beyond float64 precision
 
 DISCLAIMER = (
-    "water_to_add_ml uses an approximate ethanol-water mixture density model (not "
-    "OIML-certified legal-metrology data). Verify against a hydrometer before relying "
-    "on it for regulatory label ABV compliance."
+    "Includes expected contraction when ethanol and water mix at 20 °C. "
+    "Sugar and other ingredients change the result. Verify with a calibrated hydrometer before labelling."
 )
 
 
@@ -56,11 +47,29 @@ def _is_finite_number(value: object) -> bool:
         return False
 
 
+# OIML R 22 pp. 12–13, A coefficients in kg/m³. All temperature terms vanish at 20 °C.
+_DENSITY_COEFFICIENTS = (
+    998.20123,
+    -192.9769495,
+    389.1238958,
+    -1668.103923,
+    13522.15441,
+    -88292.78388,
+    306287.4042,
+    -613838.1234,
+    747017.2998,
+    -547846.1354,
+    223446.0334,
+    -39032.85426,
+)
+
+
 def _mixture_density(mass_fraction: float) -> float:
-    """rho_mix(w) in g/mL, w = ethanol mass fraction. Engineering approximation, 20C
-    reference — see the spec's Calculation model for the source and caveats.
-    """
-    return 1.0 - 0.207 * mass_fraction - 0.005 * mass_fraction * mass_fraction
+    """Density in g/mL by Horner evaluation of the mass-fraction polynomial."""
+    density = 0.0
+    for coefficient in reversed(_DENSITY_COEFFICIENTS):
+        density = density * mass_fraction + coefficient
+    return density / 1000.0
 
 
 _RHO_ETHANOL_PURE = _mixture_density(1.0)  # self-consistent reference, not an external constant
