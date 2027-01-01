@@ -1,7 +1,7 @@
 """Shared helper for asserting a request runs no SQL beyond a small allowlist.
 
 Used by the Compliant Tools purity tests: a solve request may only run the auth
-middleware's user/org load and the blueprint gate's one feature_subscriptions lookup —
+middleware's user/org load and the subscription and NZ Alcohol profile checks —
 nothing else, and never a write. Robust to identifier quoting and CTEs (a regex over raw
 SQL text is otherwise trivially bypassed — see test-evaluator round 3).
 """
@@ -15,7 +15,15 @@ import re
 # revoked_sessions: tenant_context's user load checks, in that same statement, whether the session was
 # signed out (FLAKE-LOGOUT-E2E), so it is part of the auth middleware's user load.
 GATE_INFRA_TABLES = frozenset(
-    {"users", "revoked_sessions", "organisations", "feature_subscriptions", "org_roles", "org_role_sites"}
+    {
+        "users",
+        "revoked_sessions",
+        "organisations",
+        "feature_subscriptions",
+        "compliance_profiles",
+        "org_roles",
+        "org_role_sites",
+    }
 )
 _WRITE_KW = ("insert into", "update ", "delete from", "merge into", "truncate ")
 _FROM_JOIN = re.compile(r"\b(?:from|join)\s+([a-z_][a-z0-9_.]*)")

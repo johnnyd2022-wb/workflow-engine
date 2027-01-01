@@ -30,6 +30,7 @@ PAGES: tuple[Page, ...] = (
     Page("/core", "production", "overview", "Production overview", None, None),
     Page("/core/cases", "production", "overview", "Cases", None, None),
     Page("/core/cases/new", "production", "overview", "New case", "/core/cases", None),
+    Page("/core/tools", "production", "tools", "Tools", None, "compliant"),
     Page("/core/tasks", "production", "overview", "Production tasks", None, None),
     Page("/core/planner", "production", "planner", "Production demand", None, None),
     Page("/core/planner/board", "production", "planner", "Production board", "/core/planner", None),
@@ -151,7 +152,6 @@ PAGES: tuple[Page, ...] = (
         None,
         "compliant",
     ),
-    Page("/compliant/tools", "compliance", "tools", "Tools", None, "compliant"),
     Page(
         "/compliant/nz-alcohol/configuration", "compliance", "configuration", "Compliance settings", None, "compliant"
     ),
@@ -224,6 +224,7 @@ SECTION_LABELS = {
 SECTION_TABS: dict[str, tuple[Tab, ...]] = {
     "production": (
         Tab("overview", "Overview", "/core", ("production.view", "inventory.view")),
+        Tab("tools", "Tools", "/core/tools", ("production.view", "compliance.view"), when="nz_alcohol"),
         Tab("planner", "Planner", "/core/planner", ("production.view",)),
         Tab("batches", "Batches", "/core/executions/live", ("production.view",)),
         Tab("workflows", "Workflows", "/core/processes", ("production.view",)),
@@ -249,7 +250,6 @@ SECTION_TABS: dict[str, tuple[Tab, ...]] = {
             ("compliance.view",),
             when="food_safety",
         ),
-        Tab("tools", "Tools", "/compliant/tools", ("production.view", "compliance.view")),
         # Secondary workspace action; plan 2.5 also links it from Settings.
         Tab("configuration", "Configuration", "/compliant/nz-alcohol/configuration", ("compliance.manage",)),
     ),
@@ -287,13 +287,13 @@ SECTION_TABS: dict[str, tuple[Tab, ...]] = {
 # that a restricted role cannot open.
 WORKSPACE_TAB_GROUPS = {
     "production": (
-        ("overview",),
+        ("overview", "tools"),
         ("planner", "contracts"),
         ("workflows", "batches"),
         ("inventory", "suppliers", "purchases", "costs"),
     ),
     "compliance": (
-        ("overview", "tools", "configuration"),
+        ("overview", "configuration"),
         ("np3", "wine", "food-registrations"),
         ("customs",),
         ("licensing",),

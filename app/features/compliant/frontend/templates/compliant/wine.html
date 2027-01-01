@@ -17,7 +17,6 @@
       <p class="workspace-caption">Your plan, this vintage, and what each label can say, worked out from what production recorded.</p>
     </div>
     <div class="workspace-header__actions wine-header-actions">
-      <a class="workspace-button" href="/compliant/tools">Tools</a>
       {% if can('compliance.record') %}<button type="button" class="workspace-button" data-open-dialog="problem">Report a problem</button>{% endif %}
       {% if can('compliance.manage') %}<button type="button" class="workspace-button" data-open-plan>Plan details</button>{% endif %}
       {% if can('production.record') %}

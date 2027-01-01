@@ -91,7 +91,7 @@ APP_PAGES = [
     "/compliant/nz-alcohol/food-safety/checks",
     "/compliant/nz-alcohol/licensing",
     "/compliant/nz-alcohol/premises",
-    "/compliant/tools",
+    "/core/tools",
 ]
 
 

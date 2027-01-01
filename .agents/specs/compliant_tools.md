@@ -3,7 +3,7 @@ status: built
 name: Compliant — per-org subscription + NZ alcohol tools suite
 slug: compliant_tools
 blueprint: app/features/compliant/  (extended; no new top-level blueprint)
-url_prefix: /compliant/tools
+url_prefix: /core/tools
 
 ## Description
 
@@ -29,8 +29,8 @@ to the wider NZ alcohol manufacturing industry (spirits, beer, wine, cider):
    The standalone blueprint registration, the `app/features/dilution_calculator/`
    package, the nav item, and any WhiteNoise/asset wiring for it are removed.
 
-3. **NZ alcohol tools suite (Tier 1).** A "Tools" area inside Compliant:
-   - `GET /compliant/tools` — HTML page (extends the shared SPA base, shows the
+3. **NZ alcohol tools suite (Tier 1).** Production → Tools requires an active Compliant subscription and an enabled NZ Alcohol profile.
+   - `GET /core/tools` — HTML page (extends the shared SPA base, shows the
      subscription-gated Compliant nav), listing calculators grouped by category, each
      with a form rendered by one generic client renderer from the catalogue's `inputs`
      schema, and a result panel showing returned values + disclaimer + sources.
@@ -44,13 +44,15 @@ to the wider NZ alcohol manufacturing industry (spirits, beer, wine, cider):
    `inputs` JSON, and worked-example fixtures are pinned per calculator in
    **## Calculator contracts**.
 
-The Compliant tab continues to host the module dashboard ("all things related to the
-modules they have"); "Tools" is a sub-navigation entry within that area.
+Production overview lists Tools in its workspace actions only when the organisation
+passes `nz_alcohol_active` and the user has the existing read permission. Compliance
+and Wine do not list Tools. Authorised bookmarks at `/compliant/tools` redirect to
+`/core/tools` with the calculator selection preserved. The page, redirect, catalogue,
+solve endpoints and dedicated calculator assets all require the same module access.
 
 ## Users & permissions
 
-- roles: any authenticated user in a subscribed org may open the Tools page and call the
-  catalogue/solve endpoints — no role gate (matches the current dilution calculator).
+- roles: Tools preserves the existing `production.view` or `compliance.view` access policy.
   Existing `@requires_role(ADMIN)` gates on `PUT /api/compliant/profile` and
   `POST /api/compliant/alcohol-products` are kept as-is; the subscription gate is
   additive and applied first.
@@ -66,7 +68,7 @@ modules they have"); "Tools" is a sub-navigation entry within that area.
   - Calculator maths is org-agnostic (no tenant rows read). *Access* is per-tenant via
     the subscription gate.
 
-## Entitlement resolution (one query per request, cached on `g`)
+## Entitlement resolution
 
 - The parent `compliant` blueprint registers a single `before_request` for its endpoints.
   Logic, in order:
@@ -74,7 +76,8 @@ modules they have"); "Tools" is a sub-navigation entry within that area.
      acting**. The route's own `@requires_auth` then runs and produces the app's normal
      unauthenticated response (page → 302 to `/`, API → 401). The subscription gate never
      turns an unauthenticated request into a 404.
-  2. Otherwise compute `subscribed = bool(config.compliant_enabled) and
+  2. For Tools use `nz_alcohol_active`, which checks both subscription and profile.
+     Otherwise compute `subscribed = bool(config.compliant_enabled) and
      org_has_feature(db_session(), g.current_org_id, "compliant")` **once**, store it as
      `g.compliant_subscribed`.
   3. If `subscribed` is false → `abort(404)` with a generic body (Flask's default
@@ -515,7 +518,7 @@ No calculator module redefines these as literals; each imports from the shared m
   `dilution_calculator.*` keys and does map `"compliant"`, `"compliant.compliant_api"`,
   `"compliant.compliant_pages"` → `"compliant"`.
   `tests/test_observability_context.py`'s `dilution_calculator` nested-app test is
-  replaced by a `compliant` nested-app test asserting `GET /compliant/tools` and
+  replaced by a `compliant` nested-app test asserting `GET /core/tools` and
   `POST /api/compliant/tools/dilution/solve` resolve to feature `"compliant"`.
 
 ### Tools suite
@@ -570,7 +573,7 @@ No calculator module redefines these as literals; each imports from the shared m
   a single definition in `constants.py`; a test greps the calculator modules and asserts
   none rebinds either name to a literal.
 
-The `/compliant/tools` UI is verified at three levels — pure render logic (AC16),
+The `/core/tools` UI is verified at three levels — pure render logic (AC16),
 served-page structure (AC17), and a real end-to-end browser flow (AC19). AC16/AC17
 deliberately do **not** by themselves prove the page works; AC19 does.
 
@@ -595,7 +598,7 @@ deliberately do **not** by themselves prove the page works; AC19 does.
   `solveUrl` is the right path; `renderResult(entry, <pinned fixture expected output>)`
   contains every pinned expected value as text, the `disclaimer`, and each `sources`
   entry; `renderError("bad input")` contains "bad input".
-- AC17: `GET /compliant/tools` (subscribed, authed) returns `200` HTML that extends the
+- AC17: `GET /core/tools` (NZ Alcohol enabled, authorised) returns `200` HTML that extends the
   shared SPA base (subscription-gated Compliant nav present), contains a heading/section
   per `category`, loads `tools-render.js` plus a small page controller script, and
   contains a `<form data-calculator="<key>">` with one control per that calculator's
@@ -604,10 +607,10 @@ deliberately do **not** by themselves prove the page works; AC19 does.
   asserts the status codes, all 10 `data-calculator=` markers, and that each form has the
   expected number of input controls.
 - AC19 (e2e-playwright): against a live server, as a subscribed authenticated user, open
-  `/compliant/tools`; for the **dilution** and **standard_drinks** calculators, fill the
+  `/core/tools`, expand the original calculators and for the **dilution** and **standard_drinks** calculators, fill the
   form with that calculator's pinned fixture input, submit, and assert the rendered
   result panel shows the pinned expected value(s) and the disclaimer text. Also assert:
-  an unsubscribed user visiting `/compliant/tools` gets a 404 page and sees no
+  an unsubscribed user visiting `/core/tools` gets a 404 page and sees no
   "Compliance" nav item; the old `/dilution-calculator` URL 404s.
 
 - AC18: `feature_subscriptions_001` `downgrade()` emits one warning-level log line
@@ -687,7 +690,7 @@ deliberately do **not** by themselves prove the page works; AC19 does.
   data and concrete formula contradictions in the deferred set. The rejected alternative
   (ship all 20 now with best-effort formulas/rates) is recorded for the MR reviewer to
   overrule.
-- ASSUMPTION: one entitlement query per request, cached on `g.compliant_subscribed` by
+- ASSUMPTION: one subscription query per request plus the Tools profile check, cached on `g.compliant_subscribed` by
   the blueprint `before_request`; the context processor reuses it. The auth middleware's
   own user/org lookups are pre-existing and unchanged.
 - ASSUMPTION: the migration is **destructive**; `downgrade()` warns + logs the row
@@ -705,7 +708,7 @@ deliberately do **not** by themselves prove the page works; AC19 does.
   `×131.25` and requires `og_sg > 1.000`. Zero-denominator boundaries in `lal`,
   `abv_from_og_fg`, `tank_volume`, `standard_drinks` inverse are closed by explicit
   exclusive bounds / branch order in the contracts above.
-- ASSUMPTION: the `/compliant/tools` UI is verified at three levels — `node --test` pure
+- ASSUMPTION: the `/core/tools` UI is verified at three levels — `node --test` pure
   render/payload logic for **every** Tier-1 calculator (AC16), a Python served-markup
   test for structure (AC17), and an e2e-playwright real-browser fill→submit→result flow
   for `dilution` + `standard_drinks` (AC19). The repo has no jsdom, so there is no

@@ -24,6 +24,7 @@ from app.features.compliant.routes.premises_routes import premises_bp
 from app.features.compliant.routes.tools_routes import tools_bp
 from app.features.compliant.routes.verification_routes import verification_bp
 from app.features.compliant.routes.wine_routes import wine_bp
+from app.features.compliant.service import nz_alcohol_active
 from app.observability import get_logger
 from app.utils.config_loader import config
 
@@ -58,10 +59,21 @@ def create_compliant_blueprint() -> Blueprint:
         # for /api/*). The subscription gate never turns an unauthenticated request into
         # a 404.
         org_id = getattr(g, "current_org_id", None)
+        # Tools live in Production but use the same subscription and enabled
+        # industry profile as Sales → Excise. Include their dedicated static files.
+        filename = (request.view_args or {}).get("filename", "")
+        is_tools = request.blueprint == f"{bp.name}.{tools_bp.name}" or (
+            request.endpoint == f"{bp.name}.serve_compliant_static"
+            and filename.startswith(("calculator-", "tools-", "tools."))
+        )
         if not org_id:
+            if is_tools and getattr(g, "current_user", None):
+                abort(404)
             return None
-
-        subscribed = bool(config.compliant_enabled) and org_has_feature(db_session(), org_id, COMPLIANT_FEATURE_KEY)
+        if is_tools:
+            subscribed = nz_alcohol_active(db_session(), org_id)
+        else:
+            subscribed = bool(config.compliant_enabled) and org_has_feature(db_session(), org_id, COMPLIANT_FEATURE_KEY)
         # Cache for the context processor, tagged with the org it was computed for so a
         # reused Flask app context can't serve a prior request's value (tenant_context.py
         # clears g.current_org_id per request but not arbitrary g attributes).
@@ -71,7 +83,7 @@ def create_compliant_blueprint() -> Blueprint:
             logger.warning(
                 "access_denied",
                 reason="org_not_subscribed",
-                feature="compliant",
+                feature="compliant.nz_alcohol" if is_tools else "compliant",
                 org_id=str(org_id),
                 path=request.path,
                 method=request.method,

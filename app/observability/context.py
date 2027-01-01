@@ -19,7 +19,7 @@ BLUEPRINT_FEATURE = {
     # parent "compliant" blueprint, so real requests carry "compliant.compliant_api"
     # etc. Map both the bare parent (its own /compliant/static route) and the dotted
     # child paths so every Compliant request — including the relocated dilution
-    # calculator now under /compliant/tools — attributes to feature "compliant"
+    # calculator now under /core/tools — attributes to feature "compliant"
     # instead of falling through to DEFAULT_FEATURE.
     "compliant": "compliant",
     "compliant.compliant_api": "compliant",

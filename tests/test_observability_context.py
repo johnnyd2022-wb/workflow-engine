@@ -79,7 +79,7 @@ def _build_nested_compliant_app():
     def dashboard():
         return jsonify({"feature": feature_for_request()})
 
-    @tools_bp.route("/compliant/tools", methods=["GET"])
+    @tools_bp.route("/core/tools", methods=["GET"])
     def tools_page():
         return jsonify({"feature": feature_for_request()})
 
@@ -108,7 +108,7 @@ def test_feature_mapping_for_nested_compliant_blueprints():
     with app.test_client() as client:
         assert client.get("/api/compliant/overview").get_json()["feature"] == "compliant"
         assert client.get("/compliant").get_json()["feature"] == "compliant"
-        assert client.get("/compliant/tools").get_json()["feature"] == "compliant"
+        assert client.get("/core/tools").get_json()["feature"] == "compliant"
         assert client.post("/api/compliant/tools/dilution/solve").get_json()["feature"] == "compliant"
 
 

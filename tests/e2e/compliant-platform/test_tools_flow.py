@@ -31,12 +31,18 @@ def _submit(page: Page, key: str):
 
 
 def _open_original_calculators(page: Page) -> None:
-    page.goto("/compliant/tools")
+    page.goto("/core/tools")
     page.get_by_text("Use the original calculators", exact=True).click()
 
 
-def test_producer_dilution_and_repeated_loss_inputs(admin_page: Page):
-    admin_page.goto("/compliant/tools")
+def test_producer_dilution_and_repeated_loss_inputs(admin_page: Page, enable_profile):
+    admin_page.goto("/core")
+    expect(admin_page.locator('a[href="/core/tools"]')).to_have_count(0)
+    assert admin_page.request.get("/core/tools").status == 404
+    enable_profile(admin_page, industry_module="nz_alcohol")
+    admin_page.reload()
+    admin_page.locator('a[href="/core/tools"]').click()
+    expect(admin_page.locator(".pc-banner")).to_be_visible()
     admin_page.locator('[data-id="dilution"] a').click()
     expect(admin_page.locator(".pc-output")).to_contain_text("12.882 L")
     expect(admin_page.locator(".pc-context")).to_contain_text("contraction")
@@ -49,7 +55,8 @@ def test_producer_dilution_and_repeated_loss_inputs(admin_page: Page):
     expect(admin_page.locator(".pc-answer")).to_contain_text("83.79 L")
 
 
-def test_ac19_dilution_flow_matches_worked_example(admin_page: Page):
+def test_ac19_dilution_flow_matches_worked_example(admin_page: Page, enable_profile):
+    enable_profile(admin_page, industry_module="nz_alcohol")
     _open_original_calculators(admin_page)
     expect(admin_page.locator('form[data-calculator="dilution"]')).to_be_visible()
 
@@ -65,7 +72,8 @@ def test_ac19_dilution_flow_matches_worked_example(admin_page: Page):
     expect(result.locator(".ct-disclaimer")).to_contain_text("hydrometer")
 
 
-def test_ac19_standard_drinks_flow(admin_page: Page):
+def test_ac19_standard_drinks_flow(admin_page: Page, enable_profile):
+    enable_profile(admin_page, industry_module="nz_alcohol")
     _open_original_calculators(admin_page)
     _fill(admin_page, "standard_drinks", "volume_ml", 330)
     _fill(admin_page, "standard_drinks", "abv_pct", 5)
@@ -77,7 +85,8 @@ def test_ac19_standard_drinks_flow(admin_page: Page):
     expect(result.locator(".ct-disclaimer")).to_contain_text("Food Standards Code")
 
 
-def test_ac19_validation_error_renders_in_ui(admin_page: Page):
+def test_ac19_validation_error_renders_in_ui(admin_page: Page, enable_profile):
+    enable_profile(admin_page, industry_module="nz_alcohol")
     _open_original_calculators(admin_page)
     admin_page.locator('form[data-calculator="dilution"] [name="solve_for"]').select_option("final_volume_ml")
     _fill(admin_page, "dilution", "starting_abv", 40)
@@ -97,7 +106,7 @@ def test_ac19_unsubscribed_org_gets_404_and_no_nav(browser, app_url, fresh_user)
     attach_probe(page)
     login_through_ui(page, user["email"], user["password"])
 
-    resp = page.request.get("/compliant/tools")
+    resp = page.request.get("/core/tools")
     assert resp.status == 404, resp.status
 
     page.goto("/core/dashboard")

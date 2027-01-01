@@ -20,7 +20,7 @@ globalThis.observeBizeReadiness = function (notify, timeout = 15000) {
     ["/compliant/nz-alcohol/np3-audit/check/<control_id>", ["[data-np3-check-workspace] .np3-card"], ["/api/compliant/np3-audit/checks/*"]],
     ["/compliant/nz-alcohol/premises", ["[data-licences]"], ["/api/compliant/nz-alcohol/premises"]],
     ["/compliant/nz-alcohol/wine", ["[data-plan-body]"], ["/api/compliant/wine"]],
-    ["/compliant/tools", [".ct-grid .ct-card"], []],
+    ["/core/tools", [".pc-banner"], []],
     ["/core", ["#core2-overview-active-batches", "#core2-overview-attention"], []],
     ["/core/ai-assistants", ["[data-ai-roles-list]"], ["/api/core/mcp/grants", "/api/core/mcp/settings"]],
     ["/core/cases", ["[data-oc-list], [data-oc-empty]"], ["/api/core/cases"]],

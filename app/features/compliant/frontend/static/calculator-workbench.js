@@ -32,7 +32,7 @@
     root.offlinePreview
       ? "#" + (id || "all")
       : app
-        ? "/compliant/tools" + (id ? "?tool=" + id : "")
+        ? "/core/tools" + (id ? "?tool=" + id : "")
         : "/calculators/" + (id ? id + "/" : "");
   const star = (t) =>
     `<button type="button" class="pc-star" data-pin="${t.id}" aria-label="Save ${esc(t.title)} to favourites" aria-pressed="false">${icon("star")}</button>`;

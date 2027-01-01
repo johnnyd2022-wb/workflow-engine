@@ -454,7 +454,10 @@ def user(db, org):
     u = user_repo.create_user(org_id=org.id, email=email, password_hash=password_hash)
     # Every Compliant route (including the relocated dilution solve endpoint) is gated
     # on an active per-org subscription.
+    from app.features.compliant.models.compliance_profile import ComplianceProfile
+
     FeatureSubscriptionRepository(db).grant(org.id, "compliant")
+    db.add(ComplianceProfile(org_id=org.id, enabled=True, industry_module="nz_alcohol"))
     db.commit()
     return u
 
@@ -580,8 +583,8 @@ class TestDilutionCalculatorAPI:
 
     def test_ac7_endpoint_issues_no_write_and_no_query_beyond_the_gate(self, app_client):
         """The solve endpoint is pure. The ONLY SQL a solve request may run is the auth
-        middleware's user/org load and the blueprint gate's single feature_subscriptions
-        lookup — no write, and no read of any other table (quoting/CTE-robust).
+        middleware's user/org load and the blueprint gate's subscription and NZ Alcohol
+        profile checks — no write, and no read of any other table (quoting/CTE-robust).
         """
         from sqlalchemy import event
 
@@ -627,12 +630,12 @@ class TestDilutionCalculatorAuth:
 
     def test_ac9_old_dilution_urls_are_gone(self, app_client):
         """The standalone /dilution-calculator page and /api/dilution-calculator/solve
-        no longer exist — the calculator lives on /compliant/tools now.
+        no longer exist — the calculator lives on /core/tools now.
         """
         assert app_client.get("/dilution-calculator").status_code == 404
         assert app_client.post("/api/dilution-calculator/solve", json={}).status_code == 404
 
     def test_ac9_dilution_form_is_on_the_tools_page(self, app_client):
-        resp = app_client.get("/compliant/tools")
+        resp = app_client.get("/core/tools")
         assert resp.status_code == 200
         assert b'data-calculator="dilution"' in resp.data

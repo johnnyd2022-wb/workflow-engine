@@ -263,8 +263,8 @@ def test_ac14_solvers_do_no_io(monkeypatch):
 
 @pytest.mark.parametrize("key", ["dilution", "lal", "yield_loss", "tank_volume", "gravity_convert"])
 def test_ac14_solve_route_issues_no_query_beyond_the_gate(subbed_client, key):
-    """A solve request runs ONLY the auth middleware's user/org load and the gate's one
-    feature_subscriptions lookup — the solver + route touch no other table and never write.
+    """A solve request runs ONLY the auth middleware's user/org load and the gate's subscription
+    and NZ Alcohol profile checks — the solver + route touch no other table and never write.
     """
     from sqlalchemy import event
 
@@ -447,7 +447,10 @@ def subbed_client(db, flask_app):
         role=UserRole.MEMBER,
         is_active=True,
     )
+    from app.features.compliant.models.compliance_profile import ComplianceProfile
+
     FeatureSubscriptionRepository(db).grant(org.id, "compliant")
+    db.add(ComplianceProfile(org_id=org.id, enabled=True, industry_module="nz_alcohol"))
     db.commit()
     c = flask_app.test_client()
     c.environ_base["wsgi.url_scheme"] = "https"
@@ -537,7 +540,7 @@ def test_ac12_solve_logs_events(subbed_client, caplog):
 
 
 def test_ac17_tools_page_structure(subbed_client):
-    r = subbed_client.get("/compliant/tools")
+    r = subbed_client.get("/core/tools")
     assert r.status_code == 200
     html = r.get_data(as_text=True)
     assert "tools-render.js" in html
@@ -574,7 +577,7 @@ def test_ac17_tools_page_requires_subscription(db, flask_app):
     c.environ_base["wsgi.url_scheme"] = "https"
     c.environ_base["HTTP_X_FORWARDED_PROTO"] = "https"
     c.post("/auth/login", json={"email": email, "password": DEFAULT_TEST_PASSWORD})
-    assert c.get("/compliant/tools").status_code == 404
+    assert c.get("/core/tools").status_code == 404
 
 
 def test_oiml_water_mass_balance_across_table_iva():

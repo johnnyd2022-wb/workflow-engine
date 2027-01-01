@@ -254,10 +254,14 @@ def test_every_role_has_at_most_four_workspace_destinations(role):
 def test_secondary_pages_select_their_primary_parent_and_keep_a_trail(db, flask_app):  # noqa: F811
     org, client = _client(flask_app, db, UserRole.ADMIN)
     try:
+        from app.features.compliant.models.compliance_profile import ComplianceProfile
+
+        db.add(ComplianceProfile(org_id=org.id, enabled=True, industry_module="nz_alcohol"))
+        db.commit()
         for path, parent in [
             ("/core/contracts", "planner"),
             ("/core/suppliers", "inventory"),
-            ("/compliant/tools", "overview"),
+            ("/core/tools", "overview"),
             ("/crm/matching", "analytics"),
             ("/crm/invoices", "customers"),
         ]:
@@ -302,7 +306,7 @@ def test_going_up_passes_through_the_tab_a_page_sits_under():
         "/compliant/nz-alcohol/food-safety",
     )
     # A primary tab's secondaries under Overview go to the section's home, as before.
-    assert _trail("/compliant/tools") == [("Compliance", "/compliant"), ("Tools", None)]
+    assert _trail("/core/tools") == [("Production", "/core"), ("Tools", None)]
 
 
 def test_the_food_safety_summary_is_its_tabs_own_page():

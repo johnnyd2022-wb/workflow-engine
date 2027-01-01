@@ -120,9 +120,14 @@ def test_ac4_subscribed_org_routes_work_and_role_gate_survives(db, app_ctx):
     admin_org, admin_email = _mk_user(db, role=UserRole.ADMIN, subscribed=True)
     member_org, member_email = _mk_user(db, role=UserRole.MEMBER, subscribed=True)
     try:
+        from app.features.compliant.models.compliance_profile import ComplianceProfile
+
+        for org in (admin_org, member_org):
+            db.add(ComplianceProfile(org_id=org.id, enabled=True, industry_module="nz_alcohol"))
+        db.commit()
         admin = _client(app_ctx, admin_email)
         assert admin.get("/api/compliant/overview").status_code == 200
-        assert admin.get("/compliant/tools").status_code == 200
+        assert admin.get("/core/tools").status_code == 200
         assert admin.get("/api/compliant/tools").status_code == 200
 
         member = _client(app_ctx, member_email)
@@ -136,7 +141,7 @@ def test_ac4_subscribed_org_routes_work_and_role_gate_survives(db, app_ctx):
             == 403
         )
         assert member.get("/api/compliant/overview").status_code == 200
-        assert member.get("/compliant/tools").status_code == 200  # no role gate on tools
+        assert member.get("/core/tools").status_code == 200  # no role gate on tools
     finally:
         _cleanup(db, [admin_org.id, member_org.id])
 
@@ -190,7 +195,13 @@ def test_ac6_deployment_flag_off_removes_the_blueprint(db, monkeypatch):
         org, email = _mk_user(db, subscribed=True)
         try:
             client = _client(app, email)
-            for path in ("/compliant", "/compliant/tools", "/api/compliant/overview", "/api/compliant/tools"):
+            for path in (
+                "/compliant",
+                "/core/tools",
+                "/compliant/tools",
+                "/api/compliant/overview",
+                "/api/compliant/tools",
+            ):
                 assert client.get(path).status_code == 404
             assert not any(r.endpoint.startswith("compliant") for r in app.url_map.iter_rules())
         finally:
@@ -231,7 +242,7 @@ def test_ac7_nav_state_does_not_leak_across_orgs_in_a_reused_context(db, app_ctx
         sub_client = _client(app_ctx, sub_email)
         unsub_client = _client(app_ctx, unsub_email)
         # subscribed org first — visits a /compliant page so before_request caches True on g
-        assert sub_client.get("/compliant/tools").status_code == 200
+        assert sub_client.get("/compliant").status_code in (200, 302)
         # then the unsubscribed org renders a non-compliant page in the same app context
         html = unsub_client.get("/core/dashboard").get_data(as_text=True)
         assert not _sidebar_has_compliance(html)
@@ -268,3 +279,49 @@ def test_ac7_both_sidebars_drop_dilution_and_gate_compliance_on_subscription():
         assert "{% if compliant_enabled %}" not in src.replace("{% if compliant_subscribed %}", ""), (
             f"{rel} still gates Compliance on the deployment flag alone"
         )
+
+
+def test_production_tools_follow_live_nz_alcohol_access(db, app_ctx):
+    from app.features.compliant.models.compliance_profile import ComplianceProfile
+
+    org, email = _mk_user(db, subscribed=True)
+    client = _client(app_ctx, email)
+
+    def check(allowed):
+        status = 200 if allowed else 404
+        production = client.get("/core")
+        assert production.status_code == 200
+        assert (b'href="/core/tools"' in production.data) == allowed
+        assert client.get("/core/tools?tool=dilution").status_code == status
+        assert client.get("/api/compliant/tools").status_code == status
+        assert client.post("/api/compliant/tools/lal/solve", json={"volume_l": 20, "abv_pct": 40}).status_code == status
+        for filename in ("calculator-catalogue.js", "calculator-workbench.css", "tools-page.js"):
+            assert client.get(f"/compliant/static/{filename}").status_code == status
+        legacy = client.get("/compliant/tools?tool=dilution")
+        assert legacy.status_code == (302 if allowed else 404)
+        if allowed:
+            assert legacy.location == "/core/tools?tool=dilution"
+
+    try:
+        check(False)
+        profile = ComplianceProfile(org_id=org.id, enabled=True, industry_module="other")
+        db.add(profile)
+        db.commit()
+        check(False)
+        profile.industry_module = "nz_alcohol"
+        profile.enabled = False
+        db.commit()
+        check(False)
+        profile.enabled = True
+        db.commit()
+        check(True)
+        for path in ("/compliant/nz-alcohol", "/compliant/nz-alcohol/wine"):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert b'href="/core/tools"' not in response.data
+            assert b'href="/compliant/tools"' not in response.data
+        FeatureSubscriptionRepository(db).revoke(org.id, "compliant")
+        db.commit()
+        check(False)
+    finally:
+        _cleanup(db, [org.id])

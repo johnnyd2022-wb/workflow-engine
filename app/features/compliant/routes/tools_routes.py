@@ -1,14 +1,12 @@
 """Compliant Tools: the calculators page, the catalogue, and the solve dispatch.
 
-Every route here is gated by the parent blueprint's subscription ``before_request``
-(see ``compliant_bp.py``). The solvers are pure functions — these routes touch no
-tenant data; the only per-request DB read is the cached ``g.compliant_subscribed`` the
-gate already computed.
+Production tools retain the existing API and require the NZ Alcohol module.
+The parent blueprint checks access before handling pages, redirects or API calls.
 """
 
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, redirect, render_template, request, url_for
 
 from app.core.security.permissions import requires_auth
 from app.features.compliant.tools.errors import CalculatorValidationError
@@ -20,12 +18,15 @@ logger = get_logger(__name__)
 tools_bp = Blueprint("compliant_tools", __name__, template_folder="../frontend/templates")
 
 
-@tools_bp.route("/compliant/tools", methods=["GET"])
+@tools_bp.get("/compliant/tools")
+@tools_bp.get("/core/tools")
 @requires_auth
 def tools_page():
+    if request.path == "/compliant/tools":
+        return redirect(url_for(".tools_page", tool=request.args.get("tool")))
     return render_template(
         "compliant/tools.html",
-        active_page="compliant",
+        active_page="core",
         calculators=CATALOGUE["calculators"],
     )
 
