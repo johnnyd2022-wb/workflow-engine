@@ -609,6 +609,8 @@ ENDPOINT_COVERAGE = {
     ("compliant.compliant_wine.update_plan", "PUT"): "blocked",
     ("compliant.compliant_premises.add_coverage", "POST"): "blocked",
     ("compliant.compliant_premises.add_licence", "POST"): "blocked",
+    ("compliant.compliant_premises.correct_coverage_dates", "POST"): "blocked",
+    ("compliant.compliant_premises.correct_licence_dates", "POST"): "blocked",
     ("compliant.compliant_premises.get_premises", "GET"): "blocked",
     ("compliant.compliant_premises.premises_page", "GET"): "blocked",
     ("contract_portal.accept", "POST"): "blocked",

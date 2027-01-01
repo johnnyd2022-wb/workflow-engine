@@ -109,6 +109,8 @@ class DeclaredSales:
         self.left: dict[str, Decimal] = {}
         self.already: dict[str, str] = {}  # {sale record: units of the whole sale declared}, when some are left
         self.on_an_entry: set[tuple] = set()  # every (invoice, product) some entry has for sure
+        # {(licence, invoice, product): the first day of the lodged period its units belong to}
+        self.declared_under: dict[tuple, str] = {}
         self.counted: set[int] = set()  # the id() of each row of ``DutyPaid.accounted`` handed out here
         self.credits: dict[UUID | None, list[dict]] = defaultdict(list)  # by licence, those no entry has listed
         # The credits of each batch of a sale now smaller: every listing of it, and how many units are still unused.
@@ -266,6 +268,8 @@ class DeclaredSales:
                 unclear.add(invoice)
                 continue
             sales[(invoice, product)].append(fact)
+            if fact.units > 0:
+                self.declared_under.setdefault((fact.ledger, invoice, product), fact.start)
         self.on_an_entry = set(sales)
         return {sale: its for sale, its in sales.items() if sale[0] not in unclear}
 

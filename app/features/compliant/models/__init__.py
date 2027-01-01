@@ -6,6 +6,7 @@ from app.features.compliant.models.compliance_profile import ComplianceProfile
 from app.features.compliant.models.compliance_record import ComplianceRecord
 from app.features.compliant.models.compliance_record_file import ComplianceRecordFile
 from app.features.compliant.models.compliance_report import ComplianceReport
+from app.features.compliant.models.customs_date_change import CustomsDateChange
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.models.excise import ExciseLodgement, ExciseRate
 from app.features.compliant.models.excise_credit_answer import ExciseCreditAnswer
@@ -30,6 +31,7 @@ __all__ = [
     "ComplianceVerification",
     "ComplianceVerificationAction",
     "ExciseCreditAnswer",
+    "CustomsDateChange",
     "ExciseLeftOutRemoval",
     "ExciseLodgement",
     "ExciseRate",

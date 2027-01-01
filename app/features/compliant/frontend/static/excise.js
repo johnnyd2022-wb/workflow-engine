@@ -286,7 +286,7 @@
       ul.append(el('li', { text: U.displayReference(r.reference) + ' on ' + fmtDate(r.date) + ' · ' + r.product + ' · ' + U.amount(r.quantity, r.unit) + (r.site ? ' · ' + r.site : '') + ' · ' + (r.duty != null ? money(r.duty) + ' duty' : r.reason) }));
     });
     box.append(ul,
-      el('p', { text: 'If a licence did cover ' + (one ? 'it' : 'them') + ', add that licence or its area with the right dates, and the duty then goes on an entry by itself. (Dates already on the register can’t be changed in biz-e yet.) If the duty was paid another way, there is nothing to do. Otherwise, ask Customs how to pay it before you lodge.' }),
+      el('p', { text: 'If a licence did cover ' + (one ? 'it' : 'them') + ', add that licence or its area, or correct their dates, and the duty then goes on an entry by itself. If the duty was paid another way, there is nothing to do. Otherwise, ask Customs how to pay it before you lodge.' }),
       el('a', { href: PREMISES, text: 'Open licences and areas' }));
     return box;
   }

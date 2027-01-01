@@ -3,7 +3,7 @@
 Each history is made from a seed: sales are made, changed, voided and given another date, stock goes to tastings and a shop, several sites are switched
 on and off, licences are registered, and entries are lodged in between. Then everything still open is lodged. For each
 sale, what the entries charged for or named as duty paid, less what they listed as a possible credit, must be what was
-sold in the end. When the licences leave days uncovered, what was sold on those must be warned about instead. A failure prints the history: ``EXCISE_HISTORIES=500`` tries that many.
+sold in the end. When the licences leave days uncovered, what was sold on those must be warned about instead, also when the licences' dates are corrected. A failure prints the history: ``EXCISE_HISTORIES=500`` tries that many.
 """
 
 # ruff: noqa: F811 -- re-exported pytest fixtures
@@ -20,7 +20,8 @@ import pytest
 
 from app.core.db.models.site import Site
 from app.core.db.models.stock_location import StockLocation
-from app.features.compliant.modules.nz_alcohol import excise, late_removals
+from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
+from app.features.compliant.modules.nz_alcohol import excise, late_removals, licence_dates
 from app.features.compliant.modules.nz_alcohol.declared_sales import REDUCED
 from app.features.compliant.modules.nz_alcohol.duty_paid import DutyPaid
 from app.features.crm.models.sales_fifo_allocation import SalesFifoAllocation
@@ -59,8 +60,8 @@ def in_the_room(sale):
 
 
 class History:
-    def __init__(self, switch, seed, gaps=False):
-        self.gaps = gaps
+    def __init__(self, switch, seed, gaps=False, corrections=False):
+        self.gaps, self.corrections = gaps, corrections
         self.switch, self.db, self.org_id = switch, switch.db, switch.org_id
         self.rng, self.told = random.Random(seed), []
         switch.several()
@@ -94,6 +95,7 @@ class History:
         steps += [self.resize, self.resize, self.split, self.redate] if self.sales else []
         steps += [self.fill_a_gap] if self.uncovered else []
         steps += [self.send_home] if self.several and self.licensed else []
+        steps += [self.correct_dates, self.correct_dates] if self.corrections and self.licensed else []
         self.rng.choice(steps)()
 
     def day(self):
@@ -211,7 +213,37 @@ class History:
 
     def fill_a_gap(self):
         """The licence that was held for the missing days turns up."""
-        self.license(*self.uncovered.pop(self.rng.randrange(len(self.uncovered))))
+        gap = self.uncovered.pop(self.rng.randrange(len(self.uncovered)))
+        try:
+            self.license(*gap)
+        except ValueError:  # a corrected licence covers some of those days now
+            self.db.rollback()
+
+    def correct_dates(self):
+        """A licence's or an area's dates were typed wrong. Some changes are refused: then nothing changes."""
+        kind, model = self.rng.choice((("licence", CustomsLicence), ("coverage", CustomsCoverage)))
+        rows = self.db.query(model).filter_by(org_id=self.org_id).order_by(model.created_at, model.valid_from).all()
+        row = self.rng.choice(rows)
+        data = {
+            "valid_from": self.rng.choice(("2026-01-01", "2026-07-10", "2026-08-01", "2026-09-10")),
+            "valid_until": self.rng.choice((None, None, "2026-09-20", "2026-10-15")),
+            "reason": "Typed wrong",
+            "seen": {
+                "valid_from": row.valid_from.isoformat(),
+                "valid_until": row.valid_until and row.valid_until.isoformat(),
+            },
+        }
+        said = f"{data['valid_from']} to {data['valid_until']}"
+        try:
+            effect = licence_dates.preview(self.db, self.org_id, kind, row.id, data, today=TODAY)
+            self.db.rollback()
+            data["effect"] = effect["effect_id"]
+            licence_dates.save(self.db, self.org_id, kind, row.id, data, None, today=TODAY)
+            self.db.commit()
+            self.tell("correct a", kind, "from", data["seen"], "to", said)
+        except ValueError as refused:
+            self.db.rollback()
+            self.tell("refused: a", kind, said, refused)
 
     def open_entries(self, today):
         paid, found = DutyPaid(self.db, self.org_id), []
@@ -348,10 +380,12 @@ def _day_after(day):
     return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 
 
-@pytest.mark.parametrize("gaps", [False, True], ids=["licensed", "gaps"])
+@pytest.mark.parametrize(
+    "gaps, corrections", [(False, False), (True, False), (True, True)], ids=["licensed", "gaps", "corrected"]
+)
 @pytest.mark.parametrize("seed", range(HISTORIES))
-def test_every_sale_is_declared_exactly_once_or_warned_about(switch, seed, gaps):
-    history = History(switch, seed, gaps)
+def test_every_sale_is_declared_exactly_once_or_warned_about(switch, seed, gaps, corrections):
+    history = History(switch, seed, gaps, corrections)
     for step in range(12):
         history.step()
         history.note_what_counts()

@@ -17,6 +17,7 @@ from app.core.db.models.site import Site
 from app.core.db.models.site_transfer import SiteStockReceipt, SiteStockTransfer
 from app.core.db.models.stock_location import StockLocation
 from app.core.db.models.user import User
+from app.features.compliant.models.customs_date_change import CustomsDateChange
 from app.features.compliant.models.customs_premises import CustomsCoverage, CustomsLicence
 from app.features.compliant.models.excise import ExciseLodgement
 from app.features.compliant.models.excise_left_out import ExciseLeftOutRemoval
@@ -167,7 +168,7 @@ def switch(world):
         db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     for model in (TastingAllocation, TastingStockLot, Tasting, CRMTask, InventoryMovement):
         db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
-    for model in (ExciseLeftOutRemoval, ExciseLodgement, CustomsCoverage, CustomsLicence):
+    for model in (ExciseLeftOutRemoval, ExciseLodgement, CustomsDateChange, CustomsCoverage, CustomsLicence):
         db.query(model).filter(model.org_id == org_id).delete(synchronize_session=False)
     db.commit()
 

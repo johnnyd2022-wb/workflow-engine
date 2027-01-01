@@ -52,6 +52,19 @@ class CustomsCoverageInput(CustomsValidityInput):
     location_id: OptionalUUID = None
 
 
+class CustomsDatesSeen(JsonInput):
+    valid_from: date
+    valid_until: OptionalDate = None
+
+
+class CustomsDatesInput(CustomsDatesSeen):
+    """New dates for a Customs licence or area, with the dates the person saw and, to save, what they were shown."""
+
+    reason: Annotated[CleanName, Field(max_length=500)]
+    seen: CustomsDatesSeen
+    effect: Annotated[str | None, Field(max_length=64)] = None
+
+
 class FoodRegistrationInput(JsonInput):
     reference: Reference
     name: Name
