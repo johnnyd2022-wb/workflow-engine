@@ -110,17 +110,86 @@
     }
     return (lo + hi) / 2;
   }
-  // OIML R 22, pp. 12–13. At 20 °C the temperature terms vanish.
-  // Invert volume fraction to mass fraction and return density relative to water.
-  function density(abv) {
-    const A = [
-      998.20123, -192.9769495, 389.1238958, -1668.103923, 13522.15441,
+  // OIML R 22 (1975), pp. 12–13. Row i contains B_i then C_i,k in
+  // increasing powers of ethanol mass fraction. Row zero is A.
+  const densityRows = [
+    [998.20123, -192.9769495, 389.1238958, -1668.103923, 13522.15441,
       -88292.78388, 306287.4042, -613838.1234, 747017.2998, -547846.1354,
-      223446.0334, -39032.85426,
-    ];
-    const rho = (w) => A.reduceRight((total, c) => total * w + c);
-    const ethanol = rho(1);
-    return rho(inverse((w) => w * (rho(w) / ethanol) * 100, abv, 0, 1)) / A[0];
+      223446.0334, -39032.85426],
+    [-0.20618513, 0.1693443461530087, -10.46914743455169, 71.96353469546523,
+      -704.7478054272792, 3924.090430035045, -12101.64659068747,
+      22486.46550400788, -26055.62982188164, 18523.73922069467,
+      -7420.201433430137, 1285.617841998974],
+    [-0.0052682542, -0.01193013005057010, 0.2517399633803461, -2.170575700536993,
+      13.53034988843029, -50.29988758547014, 109.6355666577570,
+      -142.2753946421155, 108.0435942856230, -44.14153236817392, 7.442971530188783],
+    [0.000036130013, -0.0006802995733503803, 0.01876837790289664,
+      -0.2002561813734156, 1.022992966719220, -2.895696483903638,
+      4.810060584300675, -4.672147440794683, 2.458043105903461, -0.5411227621436812],
+    [-3.8957702e-7, 4.075376675622027e-6, -8.763058573471110e-6,
+      6.515031360099368e-6, -1.515784836987210e-6],
+    [7.1693540e-9, -2.788074354782409e-8, 1.345612883493354e-8],
+    [-9.9739231e-11],
+  ];
+  function rho(w, t = 20) {
+    // kg/m³. Evaluate each polynomial by Horner's method.
+    const atMass = (row) => row.reduceRight((y, c) => y * w + c);
+    if (t === 20) return atMass(densityRows[0]);
+    return densityRows.reduceRight((y, row) => y * (t - 20) + atMass(row), 0);
+  }
+  const abv20 = (w) => w * (rho(w) / rho(1)) * 100;
+  const fraction = (abv) => inverse(abv20, abv, 0, 1);
+  const density = (abv) => rho(fraction(abv)) / rho(0);
+
+  // A 20 °C glass alcoholmeter indicates the density at its calibration
+  // mark. Correct for expansion of the glass (R 22, Annex I, VIIIb), then solve for
+  // mass fraction at the sample temperature. Never clamp impossible readings.
+  function correctReading(reading, sample) {
+    if (sample === 20) return reading;
+    const observed = rho(fraction(reading)) * (1 - 25e-6 * (sample - 20));
+    assert(observed <= rho(0, sample) && observed >= rho(1, sample),
+      "Reading outside the alcoholmeter range at this temperature. Check the sample and instrument.");
+    return abv20(inverse((w) => -rho(w, sample), -observed, 0, 1));
+  }
+  const degrees = (label) => number(label, "°C", 20, 0, 40);
+  const meterFields = [pct("Alcoholmeter reading", 65), degrees("Sample temperature")];
+  const correctionMethod =
+    " Temperature correction is for plain ethanol and water from 0 to 40 °C. " +
+    "Use a glass alcoholmeter calibrated at 20 °C (OIML R 44, glass expansion 25 × 10⁻⁶ per °C) " +
+    "or select known ABV if your strength is already corrected. " +
+    "Bulk temperature is the temperature of the spirit when you measured its volume. Sugar and extracts change density.";
+  function temperatureModes(dilute) {
+    return [true, false].map((meter) => mode(
+      meter ? "Alcoholmeter + temperature" : "Known ABV + temperature",
+      [
+        ...(meter ? meterFields : [pct("Known ABV at 20 °C", 65)]),
+        vol("Measured volume", 20), degrees("Bulk temperature"),
+        ...(dilute ? [pct("Target ABV at 20 °C", 40, 0.0001), degrees("Water temperature")] : []),
+      ],
+      (reading, ...args) => {
+        const strength = meter ? correctReading(reading, args.shift()) : reading;
+        const [volume, bulk, target, waterTemp] = args;
+        const w = fraction(strength);
+        const start = volume * (rho(w, bulk) / rho(w));
+        const alcohol = start * strength / 100;
+        const details = [
+          line("Strength at 20 °C", strength, "% ABV"),
+          line("Starting volume at 20 °C", start, "L"),
+          line("Absolute alcohol", alcohol, "LAL"),
+        ];
+        if (!dilute) return [details[2], details[0], details[1]];
+        assert(target < strength, "Target ABV must be below the corrected strength.");
+        const end = start * strength / target;
+        // L × kg/m³ is grams. Water mass is independent of its temperature.
+        const grams = end * rho(fraction(target)) - start * rho(w);
+        return [
+          line("Water to add · estimate", grams / rho(0, waterTemp), "L"),
+          line("Water mass", grams / 1000, "kg"),
+          line("Final volume at 20 °C", end, "L"),
+          ...details,
+        ];
+      },
+    ));
   }
   function snapCount(x) {
     const n = Math.round(x);
@@ -136,8 +205,8 @@
     "dilution",
     "Alcohol dilution",
     "d",
-    "Find the water you need to bring your spirit down to strength.",
-    "Final volume conserves litres of alcohol. Water accounts for contraction using OIML R 22 for ethanol and water at 20 °C. Added sugars or extracts change density. Verify strength before labelling.",
+    "Use readings at 20 °C or choose a temperature mode to correct your spirit and water volumes.",
+    "Final volume conserves litres of alcohol. Water accounts for contraction using OIML R 22 for ethanol and water at 20 °C. Verify strength before labelling." + correctionMethod,
     [3, 2, 0, 1].map((k) =>
       mode(
         dilutionFields[k].label,
@@ -166,16 +235,17 @@
           ];
         },
       ),
-    ),
+    ).concat(temperatureModes(true)),
     "https://www.oiml.org/en/files/pdf_r/r022-e75.pdf#page=13",
+    "OIML alcohol tables",
   );
   const lal = number("Absolute alcohol", "LAL", 8);
   add(
     "absolute-alcohol",
     "Litres of absolute alcohol",
     "dcw",
-    "Convert between bulk volume, strength and pure alcohol.",
-    "LAL equals litres of product multiplied by the ABV fraction. Use measurements at a consistent temperature.",
+    "Calculate pure alcohol at 20 °C or correct a spirit reading and volume for temperature.",
+    "LAL equals litres of product multiplied by the ABV fraction. For NZ excise, follow Customs rules for the volume and strength you declare. Temperature modes use OIML R 22." + correctionMethod,
     [
       mode(
         "Absolute alcohol",
@@ -189,7 +259,13 @@
         assert(l <= v, "Absolute alcohol cannot exceed total volume.");
         return [line("Alcohol by volume", (l * 100) / v, "%")];
       }),
+      ...temperatureModes(false),
+      mode("Alcoholmeter only", meterFields, (reading, sample) => [
+        line("Strength at 20 °C", correctReading(reading, sample), "% ABV"),
+      ]),
     ],
+    "https://www.customs.govt.nz/business/excise/alcohol-and-excise/volume-of-alcohol-rules-summary-for-excise-declarants",
+    "NZ Customs volume rules",
   );
   const pack = (name = "Bottle size", v = 700) =>
     number(name, "mL", v, 0.001, 1e7);
@@ -862,11 +938,17 @@
   );
   // Plain-language limits travel with the numbers in copied and printed results.
   function resultNote(id, values, modeIndex) {
+    if ((id === "dilution" && modeIndex >= 4) || (id === "absolute-alcohol" && modeIndex >= 3)) {
+      const meter = modeIndex !== (id === "dilution" ? 5 : 4);
+      return (meter ? "For a glass alcoholmeter calibrated at 20 °C. " : "Use ABV already corrected to 20 °C. ") +
+        "Plain ethanol and water only. " +
+        (id === "dilution" ? "Water volume is at the entered water temperature. Verify final strength." : "Results refer to 20 °C.");
+    }
     const notes = {
       dilution:
-        "Includes expected contraction at 20 °C. Alcohol and water take up less space once mixed. Sugar or flavourings can change the result.",
+        "Use readings at 20 °C. Includes expected contraction. Alcohol and water take up less space once mixed. Sugar or flavourings can change the result.",
       "absolute-alcohol":
-        "This is the pure alcohol in your batch. Measure the volume and strength at the same temperature.",
+        "Use volume and strength at 20 °C. For other temperatures, choose a correction mode.",
       "standard-drinks":
         modeIndex === 1
           ? "This is a serving estimate. Use the full pack volume for a label."

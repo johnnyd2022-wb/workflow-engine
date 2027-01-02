@@ -77,6 +77,20 @@
       : `<span>${esc(f.unit)}</span>`;
     return `<div class="pc-field"><label for="pc-n${i}">${esc(f.label)}</label><div><input id="pc-n${i}" data-n="${i}" type="number" step="${f.integer ? 1 : "any"}" inputmode="${f.integer ? "numeric" : "decimal"}" required value="${f.value ?? ""}" placeholder="${f.value === null ? "Enter rate" : ""}" aria-describedby="pc-status">${units}</div></div>`;
   }
+  function modeSelector(t) {
+    if (t.modes.length < 2) return "";
+    const options = t.modes.map((m, i) => `<option value="${i}">${esc(m.label)}</option>`);
+    const firstTemperature = t.modes.findIndex(m => m.fields.some(f => f.unit === "°C"));
+    const label = firstTemperature > 0 ? "Calculation"
+      : t.id === "bottle-yield" ? "Apply loss"
+      : ["gravity", "yield-loss", "harvest-yield", "excise"].includes(t.id) ? "Calculate by"
+      : "Solve for";
+    const groups = firstTemperature > 0
+      ? `<optgroup label="Solve at 20 °C">${options.slice(0, firstTemperature).join("")}</optgroup>
+         <optgroup label="Temperature correction · 0–40 °C">${options.slice(firstTemperature).join("")}</optgroup>`
+      : options.join("");
+    return `<div class="pc-field"><label for="pc-mode">${label}</label><select id="pc-mode">${groups}</select></div>`;
+  }
   function page(t, app) {
     if (!t) return hub(app);
     const related = tools
@@ -86,13 +100,13 @@
  <div class="pc-name"><h1>${esc(t.title)}</h1>${star(t)}</div>
  <p class="pc-lead">${esc(t.description)}</p>
  <div class="pc-work"><section class="pc-inputs"><div class="pc-head"><h2>Your numbers</h2><button type="button" data-reset>${icon("reset")} Reset</button></div>
- ${t.modes.length > 1 ? `<div class="pc-field"><label for="pc-mode">${t.id === "bottle-yield" ? "Apply loss" : ["gravity", "yield-loss", "harvest-yield", "excise"].includes(t.id) ? "Calculate by" : "Solve for"}</label><select id="pc-mode">${t.modes.map((m, i) => `<option value="${i}">${esc(m.label)}</option>`).join("")}</select></div>` : ""}
+ ${modeSelector(t)}
  <div class="pc-fields">${t.modes[0].fields.map(field).join("")}</div>
  ${t.id === "excise" ? '<div class="pc-field"><label for="pc-date">Rate date · entered by you</label><input id="pc-date" type="date" required></div>' : ""}
  <div class="pc-steps" hidden><button type="button" data-step="1">+ Add step</button><button type="button" data-step="-1">Remove last</button></div>
  <p id="pc-status" role="status"></p></section>
  <section class="pc-result"><div class="pc-output" aria-live="polite" aria-atomic="true"></div>
- <div class="pc-actions"><button type="button" data-copy>${icon("copy")} Copy result</button><button type="button" data-print>${icon("print")} Print / PDF</button></div><textarea readonly hidden aria-label="Select result to copy"></textarea></section></div>
+ <div class="pc-actions"><button type="button" data-copy>${icon("copy")} Copy result</button><button type="button" data-print>${icon("print")} Print / PDF</button></div></section></div>
  <details class="pc-method" ${t.id === "excise" ? "open" : ""}><summary>How this works</summary><p>${esc(t.method)} ${t.source ? `<a href="${t.source}" target="_blank" rel="noopener noreferrer">${t.id === "excise" ? "Check with NZ Customs" : "View reference"} ↗</a>` : ""}</p></details>
  <div class="pc-related"><h2>Related calculators</h2><div class="pc-grid">${related.map((x) => card(x, app)).join("")}</div></div>`;
   }
@@ -172,11 +186,11 @@
         if (!tool) filter();
       };
     const terms = {
-      dilution: "proofing down water",
+      dilution: "proofing down water temperature alcoholmeter",
       gravity: "plato baumé baume sg brix",
       "fermentation-abv": "og fg original final",
       bitterness: "ibu hops",
-      "absolute-alcohol": "lal lpa",
+      "absolute-alcohol": "lal lpa temperature alcoholmeter alcoholometer correction",
       "bottle-yield": "packaging cans pack out",
       "beer-colour": "color srm ebc",
       "sugar-acid": "ratio acidity",
@@ -252,7 +266,7 @@
     function refresh() {
       const status = $("#pc-status"),
         out = $(".pc-output");
-      $("textarea").hidden = true;
+      $(".pc-result textarea")?.remove();
       $("[data-copy]").replaceChildren(symbol("copy"), " Copy result");
       let result,
         note,
@@ -444,8 +458,11 @@
         if (copy === summary)
           $("[data-copy]").replaceChildren(symbol("tick"), " Copied");
       } catch {
-        const box = $("textarea");
-        box.hidden = false;
+        if (copy !== summary) return;
+        const box = $(".pc-result textarea") || element("textarea");
+        box.readOnly = true;
+        box.setAttribute("aria-label", "Select result to copy");
+        $(".pc-result").append(box);
         box.value = copy;
         box.focus();
         box.select();

@@ -63,6 +63,26 @@ This is computed once all four of `starting_abv/starting_volume_ml/final_abv/
 final_volume_ml` are known (i.e. on every request, after whichever value was solved
 for), using the same two `w()` bisections regardless of which field was the unknown.
 
+### Optional temperature inputs
+
+The workbench and API support plain ethanol and water at 0–40 °C.
+The original calculator forms retain their 20 °C defaults. In the forward
+`final_volume_ml` dilution solve and the `lal` solve, each temperature is optional.
+
+- Supply `sample_temp_c` for a raw reading from a 20 °C glass alcoholmeter.
+  OIML R 22 Annex I VIIIb gives the observed density as the indicated density
+  multiplied by `1 − 0.000025 × (sample_temp_c − 20)`. Invert the full
+  temperature polynomial for mass fraction and convert to ABV at 20 °C.
+  Omit this field for a known ABV already at reference temperature.
+- Supply `bulk_temp_c` for measured starting volume. Multiply by the ratio
+  of density at bulk temperature to density at 20 °C for the same mass fraction.
+  Returned spirit strengths and volumes refer to 20 °C.
+- For dilution only, divide the water mass by water density at `water_temp_c`
+  (default 20 °C). Temperature-aware responses also include `water_mass_g`,
+  `water_temp_c`, `reference_temp_c` and `lal`.
+- For strength alone, post `solve_for=corrected_abv`, `abv_pct` and
+  `sample_temp_c` to the LAL solver. Return `abv_pct` at 20 °C.
+
 ## Users & permissions
 - roles: any authenticated org member (no elevated role — the tool performs no writes
   and reads no tenant data)
@@ -151,7 +171,6 @@ for), using the same two `w()` bisections regardless of which field was the unkn
 ## Out of scope
 - Persisting calculations to inventory or execution records (brief explicitly says
   real-time production use, not inventory tracking)
-- Temperature correction / temperature as an input (fixed 20°C reference)
 - Legal-metrology certification of `water_to_add_ml` — the `(a,b,c,d)` solve itself needs no such table since it's
   exact algebra, independent of any density model
 - Sequential/multi-source blending (more than one starting liquid)

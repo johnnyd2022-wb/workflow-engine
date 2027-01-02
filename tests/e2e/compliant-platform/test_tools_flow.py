@@ -136,3 +136,45 @@ def test_bottle_loss_basis_preserves_inputs(admin_page: Page, enable_profile):
     expect(page.locator('[data-unit="0"]')).to_have_value("mL")
     basis.select_option(label="Per bottle or can")
     expect(answer).to_have_text("10")
+
+
+def test_spirit_temperature_modes_agree_with_api(admin_page: Page, enable_profile):
+    from tests.e2e.conftest import csrf_headers
+
+    page = admin_page
+    enable_profile(page, industry_module="nz_alcohol")
+    page.goto("/core/tools?tool=dilution")
+    expect(page.locator('#pc-mode option[value="4"]')).to_have_count(1)
+    page.select_option("#pc-mode", "4")
+    for i, value in enumerate((65, 25, 20, 25, 40, 15)):
+        page.fill(f"#pc-n{i}", str(value))
+    out = page.locator(".pc-output")
+    response = page.request.post(
+        "/api/compliant/tools/dilution/solve",
+        headers=csrf_headers(page),
+        data=dict(
+            solve_for="final_volume_ml",
+            starting_volume_ml=20000,
+            starting_abv=65,
+            final_abv=40,
+            sample_temp_c=25,
+            bulk_temp_c=25,
+            water_temp_c=15,
+        ),
+    )
+    assert response.ok
+    result = response.json()
+    assert result["water_to_add_ml"] == pytest.approx(11926.305, abs=0.001)
+    expect(out).to_contain_text(f"{result['water_to_add_ml'] / 1000:.3f} L")
+    page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: undefined, configurable: true})")
+    page.locator("[data-copy]").click()
+    assert "11.926" in page.locator(".pc-result textarea").input_value()
+    page.fill("#pc-n1", "41")
+    expect(page.locator(".pc-result textarea")).to_have_count(0)
+    expect(page.locator("[data-copy]")).to_be_disabled()
+    page.goto("/core/tools?tool=absolute-alcohol")
+    page.select_option("#pc-mode", "3")
+    for i, value in enumerate((65, 25, 20, 25)):
+        page.fill(f"#pc-n{i}", str(value))
+    expect(out).to_contain_text("12.601 LAL")
+    expect(out).to_contain_text("63.293 % ABV")

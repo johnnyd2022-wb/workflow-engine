@@ -20,6 +20,11 @@ const examples = [
     ][k],
     [x, water, 13, 12.5],
   ]),
+  ["dilution", 4, [65, 20, 20, 20, 40, 20], [water, 12.858445, 32.5, 65, 20, 13], 0.0003],
+  ["dilution", 5, [65, 20, 20, 40, 20], [water, 12.858445, 32.5, 65, 20, 13], 0.0003],
+  ["absolute-alcohol", 3, [65, 20, 20, 20], [13, 65, 20]],
+  ["absolute-alcohol", 4, [65, 20, 20], [13, 65, 20]],
+  ["absolute-alcohol", 5, [65, 20], [65]],
   ["absolute-alcohol", 0, [250, 12], [30]],
   ["absolute-alcohol", 1, [30, 12], [250]],
   ["absolute-alcohol", 2, [30, 250], [12]],
@@ -265,4 +270,57 @@ test("batch loss applies before filling and handles exact fills and total loss",
       }
     }
   }
+});
+
+test("OIML R 22 Table I, pp. 21–27: reduce measured volume to 20 °C", () => {
+  // Each density is rounded to 0.01 kg/m³ in the printed tables.
+  for (const [abw, densities] of [
+    [50, [929.17, 921.59, 913.77, 905.71, 897.44]],
+    [100, [806.22, 797.76, 789.24, 780.65, 771.93]],
+  ]) {
+    const strength = abw * densities[2] / 789.24;
+    densities.forEach((rho, i) => {
+      const [, , litres] = run("absolute-alcohol", 4, [strength, 100, i * 10]);
+      near(litres * densities[2] / 100, rho, 0.01);
+    });
+  }
+});
+
+test("OIV-MA-AS312-02 Table II, pp. 18–19: ordinary glass corrections", () => {
+  for (const [reading, temperature, corrected] of [
+    [20, 5, 24.83], [30, 5, 36.23], [20, 15, 21.56], [30, 15, 32.03],
+    [20, 25, 18.44], [30, 25, 28.01],
+  ]) near(run("absolute-alcohol", 5, [reading, temperature])[0], corrected, 0.01);
+});
+
+test("warm and cold readings agree with known-strength, LAL and reference dilution modes", () => {
+  for (const [reading, sample, volume, bulk, target, waterTemp] of [
+    [65, 25, 20, 25, 40, 15], [80, 12, 250, 10, 42, 12], [95, 30, 100, 32, 37.5, 27],
+  ]) {
+    const inputs = [reading, sample, volume, bulk];
+    const [waterL, kg, final, abv, litres, lal] = run("dilution", 4, [...inputs, target, waterTemp]);
+    assert.deepEqual(run("absolute-alcohol", 3, inputs), [lal, abv, litres]);
+    assert.deepEqual(run("absolute-alcohol", 4, [abv, volume, bulk]), [lal, abv, litres]);
+    const [end20, water20, alcohol] = run("dilution", 0, [litres, abv, target]);
+    near(final, end20);
+    near(lal, alcohol);
+    near(kg, water20 * 0.99820123);
+    const [warm, mass] = run("dilution", 5, [abv, volume, bulk, target, 40]);
+    near(mass, kg);
+    assert.ok(warm > waterL);
+    near(final * target / 100, lal);
+  }
+});
+
+test("reject impossible alcoholmeter readings and dilution above corrected strength", () => {
+  for (const inputs of [[0, 40], [100, 0]])
+    assert.throws(() => run("absolute-alcohol", 5, inputs), /alcoholmeter range/);
+  assert.throws(() => run("dilution", 4, [40, 30, 100, 30, 39, 20]), /corrected strength/);
+});
+
+test("glass meter readings match Harris Organic's displayed precision for spirit examples", () => {
+  // https://www.organicvodka.com.au/alcohol-temperature-correction-calculator.html
+  for (const [reading, sample, expected] of [
+    [65, 25, 63.3], [80, 12, 82.3], [95, 30, 92.7], [40, 10, 44], [60, 32, 55.7],
+  ]) near(run("absolute-alcohol", 5, [reading, sample])[0], expected, 0.05);
 });

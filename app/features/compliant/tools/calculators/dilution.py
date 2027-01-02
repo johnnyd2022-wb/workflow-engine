@@ -15,6 +15,16 @@ from __future__ import annotations
 
 import math
 
+from app.features.compliant.tools.calculators._validate import (
+    SPIRIT_NOTE,
+    TEMPERATURE_FIELDS,
+    finalise,
+    guarded,
+    mass_fraction_for_abv,
+    spirit_at_reference,
+    spirit_density,
+    spirit_temperature,
+)
 from app.features.compliant.tools.errors import CalculatorValidationError
 
 KEY = "dilution"
@@ -25,8 +35,6 @@ SOURCES = ["OIML R 22, International alcoholometric tables, 20 °C (Table IVa)"]
 ABV_FIELDS = frozenset({"starting_abv", "final_abv"})
 VOLUME_FIELDS = frozenset({"starting_volume_ml", "final_volume_ml"})
 FIELD_NAMES = ABV_FIELDS | VOLUME_FIELDS
-
-_BISECTION_ITERATIONS = 60  # fixed and deterministic — far beyond float64 precision
 
 DISCLAIMER = (
     "Includes expected contraction when ethanol and water mix at 20 °C. "
@@ -47,56 +55,7 @@ def _is_finite_number(value: object) -> bool:
         return False
 
 
-# OIML R 22 pp. 12–13, A coefficients in kg/m³. All temperature terms vanish at 20 °C.
-_DENSITY_COEFFICIENTS = (
-    998.20123,
-    -192.9769495,
-    389.1238958,
-    -1668.103923,
-    13522.15441,
-    -88292.78388,
-    306287.4042,
-    -613838.1234,
-    747017.2998,
-    -547846.1354,
-    223446.0334,
-    -39032.85426,
-)
-
-
-def _mixture_density(mass_fraction: float) -> float:
-    """Density in g/mL by Horner evaluation of the mass-fraction polynomial."""
-    density = 0.0
-    for coefficient in reversed(_DENSITY_COEFFICIENTS):
-        density = density * mass_fraction + coefficient
-    return density / 1000.0
-
-
-_RHO_ETHANOL_PURE = _mixture_density(1.0)  # self-consistent reference, not an external constant
-_RHO_WATER_PURE = _mixture_density(0.0)
-
-
-def _abv_from_mass_fraction(w: float) -> float:
-    return 100.0 * w * _mixture_density(w) / _RHO_ETHANOL_PURE
-
-
-def _mass_fraction_for_abv(abv_pct: float) -> float:
-    """Invert _abv_from_mass_fraction via bisection. Exact at the boundaries so the
-    solver never runs at abv_pct == 0 or 100.
-    """
-    if abv_pct <= 0.0:
-        return 0.0
-    if abv_pct >= 100.0:
-        return 1.0
-
-    lo, hi = 0.0, 1.0
-    for _ in range(_BISECTION_ITERATIONS):
-        mid = (lo + hi) / 2.0
-        if _abv_from_mass_fraction(mid) < abv_pct:
-            lo = mid
-        else:
-            hi = mid
-    return (lo + hi) / 2.0
+_mass_fraction_for_abv = mass_fraction_for_abv
 
 
 def _validate_and_extract(payload: dict) -> tuple[str, dict[str, float]]:
@@ -152,9 +111,18 @@ def _solve_value(solve_for: str, given: dict[str, float]) -> float:
     return given["final_abv"] * given["final_volume_ml"] / given["starting_volume_ml"]  # starting_abv
 
 
+@guarded
 def solve(payload: dict) -> dict:
     """Validate `payload` and return the full result dict, or raise DilutionValidationError."""
     solve_for, given = _validate_and_extract(payload)
+    corrected = bool(TEMPERATURE_FIELDS.intersection(payload))
+    if corrected:
+        if solve_for != "final_volume_ml":
+            raise DilutionValidationError("Temperature correction requires solving for final_volume_ml")
+        given["starting_abv"], given["starting_volume_ml"] = spirit_at_reference(
+            payload, given["starting_abv"], given["starting_volume_ml"]
+        )
+    water_temp = spirit_temperature(payload, "water_temp_c")
     _check_dilution_direction(solve_for, given)
 
     solved_value = _solve_value(solve_for, given)
@@ -171,12 +139,14 @@ def solve(payload: dict) -> dict:
 
     w_start = _mass_fraction_for_abv(resolved["starting_abv"])
     w_final = _mass_fraction_for_abv(resolved["final_abv"])
-    mass_start_g = resolved["starting_volume_ml"] * _mixture_density(w_start)
-    mass_final_g = resolved["final_volume_ml"] * _mixture_density(w_final)
-    water_to_add_ml = (mass_final_g - mass_start_g) / _RHO_WATER_PURE
+    # Volume in mL × density in kg/m³ gives mg.
+    water_mg = resolved["final_volume_ml"] * spirit_density(w_final) - resolved["starting_volume_ml"] * spirit_density(
+        w_start
+    )
+    water_to_add_ml = water_mg / spirit_density(0, water_temp)
     water_to_add_naive_ml = resolved["final_volume_ml"] - resolved["starting_volume_ml"]
 
-    return {
+    result = {
         "solved_field": solve_for,
         "solved_value": solved_value,
         "starting_abv": resolved["starting_abv"],
@@ -187,6 +157,16 @@ def solve(payload: dict) -> dict:
         "water_to_add_naive_ml": water_to_add_naive_ml,
         "disclaimer": DISCLAIMER,
     }
+
+    if corrected:
+        result.update(
+            water_mass_g=water_mg / 1000,
+            water_temp_c=water_temp,
+            reference_temp_c=20,
+            lal=resolved["starting_volume_ml"] / 1000 * resolved["starting_abv"] / 100,
+        )
+        result["disclaimer"] = SPIRIT_NOTE + " Water volume is at the supplied water temperature."
+    return finalise(result)
 
 
 # Backwards-compatible name used by the pre-move API route and its tests.

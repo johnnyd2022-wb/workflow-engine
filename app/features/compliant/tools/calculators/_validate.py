@@ -144,3 +144,137 @@ def solve_target(payload: dict, field: str, enum: Iterable[str], default: str) -
     if not is_absent(payload, target):
         raise CalculatorValidationError(f"'{target}' must be omitted when solving for it")
     return target
+
+
+# Canonicalise spirit inputs for the dilution and LAL solvers before applying
+# the 20 °C balance equations. OIML R 22 (1975), Annex I VIIIb and pp. 12–13.
+# kg/m³. Row zero contains A, remaining rows B_i followed by C_i,k.
+_OIML_DENSITY_ROWS = (
+    (
+        998.20123,
+        -192.9769495,
+        389.1238958,
+        -1668.103923,
+        13522.15441,
+        -88292.78388,
+        306287.4042,
+        -613838.1234,
+        747017.2998,
+        -547846.1354,
+        223446.0334,
+        -39032.85426,
+    ),
+    (
+        -0.20618513,
+        0.1693443461530087,
+        -10.46914743455169,
+        71.96353469546523,
+        -704.7478054272792,
+        3924.090430035045,
+        -12101.64659068747,
+        22486.46550400788,
+        -26055.62982188164,
+        18523.73922069467,
+        -7420.201433430137,
+        1285.617841998974,
+    ),
+    (
+        -0.0052682542,
+        -0.0119301300505701,
+        0.2517399633803461,
+        -2.170575700536993,
+        13.53034988843029,
+        -50.29988758547014,
+        109.635566657757,
+        -142.2753946421155,
+        108.043594285623,
+        -44.14153236817392,
+        7.442971530188783,
+    ),
+    (
+        3.6130013e-05,
+        -0.0006802995733503803,
+        0.01876837790289664,
+        -0.2002561813734156,
+        1.02299296671922,
+        -2.895696483903638,
+        4.810060584300675,
+        -4.672147440794683,
+        2.458043105903461,
+        -0.5411227621436812,
+    ),
+    (-3.8957702e-07, 4.075376675622027e-06, -8.76305857347111e-06, 6.515031360099368e-06, -1.51578483698721e-06),
+    (7.169354e-09, -2.788074354782409e-08, 1.345612883493354e-08),
+    (-9.9739231e-11,),
+)
+
+TEMPERATURE_FIELDS = frozenset({"sample_temp_c", "bulk_temp_c", "water_temp_c"})
+
+
+def spirit_density(w: float, temp: float = 20) -> float:
+    """Density at mass fraction w in kg/m³."""
+    result = 0.0
+    for row in reversed(_OIML_DENSITY_ROWS if temp != 20 else _OIML_DENSITY_ROWS[:1]):
+        part = 0.0
+        for coefficient in reversed(row):
+            part = part * w + coefficient
+        result = result * (temp - 20) + part
+    return result
+
+
+_ETHANOL_DENSITY = spirit_density(1.0)
+
+
+def _abv(w: float) -> float:
+    return w * (spirit_density(w) / _ETHANOL_DENSITY) * 100
+
+
+def mass_fraction_for_abv(abv: float) -> float:
+    if abv <= 0:
+        return 0.0
+    if abv >= 100:
+        return 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if _abv(mid) < abv:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def spirit_temperature(payload: dict, key: str) -> float:
+    if key not in payload:
+        return 20.0
+    return required_number(payload, key, minimum=0, maximum=40)
+
+
+def corrected_strength(reading: float, sample: float) -> float:
+    """Apply the expansion of a 20 °C glass alcoholmeter then invert liquid density."""
+    if sample == 20:
+        return reading
+    observed = spirit_density(mass_fraction_for_abv(reading)) * (1 - 25e-6 * (sample - 20))
+    if not spirit_density(1, sample) <= observed <= spirit_density(0, sample):
+        raise CalculatorValidationError("Reading outside the alcoholmeter range at this temperature.")
+    lo, hi = 0.0, 1.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if spirit_density(mid, sample) > observed:
+            lo = mid
+        else:
+            hi = mid
+    return _abv((lo + hi) / 2)
+
+
+def spirit_at_reference(payload: dict, strength: float, volume: float) -> tuple[float, float]:
+    """Omitted temperatures mean that the corresponding reading is already at 20 °C."""
+    abv = corrected_strength(strength, spirit_temperature(payload, "sample_temp_c"))
+    w = mass_fraction_for_abv(abv)
+    return abv, volume * (spirit_density(w, spirit_temperature(payload, "bulk_temp_c")) / spirit_density(w))
+
+
+SPIRIT_NOTE = (
+    "Results refer to 20 °C for plain ethanol and water. Raw readings require a glass alcoholmeter"
+    " calibrated at 20 °C. Verify the final strength."
+)
